@@ -57,7 +57,13 @@ public class DualCamPlugin: CAPPlugin, CAPBridgedPlugin {
                     }
                 }
                 vc.modalPresentationStyle = .fullScreen
+                #if DEBUG
+                let t0 = CACurrentMediaTime()
+                NSLog("[camtime] DualCam present")
+                presenter.present(vc, animated: true) { NSLog("[camtime] DualCam presented +%.0fms", (CACurrentMediaTime() - t0) * 1000) }
+                #else
                 presenter.present(vc, animated: true)
+                #endif
             }
         }
     }
@@ -504,7 +510,15 @@ final class DualCamViewController: UIViewController, AVCaptureVideoDataOutputSam
             UIApplication.shared.isIdleTimerDisabled = false
             self.ticker?.invalidate()
             let leave = {
-                if self.presentingViewController != nil { self.dismiss(animated: true) { done(outcome) } } else { done(outcome) }
+                #if DEBUG
+                let t0 = CACurrentMediaTime()
+                NSLog("[camtime] DualCam dismiss")
+                #endif
+                if self.presentingViewController != nil { self.dismiss(animated: true) {
+                    #if DEBUG
+                    NSLog("[camtime] DualCam dismissed +%.0fms", (CACurrentMediaTime() - t0) * 1000)
+                    #endif
+                    done(outcome) } } else { done(outcome) }
             }
             // Failing to start can happen while it is still sliding up; it goes once it has arrived.
             if self.isBeingPresented, let tc = self.transitionCoordinator {
