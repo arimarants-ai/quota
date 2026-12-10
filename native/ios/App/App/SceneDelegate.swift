@@ -8,6 +8,9 @@ class SceneDelegate: UIResponder, UIWindowSceneDelegate {
         guard let windowScene = scene as? UIWindowScene else { return }
 
         window = UIWindow(windowScene: windowScene)
+        // What shows round the keyboard's corners and while the page loads: the page's own
+        // white (the launch screen's too) until the page says which theme it is in.
+        window?.backgroundColor = .white
         window?.rootViewController = QuotaViewController()
         window?.makeKeyAndVisible()
 
