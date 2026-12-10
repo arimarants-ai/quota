@@ -179,6 +179,21 @@ async function withPage(mode, body, using = browser) {
   const page = await ctx.newPage();
   const alerts = [];
   page.on('dialog', d => { alerts.push(d.message()); d.dismiss(); });
+  // The app asks in a dialog of its own (#ask) rather than the browser's alert and confirm.
+  // Each one is handed to the same 'dialog' listeners as a browser one would be, and
+  // dismissed the way withPage always dismissed them: an alert read, a confirm said no to.
+  // A test that stands in its own window.confirm (to say yes) still gets to answer.
+  await page.exposeFunction('__dialogShown', m => page.emit('dialog', { message: () => m, type: () => 'confirm', dismiss: async () => {}, accept: async () => {} }));
+  await page.addInitScript(() => {
+    const show = HTMLDialogElement.prototype.showModal, nativeConfirm = self.confirm;
+    HTMLDialogElement.prototype.showModal = function () {
+      show.call(this);
+      if (this.id !== 'ask' || self.__realAsk) return;
+      const p = this.querySelector('p'), text = p ? p.textContent : '', asking = this.querySelectorAll('button').length > 1;
+      self.__dialogShown(text);
+      this.close(asking && self.confirm !== nativeConfirm && self.confirm(text) ? '1' : '');
+    };
+  });
   await page.addInitScript(() => {
     self.__btn = [];
     addEventListener('DOMContentLoaded', () => {
@@ -2979,6 +2994,93 @@ await withPage({ session: null }, async page => {
   const otp = (await page.evaluate(() => self.__otps)).at(-1);
   check('  which logs in', otp && otp.type === 'email' && otp.email === 'ari@example.com' && otp.token === '123456'
     && await page.evaluate(() => !!S.me), JSON.stringify(otp));
+});
+
+// A wrong password: the email (or username) stays, only the password is emptied, and the
+// cursor goes back into it. The message is the app's own, not the browser's.
+await withPage({ session: null, loginError: true }, async page => {
+  const said = [];
+  page.on('dialog', d => said.push(d.message()));
+  await settle(page);
+  await page.evaluate(() => { S.auth = 'login'; render(); });
+  await page.waitForTimeout(200);
+  await page.locator('#app input[name=id]').fill('ari@example.com');
+  await page.locator('#app input[name=password]').fill('not-it');
+  await page.locator('#app form button.primary').click();
+  await page.waitForTimeout(500);
+  check('a wrong password keeps the email that was typed', await page.locator('#app input[name=id]').inputValue() === 'ari@example.com');
+  check('  and empties only the password', await page.locator('#app input[name=password]').inputValue() === '');
+  check('  says so in the app\'s own dialog', said.some(m => /wrong/i.test(m)), JSON.stringify(said));
+  check('  and puts the cursor back in the password', await page.evaluate(() => document.activeElement && document.activeElement.name === 'password'));
+});
+await withPage({ session: null, signUpError: 'Password should be at least 6 characters' }, async page => {
+  await settle(page);
+  await page.evaluate(() => { S.auth = 'signup'; render(); });
+  await page.waitForTimeout(200);
+  await page.locator('#app input[name=id]').fill('new@example.com');
+  await page.locator('#app input[name=password]').fill('abcdefg');
+  await page.locator('#app form button.primary').click();
+  await page.waitForTimeout(500);
+  check('a sign-up that fails keeps the email too', await page.locator('#app input[name=id]').inputValue() === 'new@example.com'
+    && await page.locator('#app input[name=password]').inputValue() === '');
+});
+// Every password box has an eye: a real button with a name, a fingertip big, that shows and
+// hides what was typed, keeps the box's autocomplete, and is back to hidden after a redraw.
+await withPage({ session: null }, async page => {
+  await settle(page);
+  for (const mode of ['login', 'signup', 'resetcode']) {
+    await page.evaluate(m => { S.auth = m; S.sentTo = 'a@b.co'; render(); }, mode);
+    await page.waitForTimeout(150);
+    const r = await page.evaluate(() => [...document.querySelectorAll('#app input[name=password], #app input[name=again]')].map(i => {
+      const b = i.nextElementSibling, box = b && b.getBoundingClientRect();
+      return { eye: !!b && b.classList.contains('eye') && b.type === 'button', label: b && b.getAttribute('aria-label'),
+        w: box && box.width, h: box && box.height, ac: i.getAttribute('autocomplete'), raw: i.hasAttribute('data-raw') };
+    }));
+    check(`  ${mode}: every password box has an eye button, 44 by 44, named, with its autocomplete kept`,
+      r.length > 0 && r.every(x => x.eye && x.label === 'Show password' && x.w >= 44 && x.h >= 44 && /password/.test(x.ac) && x.raw), JSON.stringify(r));
+  }
+  await page.evaluate(() => { S.auth = 'login'; render(); });
+  await page.waitForTimeout(150);
+  await page.locator('#app input[name=password]').fill('secret1');
+  await page.locator('#app .pw .eye').click();
+  check('the eye shows the password', await page.locator('#app input[name=password]').getAttribute('type') === 'text'
+    && await page.locator('#app .pw .eye').getAttribute('aria-label') === 'Hide password');
+  await page.locator('#app .pw .eye').click();
+  check('  and hides it again', await page.locator('#app input[name=password]').getAttribute('type') === 'password');
+  await page.locator('#app .pw .eye').click();
+  await page.evaluate(() => { S.auth = 'signup'; render(); S.auth = 'login'; render(); });
+  check('  and a redraw puts it back to hidden', await page.locator('#app input[name=password]').getAttribute('type') === 'password');
+});
+// Asking yes or no is the app's own dialog, and its answer is what the code acts on.
+await withPage(SIGNED_IN, async page => {
+  await settle(page);
+  const r = await page.evaluate(async () => {
+    self.__realAsk = true;
+    const d = document.getElementById('ask');
+    const yes = ask('Delete this?', 'Delete');
+    await new Promise(r => setTimeout(r, 50));
+    const shown = { open: d.open, text: d.querySelector('p').textContent, btns: [...d.querySelectorAll('button')].map(b => b.textContent) };
+    d.querySelector('button.bad').click();
+    const no = ask('Leave?', 'Leave');
+    await new Promise(r => setTimeout(r, 50));
+    d.querySelector('button:not(.bad)').click();
+    return { shown, yes: await yes, no: await no };
+  });
+  check('the app asks in its own dialog', r.shown.text === 'Delete this?' && r.shown.btns.join() === 'Cancel,Delete', JSON.stringify(r));
+  check('  and acts on yes and on no', r.yes === true && r.no === false, JSON.stringify(r));
+});
+// The iPhone app's keyboard: its height, from the Keyboard plugin, is what the page makes room
+// for, and the tab bar goes while it is up. Faked here as the plugin fires it.
+await withPage(SIGNED_IN, async page => {
+  await settle(page);
+  const r = await page.evaluate(async () => {
+    NKB = 300; fitBar();
+    const up = { kb: getComputedStyle(document.documentElement).getPropertyValue('--kb').trim(), keys: document.documentElement.classList.contains('keys') };
+    NKB = 0; fitBar();
+    return { up, down: getComputedStyle(document.documentElement).getPropertyValue('--kb').trim(), keys: document.documentElement.classList.contains('keys') };
+  });
+  check('a keyboard the plugin reports is room made for it', r.up.kb === '300px' && r.up.keys, JSON.stringify(r));
+  check('  and all of it given back when it goes', r.down === '0px' && !r.keys, JSON.stringify(r));
 });
 
 // Presets are a place to start, not a choice: they fill the same form.
@@ -8171,6 +8273,7 @@ await withPage(NO_WHEEL, async (page, alerts) => {
     }
     return self.__posts.length;
   });
+  await page.waitForTimeout(200);                  // the app's own dialogs are handed over one at a time
   check('  a post built without the box is refused the same way, empty, negative or a fraction', n === 0
     && alerts.filter(a => /Say how many first/.test(a)).length === 1 && alerts.filter(a => /whole number, 0 or more/.test(a)).length === 2,
     alerts.join(' | '));

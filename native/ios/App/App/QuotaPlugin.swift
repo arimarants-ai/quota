@@ -19,6 +19,7 @@ public class QuotaPlugin: CAPPlugin, CAPBridgedPlugin {
         CAPPluginMethod(name: "endCountdown", returnType: CAPPluginReturnPromise),
         CAPPluginMethod(name: "keepAwake", returnType: CAPPluginReturnPromise),
         CAPPluginMethod(name: "screenBright", returnType: CAPPluginReturnPromise),
+        CAPPluginMethod(name: "setBackground", returnType: CAPPluginReturnPromise),
     ]
     static let group = "group.app.hitquota.quota"
 
@@ -44,6 +45,22 @@ public class QuotaPlugin: CAPPlugin, CAPBridgedPlugin {
             } else if let b = Self.brightnessWas {
                 UIScreen.main.brightness = b
                 Self.brightnessWas = nil
+            }
+            call.resolve()
+        }
+    }
+
+    // The colour behind the page: the window (seen round the keyboard and while the page
+    // loads) and the web view itself, kept to the app's light or dark rather than the phone's.
+    @objc func setBackground(_ call: CAPPluginCall) {
+        let hex = (call.getString("color") ?? "").replacingOccurrences(of: "#", with: "")
+        guard hex.count == 6, let v = UInt32(hex, radix: 16) else { return call.reject("color is #rrggbb") }
+        let color = UIColor(red: CGFloat(v >> 16 & 0xff) / 255, green: CGFloat(v >> 8 & 0xff) / 255, blue: CGFloat(v & 0xff) / 255, alpha: 1)
+        DispatchQueue.main.async { [weak self] in
+            if let web = self?.bridge?.webView {
+                web.backgroundColor = color
+                web.scrollView.backgroundColor = color
+                web.window?.backgroundColor = color
             }
             call.resolve()
         }
