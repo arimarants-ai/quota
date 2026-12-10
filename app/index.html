@@ -87,6 +87,8 @@ button{font:inherit;font-weight:800;border:0;border-radius:var(--r-pill);padding
    thumb. Nothing on the page moves because it was tapped, only the thing that was tapped. */
 button{transition:opacity .1s ease,background-color .15s ease,color .15s ease,transform .12s cubic-bezier(.2,.7,.2,1)}
 button:active{opacity:.6}
+/* Pressed is shown the instant the finger lands; only letting go is eased. */
+:root :is(button,a,[role=button]):active{transition-duration:0s}
 .bar button:active,.acts button:active,.stories .s:active,.cin .emo:active,.post .more:active,.x:active,.bin:active,.eye:active,.tb:active,.dot:active,.bgbtn:active{opacity:1;transform:scale(.88)}
 button.primary{background:var(--mk);color:var(--onmk)}
 button.teal{background:var(--teal);color:var(--onteal)}
@@ -1726,7 +1728,14 @@ dialog::backdrop{background:rgba(18,33,43,.5);backdrop-filter:blur(2px)}
 /* A new camera's picture waits, hidden, behind the last one until it is really up: an
    iPhone first draws it as a small box in black for a moment. */
 #campre.camwait{opacity:0}
-#cam video.camold{position:absolute;left:0;top:0;width:100%;height:100%;object-fit:cover;background:#000;display:block}
+#cam video.camold{position:absolute;left:0;top:0;width:100%;height:100%;object-fit:cover;background:#000;display:block;visibility:hidden}
+/* The last picture, held still over the camera while the next one starts (camFreeze). Drawn
+   already mirrored, so it sits exactly where the live picture was; fades as the new one shows. */
+#cam .camfreeze{position:absolute;z-index:1;object-fit:cover;pointer-events:none;transition:opacity .18s ease-out}
+#cam .camfreeze.going{opacity:0}
+/* While a camera is starting the controls cannot be used, but they are not dimmed: a flip or
+   a mode change used to blink every button on the screen. */
+#cam.starting .cbtn:disabled,#cam.starting .shutter:disabled,#cam.starting .cammodes button:disabled,#cam.native .cbtn:disabled,#cam.native .shutter:disabled{opacity:1}
 #cam video.camold.mirror{transform:scaleX(-1)}
 #campre.mirror{transform:scaleX(-1)}
 /* Front and back: side by side, each the shape of a phone screen, the back camera on the
@@ -1783,7 +1792,8 @@ dialog::backdrop{background:rgba(18,33,43,.5);backdrop-filter:blur(2px)}
 /* The shutter: green to record, white for a picture, and a green square while recording. */
 .shutter{width:80px;height:80px;border-radius:50%;padding:0;border:4px solid #fff;background:transparent;
   display:grid;place-items:center;-webkit-tap-highlight-color:transparent}
-.shutter i{display:block;width:64px;height:64px;border-radius:50%;background:var(--camg);transition:all .22s cubic-bezier(.2,.8,.2,1)}
+.shutter i{display:block;width:64px;height:64px;border-radius:50%;background:var(--camg);
+  transition:width .22s cubic-bezier(.2,.8,.2,1),height .22s cubic-bezier(.2,.8,.2,1),border-radius .22s cubic-bezier(.2,.8,.2,1),background-color .22s,transform .12s}
 .shutter.pic i{background:#fff}
 .shutter.rec i{width:30px;height:30px;border-radius:8px}
 .shutter:active i{transform:scale(.9)}
@@ -2153,7 +2163,7 @@ if (typeof supabase === 'undefined') {
 // Kept in step with VERSION in sw.js, and checked by test/static.test.mjs. It is what
 // answers "which build is this phone actually running", which is the first thing worth
 // knowing about a fault that only happens on somebody's own device.
-const BUILD = 'quota-v187';
+const BUILD = 'quota-v188';
 const SUPABASE_URL = 'https://txvjakpeyfnzigtsvmja.supabase.co';
 const SUPABASE_KEY = 'eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBhYmFzZSIsInJlZiI6InR4dmpha3BleWZuemlndHN2bWphIiwicm9sZSI6ImFub24iLCJpYXQiOjE3ODgyOTgzMDgsImV4cCI6MjEwMzg3NDMwOH0.W5YleWkxqjWFN-V9THtpO7Jcwy6LalqIYyAblXjkb9c';
 // Max video size. 50 MB is the hard cap on Supabase's free plan (verified: 50 MB uploads, 51 MB rejected).
@@ -11546,8 +11556,22 @@ function openCam(what = 'post', photo = false) {
 // what is held, ask for what is wanted, and only call it ready once a picture has
 // actually arrived. Every await checks it is still the latest ask, so closing the camera
 // while it is still starting can never leave the light on behind it.
+// Where the time goes in a camera switch, for finding a black frame on a real phone:
+// localStorage.camtime = '1' in Safari's Web Inspector, then flip, switch modes and the like.
+// Each line is milliseconds since the switch began. Off unless asked for; costs nothing then.
+let camT0 = 0;
+const camT = (what, start) => {
+  if (localStorage.camtime !== '1') return;
+  const now = performance.now();
+  if (start) camT0 = now;
+  console.log(`[camtime] ${what} +${Math.round(now - camT0)}ms`);
+};
 async function startCam() {
   const my = ++CAM.token;
+  camT('startCam', true);
+  // The picture on screen now is held still over the camera until the next one is really up,
+  // so a switch never goes through black. See camFreeze.
+  camFreeze();
   // The camera in hand is let go of only once the next one has been asked for, so the
   // capture never stops in between: a phone that sees the camera stop may ask permission
   // all over again for the one that follows.
@@ -11566,6 +11590,7 @@ async function startCam() {
   ];
   let s = null, err = null;
   CAM.noMic = false;
+  camT('getUserMedia asked');
   for (const c of asks) {
     try { s = await navigator.mediaDevices.getUserMedia(c); break; }
     catch (e) {
@@ -11578,7 +11603,9 @@ async function startCam() {
       if (e && /NotAllowed|Security/.test(e.name)) break;   // asking again changes nothing
     }
   }
+  camT('getUserMedia answered');
   if (old) old.getTracks().forEach(t => { try { t.stop(); } catch (e) {} });
+  if (old) camT('old camera stopped');
   if (my !== CAM.token || !camOpen()) { if (s) s.getTracks().forEach(t => t.stop()); return; }
   if (!s) return camFail(err);
   CAM.stream = s;
@@ -11611,11 +11638,14 @@ async function startCam() {
   // A stream that never puts a frame up is a black screen with a working shutter: the
   // worst kind of camera. Ready means a picture is there.
   const t0 = Date.now();
+  // Looked at every 20ms rather than every 100: the wait for the first frame is all
+  // dead time on screen. Still six seconds before it is called a camera with no picture.
   while (!v.videoWidth && Date.now() - t0 < 6000) {
-    await new Promise(r => setTimeout(r, 100));
+    await new Promise(r => setTimeout(r, 20));
     if (my !== CAM.token) return;
   }
   if (!v.videoWidth) return camFail({name: 'NoFrames'});
+  camT('first frame');
   // Measured again, given a couple of frames to settle at full size, then shown.
   v.style.width = '99.9%';
   await new Promise(r => requestAnimationFrame(r));
@@ -11681,17 +11711,46 @@ function camLost(my) {
   paintCam();
 }
 function camStopTracks() {
+  camT('camStopTracks');
   if (CAM.stream) CAM.stream.getTracks().forEach(t => { t.onended = null; t.onmute = null; try { t.stop(); } catch (e) {} });
   CAM.stream = null;
   const v = $('#campre');
   if (v) { try { v.pause(); } catch (e) {} v.srcObject = null; }
   camShow();
 }
-// The new picture in front, and the last one let go of.
+// The new picture in front, and the last one let go of: the still that stood in for it
+// fades out over the live picture, so the change is a crossfade rather than a cut.
 function camShow() {
+  camT('camShow');
   const v = $('#campre');
   if (v) v.classList.remove('camwait');
   document.querySelectorAll('#cam video.camold').forEach(o => { try { o.srcObject = null; } catch (e) {} o.remove(); });
+  document.querySelectorAll('#cam .camfreeze').forEach(c => { c.classList.add('going'); setTimeout(() => c.remove(), 220); });
+}
+// The picture on screen, copied into a still exactly over it. Starting a camera on an
+// iPhone stops the one before it the moment the next is asked for, and a video element whose
+// camera has stopped is black — that was the black flash on every flip and mode change, for
+// as long as the next camera took to put up its first frame. The still covers that gap and
+// goes in camShow. No picture yet (the camera only just opened) means nothing to hold.
+function camFreeze() {
+  // A still already up (from the hand-off to the app's own camera) stays until there is a
+  // newer picture to replace it with; camShow is what takes it away.
+  const v = $('#campre'), view = $('#camview');
+  if (!v || !v.videoWidth || !v.videoHeight) return null;
+  const r = v.getBoundingClientRect(), b = view.getBoundingClientRect();
+  if (!r.width || !r.height) return null;
+  const c = document.createElement('canvas');
+  c.width = v.videoWidth; c.height = v.videoHeight;
+  const g = c.getContext('2d');
+  if (v.classList.contains('mirror')) { g.translate(c.width, 0); g.scale(-1, 1); }
+  try { g.drawImage(v, 0, 0, c.width, c.height); } catch (e) { return null; }
+  view.querySelectorAll('.camfreeze').forEach(o => o.remove());
+  c.className = 'camfreeze';
+  c.setAttribute('aria-hidden', 'true');
+  Object.assign(c.style, {left: `${r.left - b.left}px`, top: `${r.top - b.top}px`, width: `${r.width}px`, height: `${r.height}px`});
+  view.append(c);
+  camT('frozen');
+  return c;
 }
 function camToPhone() {
   const what = CAM.for, photo = CAM.mode === 'photo';
@@ -11723,6 +11782,8 @@ function paintCam() {
   pr.hidden = !pick;
   if (pick) pr.innerHTML = `<b>${esc(`${pick.amount} ${pick.metric}`)}</b><span>Practice only. Nothing is posted until you say so.</span>`;
   d.classList.toggle('dual', dual);
+  d.classList.toggle('starting', st === 'starting');
+  d.classList.toggle('native', st === 'native');
   if (!dual) d.classList.remove('second');
   const go = $('#camgo');
   go.classList.toggle('pic', photo);
@@ -11976,12 +12037,20 @@ async function camNativeDual() {
   const video = CAM.mode === 'video', seq = CAM.seq;
   CAM.token++;
   camTorch(false);
+  camT('camNativeDual', true);
+  // The page's last picture stays, still, under the app's own camera screen as it slides up
+  // and as it goes away again, rather than the black of a camera that has been let go of.
+  const still = camFreeze();
+  if (still) still.remove();
   camStopTracks();                         // the app's camera needs both, so the page lets go of its one
+  if (still) $('#camview').append(still);
   CAM.step = 'native'; paintCam();
   let r;
   try {
+    camT('DualCam.capture asked');
     r = await plug('DualCam').capture({mode: CAM.mode, flash: !!CAM.flash, maxSeconds: video ? (CAM.for === 'story' ? STORY_SECS : 0) : 0});
   } catch (e) {
+    camT('DualCam.capture ended: ' + ((e && e.code) || 'error'));
     if (seq !== CAM.seq || !camOpen()) return;
     const code = e && e.code;
     if (code === 'DENIED') { camClose(); return permDlg('camera'); }
@@ -11992,6 +12061,7 @@ async function camNativeDual() {
     }
     return startCam();
   }
+  camT('DualCam.capture done');
   if (seq !== CAM.seq || !camOpen()) return;
   let blob = null;
   try { blob = await (await fetch(Capacitor.convertFileSrc(r.path))).blob(); } catch (e) {}
@@ -13732,6 +13802,10 @@ addEventListener('unhandledrejection', e => {
 // Safari honours user-scalable=no in an installed app and ignores it in a tab, and
 // pinching is its own gesture either way. These are the two that are left.
 addEventListener('gesturestart', e => e.preventDefault());
+// iOS only shows :active, the pressed look of every button, on a page that listens for
+// touches; without one a tap shows nothing until it has already done its work. Passive, so
+// it costs scrolling nothing.
+document.addEventListener('touchstart', () => {}, {passive: true});
 addEventListener('gesturechange', e => e.preventDefault());
 addEventListener('touchmove', e => { if (e.touches.length > 1) e.preventDefault(); }, {passive: false});
 
