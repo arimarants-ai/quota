@@ -1431,6 +1431,33 @@ await withPage(NO_WHEEL, async (page, alerts) => {
   check('  with nothing said about it', alerts.length === 0, alerts.join(' | '));
 });
 
+// A flip never goes through black: the picture on screen is held still over the camera
+// until the next one is up, then fades; the buttons are not dimmed meanwhile; and closing
+// the camera mid-switch leaves no still and no camera running behind it.
+await withPage(NO_WHEEL, async page => {
+  await settle(page);
+  await camSpy(page);
+  await openForm(page);
+  await page.waitForTimeout(300);
+  await page.evaluate(() => openCam());
+  await camReady(page);
+  await page.waitForTimeout(300);
+  const mid = await page.evaluate(() => {
+    camFlip();
+    const still = document.querySelector('#cam .camfreeze'), go = document.querySelector('#camgo');
+    return { still: !!still && getComputedStyle(still).opacity === '1', step: CAM.step, goOpacity: getComputedStyle(go).opacity, dim: getComputedStyle(document.querySelector('#camflip')).opacity };
+  });
+  check('a flip holds the last picture still on screen while the next camera starts', mid.still && mid.step === 'starting', JSON.stringify(mid));
+  check('  and the buttons are not dimmed meanwhile', mid.goOpacity === '1' && mid.dim === '1', JSON.stringify(mid));
+  await camReady(page);
+  await page.waitForTimeout(400);
+  check('  and once the new one is up the still is gone', await page.evaluate(() => !document.querySelector('#cam .camfreeze')));
+  await page.evaluate(() => { camModeTo('photo'); camX(); });
+  await page.waitForTimeout(600);
+  const after = await page.evaluate(() => ({ open: $('#cam').open, still: document.querySelectorAll('#cam .camfreeze').length }));
+  check('  closing mid-switch leaves no still behind', !after.open && after.still === 0, JSON.stringify(after));
+  check('  and no camera running', await liveTracks(page) === '', await liveTracks(page));
+});
 // A picture, by swiping across to Photo, and the timer counting it in.
 await withPage(NO_WHEEL, async (page, alerts) => {
   await settle(page);
