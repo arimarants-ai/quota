@@ -2,7 +2,7 @@
   "applinks": {
     "details": [
       {
-        "appIDs": ["REPLACE_WITH_TEAM_ID.app.hitquota.quota"],
+        "appIDs": ["MPM273PR2Q.app.hitquota.quota"],
         "components": [
           { "/": "/join/*", "comment": "An invite to a group" },
           { "/": "/", "#": "join-*", "comment": "An invite from before invites had their own address" }
