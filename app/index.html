@@ -1348,6 +1348,11 @@ details.pmore[open] .mchev{transform:rotate(90deg)}
 .cemoji{flex:none;margin:0 12px}
 main.chatting{padding:0;min-height:0;height:calc(100vh - var(--kb,0px));height:calc(100dvh - var(--kb,0px));
   display:flex;flex-direction:column;overflow:hidden}
+/* With a keyboard up the home indicator is under it, so its inset is not a gap to keep. */
+:root.keys .csend{margin-bottom:10px}
+/* The iPhone app's keyboard resizes nothing, so the page is given the keyboard's height
+   at its foot: room to bring a low field up above it. Gone again when the keyboard goes. */
+:root.nkb body{padding-bottom:var(--kb,0px)}
 /* The way into a group's own chat, on the group screen. */
 .chatrow{display:flex;align-items:center;justify-content:center;gap:8px}
 .chatrow svg{width:19px;height:19px;fill:none;stroke:currentColor;stroke-width:1.9;stroke-linejoin:round}
@@ -1667,6 +1672,25 @@ dialog::backdrop{background:rgba(18,33,43,.5);backdrop-filter:blur(2px)}
 }
 @keyframes popout{to{opacity:0;transform:scale(.96)}}
 @keyframes fade{from{opacity:0}}
+/* The app's own alert and confirm, in place of the browser's: a card in the middle, over
+   whatever else is up (a sheet, the camera), in the app's colours and type. */
+#ask{margin:auto;width:min(320px,calc(100vw - 48px));max-height:none;border-radius:22px;padding:22px 18px 14px;text-align:center;
+  box-shadow:0 20px 60px -20px rgba(0,0,0,.45)}
+#ask[open]{animation:askin .2s cubic-bezier(.2,.8,.2,1)}
+#ask[open]::backdrop{animation:fade .2s}
+#ask p{margin:0 4px 18px;font-size:15px;line-height:1.45;white-space:pre-line;font-weight:600}
+#ask .row{display:flex;gap:8px}
+#ask .row button{flex:1;min-height:46px}
+#ask .row button.bad{background:#d1344f;color:#fff}
+@keyframes askin{from{opacity:0;transform:scale(.94)}}
+/* A password box and its eye: the eye is a whole fingertip, inside the box's right end. */
+.pw{position:relative;display:block}
+.pw input{padding-right:52px}
+.pw .eye{position:absolute;right:2px;top:0;bottom:0;margin:auto 0;width:44px;height:44px;padding:0;margin:0;background:none;
+  display:grid;place-items:center;color:var(--muted);border-radius:50%}
+.pw .eye svg{width:21px;height:21px;fill:none;stroke:currentColor;stroke-width:1.9;stroke-linecap:round;stroke-linejoin:round}
+.pw .eye[aria-pressed=true]{color:var(--text)}
+.pw .eye[aria-pressed=false]::after{content:"";position:absolute;width:24px;height:2px;background:currentColor;transform:rotate(-45deg);border-radius:1px}
 @keyframes fadeout{to{opacity:0}}
 @keyframes rise{from{opacity:0;transform:translateY(8px)}}
 @keyframes popin{from{opacity:0;transform:scale(.82) translateY(6px)}}
@@ -2038,6 +2062,7 @@ button.tdgo{background:#d1344f;color:#fff}
 <div id="dim" hidden aria-hidden="true"></div>
 <nav class="bar" id="bar" hidden></nav>
 <dialog id="dlg"></dialog>
+<dialog id="ask" role="alertdialog" aria-describedby="askmsg"></dialog>
 <div id="one" hidden role="dialog" aria-label="One post"></div>
 <div id="party" hidden role="dialog" aria-live="polite"></div>
 <div id="dview" class="dview" hidden></div>
@@ -2128,7 +2153,7 @@ if (typeof supabase === 'undefined') {
 // Kept in step with VERSION in sw.js, and checked by test/static.test.mjs. It is what
 // answers "which build is this phone actually running", which is the first thing worth
 // knowing about a fault that only happens on somebody's own device.
-const BUILD = 'quota-v186';
+const BUILD = 'quota-v187';
 const SUPABASE_URL = 'https://txvjakpeyfnzigtsvmja.supabase.co';
 const SUPABASE_KEY = 'eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBhYmFzZSIsInJlZiI6InR4dmpha3BleWZuemlndHN2bWphIiwicm9sZSI6ImFub24iLCJpYXQiOjE3ODgyOTgzMDgsImV4cCI6MjEwMzg3NDMwOH0.W5YleWkxqjWFN-V9THtpO7Jcwy6LalqIYyAblXjkb9c';
 // Max video size. 50 MB is the hard cap on Supabase's free plan (verified: 50 MB uploads, 51 MB rejected).
@@ -2157,6 +2182,42 @@ const sb = supabase.createClient(SUPABASE_URL, SUPABASE_KEY, {global: {fetch: ti
 // undefined, so every native branch falls straight through to what the page always did.
 const NATIVE = !!(window.Capacitor && Capacitor.isNativePlatform && Capacitor.isNativePlatform());
 const plug = n => NATIVE ? (Capacitor.Plugins || {})[n] : undefined;
+// The app's own alert and confirm. The browser's put the web address over the question in
+// a box drawn by Safari, which is the clearest sign there is that this is a web page.
+// ask() is a promise of yes or no; alert() is replaced outright and no longer stops the
+// page while it is up, which nothing here relied on. One at a time, in the order asked.
+let asking = Promise.resolve();
+function ask(msg, ok = 'OK', cancel = 'Cancel') {
+  return asking = asking.then(() => new Promise(done => {
+    const d = document.getElementById('ask');
+    if (!d || !d.showModal) return done(cancel ? window.confirm(msg) : true);
+    const b = (v, t, c = '') => { const x = document.createElement('button'); x.type = 'button'; x.value = v; x.textContent = t; x.className = c; return x; };
+    const p = document.createElement('p'), row = document.createElement('div');
+    p.id = 'askmsg'; p.textContent = String(msg); row.className = 'row';
+    if (cancel) row.append(b('', cancel));
+    row.append(b('1', ok, /^(Delete|Remove|Leave|Discard|Take)/.test(ok) ? 'bad' : 'primary'));
+    d.replaceChildren(p, row);
+    d.returnValue = '';
+    d.onclick = e => { const x = e.target.closest('button'); if (x) d.close(x.value); };
+    d.onclose = () => done(d.returnValue === '1');
+    d.showModal();
+    row.lastChild.focus();
+  }));
+}
+window.alert = msg => { ask(msg, 'OK', ''); };
+// A page on the web opens over the app, in the phone's own in-app browser with a Done
+// button back, rather than throwing the app into Safari. Mail and the like still go to
+// their own apps. In a browser it is a new tab, as before.
+function openOut(url) {
+  const b = plug('Browser');
+  if (b) return Promise.resolve(b.open({url})).catch(() => window.open(url, '_blank'));
+  window.open(url, '_blank');
+}
+if (NATIVE) document.addEventListener('click', e => {
+  const a = e.target.closest && e.target.closest('a[href^="http"]');
+  if (!a || !plug('Browser')) return;
+  e.preventDefault(); openOut(a.href);
+}, true);
 // A tap you can feel, on the things worth feeling: posting, a milestone, a reaction.
 const buzz = (kind = 'tap') => { const h = plug('Haptics'); if (!h) return;
   Promise.resolve(kind === 'success' ? h.notification({type: 'SUCCESS'}) : h.impact({style: kind === 'heavy' ? 'HEAVY' : 'LIGHT'})).catch(() => {}); };
@@ -2245,7 +2306,13 @@ const setTheme = t => { document.documentElement.dataset.theme = t; localStorage
   const bar = plug('StatusBar');
   if (bar) Promise.resolve(bar.setStyle({style: t === 'dark' ? 'DARK' : 'LIGHT'})).catch(() => {});
   // Android draws a bar of its own above the page rather than letting the page run under it.
-  if (bar && Capacitor.getPlatform() === 'android') Promise.resolve(bar.setBackgroundColor({color: t === 'dark' ? '#0a0b0c' : '#ffffff'})).catch(() => {}); };
+  if (bar && Capacitor.getPlatform() === 'android') Promise.resolve(bar.setBackgroundColor({color: t === 'dark' ? '#0a0b0c' : '#ffffff'})).catch(() => {});
+  // Behind the page (round the keyboard's corners, and while it loads) and the keyboard
+  // itself follow the app's theme, not the phone's: a dark keyboard under a white app, or a
+  // black band behind one, is the seam that gives away a web page.
+  const ios = NATIVE && Capacitor.getPlatform() === 'ios', app = plug('Quota'), kb = plug('Keyboard');
+  if (ios && app && app.setBackground) Promise.resolve(app.setBackground({color: t === 'dark' ? '#0a0b0c' : '#ffffff'})).catch(() => {});
+  if (ios && kb && kb.setStyle) Promise.resolve(kb.setStyle({style: t === 'dark' ? 'DARK' : 'LIGHT'})).catch(() => {}); };
 setTheme(localStorage.theme || 'light');
 // Whether the last thing that happened was a tap (or a click) or a key, for the focus ring
 // above. Typing into a field is not moving around the page, and the iOS keyboard's own
@@ -4803,7 +4870,7 @@ function editStory(id) {
 async function delStory(id) {
   const st = S.stories.find(x => x.id === id);
   if (reviewStop(st)) return;
-  if (!confirm('Take this story down?')) return;
+  if (!await ask('Take this story down?', 'Take down')) return;
   closeStory();
   S.stories = S.stories.filter(x => x.id !== id); render();
   try {
@@ -7210,7 +7277,7 @@ async function toggleMsgReact(id, emoji) {
 }
 async function delMessage(id) {
   if (reviewStop(S.msgs.find(x => x.id === id))) return;
-  if (!confirm('Delete this message?')) return;
+  if (!await ask('Delete this message?', 'Delete')) return;
   const before = S.msgs;
   S.msgs = S.msgs.filter(x => x.id !== id); render();
   try { if (!(await delRow('messages', id))) { S.msgs = before; render(); reviewStop({review: true}); return; } }
@@ -7809,7 +7876,7 @@ function supportDlg() {
     <p class="muted">Write to <a href="mailto:${CONTACT}">${CONTACT}</a> about anything: something broken, a question, an idea, or your data. One of the two people who make Quota answers, usually within a day.</p>
     <div class="menu">
       <button type="button" onclick="location.href='mailto:${CONTACT}?subject=Quota%20support'">Email support</button>
-      <button type="button" onclick="window.open('${SITE}/faq','_blank')">FAQ</button>
+      <button type="button" onclick="openOut('${SITE}/faq')">FAQ</button>
     </div>
     <p class="sec" style="margin:18px 0 6px">Something that should not be on Quota</p>
     <p class="muted">Tap ⋯ on a post or a story, or press and hold a comment or a message, and choose Report. On somebody's profile, Report and Block are under their name. Reports are looked at within 24 hours.</p>
@@ -7848,7 +7915,7 @@ function helpDlg() {
     <div class="list" style="margin:12px -18px 0">
       ${srow('book', 'How Quota works', 'The basics, in one screen', go, 'basicsDlg()')}
       ${myGroups().length ? srow('play', 'Watch the intro again', 'The walkthrough from sign-up', go, 'dlg();startTour(0,true)') : ''}
-      ${srow('help', 'FAQ', 'Common questions, on hitquota.app', go, `window.open('${SITE}/faq','_blank')`)}
+      ${srow('help', 'FAQ', 'Common questions, on hitquota.app', go, `openOut('${SITE}/faq')`)}
       ${srow('mail', 'Contact us', `${CONTACT}, we reply within a day`, go, 'supportDlg()')}
       ${srow('shield', 'Community guidelines', "What goes on Quota, and what doesn't", go, "dlg();openLegal('guidelines')")}
     </div>
@@ -8114,8 +8181,8 @@ async function saveShownGroups(f) {
 function passwordDlg() {
   dlg(`<h2>Change password</h2><p class="muted">If you forget it, you can reset it with a code sent to your email.</p>
     <form onsubmit="event.preventDefault();savePassword(this)">
-      <label>New password</label><input name="password" type="password" required minlength="6" autocomplete="new-password" placeholder="at least 6 characters">
-      <label>Again</label><input name="again" type="password" required minlength="6" autocomplete="new-password" placeholder="Again">
+      <label>New password</label>${PW('name="password" required minlength="6" autocomplete="new-password" placeholder="at least 6 characters"')}
+      <label>Again</label>${PW('name="again" required minlength="6" autocomplete="new-password" placeholder="Again"')}
       <div class="row" style="margin-top:18px"><button type="button" onclick="dlg()">Cancel</button><button class="primary grow">Save</button></div></form>`);
 }
 async function savePassword(f) {
@@ -8728,6 +8795,17 @@ function toast(text) {
   clearTimeout(toastT); toastT = setTimeout(() => { el.hidden = true; }, 4000);
 }
 
+// A password box with an eye to see what was typed. Drawn hidden every time, so a redraw
+// always puts it back to dots. data-raw keeps the language check off it even while shown,
+// and the autocomplete it is given is left alone, so password managers still find it.
+const PWEYE = '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M2 12s3.6-7 10-7 10 7 10 7-3.6 7-10 7S2 12 2 12z"/><circle cx="12" cy="12" r="3"/></svg>';
+const PW = attrs => `<span class="pw"><input type="password" data-raw autocapitalize="none" autocorrect="off" spellcheck="false" ${attrs}><button type="button" class="eye" aria-label="Show password" aria-pressed="false" onpointerdown="event.preventDefault()" onclick="peek(this)">${PWEYE}</button></span>`;
+function peek(btn) {
+  const i = btn.previousElementSibling, show = i.type === 'password';
+  i.type = show ? 'text' : 'password';
+  btn.setAttribute('aria-label', show ? 'Hide password' : 'Show password');
+  btn.setAttribute('aria-pressed', String(show));
+}
 function authView(mode) {
   const signup = mode === 'signup', ways = signup ? '' : oauthButtons();
   return `<div class="auth">${authTop(`S.auth='welcome';render()`)}
@@ -8736,9 +8814,9 @@ function authView(mode) {
     ${ways ? `<div class="ways">${ways}</div><div class="or">or</div>` : ''}
     <div class="card"><form onsubmit="event.preventDefault();auth(this,'${mode}')">
     ${signup
-      ? `<label>Email</label><input name="id" type="email" required autocomplete="email" autocapitalize="none" spellcheck="false" placeholder="you@example.com">`
+      ? `<label>Email</label><input name="id" type="email" required autocomplete="email" autocapitalize="none" spellcheck="false" placeholder="you@example.com" value="${esc(S.signupId || '')}">`
       : `<label>Email or username</label><input name="id" required autocomplete="username" autocapitalize="none" spellcheck="false" placeholder="you@example.com" value="${esc(S.loginId || '')}">`}
-    <label>Password</label><input name="password" type="password" required autocomplete="${signup ? 'new-password' : 'current-password'}" minlength="6" placeholder="${signup ? 'At least 6 characters' : 'Your password'}">
+    <label>Password</label>${PW(`name="password" required autocomplete="${signup ? 'new-password' : 'current-password'}" minlength="6" placeholder="${signup ? 'At least 6 characters' : 'Your password'}"`)}
     ${signup ? '' : `<button type="button" class="forgot" onclick="S.auth='forgot';render()">Forgot password?</button>`}
     <button class="primary">${signup ? 'Sign up' : 'Log in'}</button></form>
     ${signup ? '' : `<button type="button" class="alt" onclick="codeFromLogin(this)">Email me a code instead</button>`}</div>
@@ -8790,8 +8868,8 @@ function resetCodeView() {
     <h2>New password</h2><p>If <b>${esc(S.sentTo)}</b> has an account, a code is on its way there.</p>
     <div class="card"><form onsubmit="event.preventDefault();finishReset(this)">
       ${CODE}
-      <label>New password</label><input name="password" type="password" required autocomplete="new-password" minlength="6" placeholder="at least 6 characters">
-      <label>Again</label><input name="again" type="password" required autocomplete="new-password" minlength="6" placeholder="Again">
+      <label>New password</label>${PW('name="password" required autocomplete="new-password" minlength="6" placeholder="at least 6 characters"')}
+      <label>Again</label>${PW('name="again" required autocomplete="new-password" minlength="6" placeholder="Again"')}
       <button class="primary">Save</button></form></div></div>`;
 }
 // The rest of the account. Asked for after signing up rather than during it, because an
@@ -9329,7 +9407,7 @@ async function goSpin(wid, gid) {
 // walk away from a result you did not like, and the database refuses it anyway.
 async function sitOut(wid, gid) {
   const w = S.wheels.find(x => x.id === wid);
-  if (!confirm(`Sit out ${w.name} until ${dayLabel(cycleStart(w, cycleOf(w) + 1))}?\n\nYou can post without spinning it, and nothing counts against you this time. Change your mind and you can still spin it before the cycle is up.`)) return;
+  if (!await ask(`Sit out ${w.name} until ${dayLabel(cycleStart(w, cycleOf(w) + 1))}?\n\nYou can post without spinning it, and nothing counts against you this time. Change your mind and you can still spin it before the cycle is up.`, 'Sit out')) return;
   const stage = $('#spinstage');
   if (stage) stage.querySelectorAll('button').forEach(b => b.disabled = true);
   try { await q(sb.rpc('sit_out', {p_wheel: wid, p_day: today()})); }
@@ -9526,7 +9604,7 @@ async function saveWheel(f, gid, id) {
 
 async function delWheel(id) {
   const w = S.wheels.find(x => x.id === id);
-  if (!confirm(`Delete ${w.name}? Everyone's results for it go too, and that cannot be undone.`)) return;
+  if (!await ask(`Delete ${w.name}? Everyone's results for it go too, and that cannot be undone.`, 'Delete')) return;
   await q(sb.from('wheels').delete().eq('id', id));
   dlg(); await load();
 }
@@ -9815,7 +9893,7 @@ function forfeitDlg(gid) {
 async function saveForfeit(f, gid) {
   const g = S.groups.find(x => x.id === gid); if (!g) return;
   const v = f ? String(f.forfeit.value || '').trim().slice(0, 60) : '';
-  if (!f && !confirm(`Remove the forfeit from ${g.name}?`)) return;
+  if (!f && !await ask(`Remove the forfeit from ${g.name}?`, 'Remove')) return;
   if (f) working(f, 'Saving…');
   const {error} = await sb.from('groups').update({forfeit: v || null}).eq('id', gid);
   if (error) { if (f) working(f, 'Save'); f && f.querySelectorAll('button').forEach(b => b.disabled = false); return alert(friendlyError(error, "Couldn't save the forfeit. Try again in a moment.")); }
@@ -10613,19 +10691,23 @@ const slide = dir => { if (matchMedia('(prefers-reduced-motion: reduce)').matche
 // on screen, so the button did nothing at all: the profile is what render draws first.
 function openGroup(id) { S.open = id; S.who = null; S.more = 0; S.tab = 'groups'; stackOn(); }
 function closeGroup() { S.open = null; S.more = 0; stackOff(); }
+// A try that fails draws the form again, and that redraw keeps the email (or username) and
+// empties only the password, with the cursor put back in it. The password is never kept.
 async function auth(f, mode) {
   const id = f.id.value.trim(), password = f.password.value;
+  let say = '';
+  S[mode === 'signup' ? 'signupId' : 'loginId'] = id;
   working(f, '…');
   try {
     if (mode === 'signup') {
       const {data, error} = await sb.auth.signUp({email: id, password});
-      if (error) return alert(friendlyError(error, "Couldn't create your account. Try again in a moment."));
+      if (error) return void (say = friendlyError(error, "Couldn't create your account. Try again in a moment."));
       // An address that already has an account. Supabase sends it nothing and says so only
       // by handing back a user with no identities, so that a stranger cannot use this form to
       // find out who is on Quota. Here it is somebody's own address, typed into their own
       // sign-up, so it is said plainly and they are taken to log in with it filled in.
       if (data.user && Array.isArray(data.user.identities) && !data.user.identities.length) {
-        alert('This email already has an account. Log in instead.');
+        say = 'This email already has an account. Log in instead.';
         S.loginId = id; S.auth = 'login'; return;
       }
       // Confirmation is on, so there is no session yet: the email carries a code, and the
@@ -10638,14 +10720,20 @@ async function auth(f, mode) {
       const out = await signIn(id, password);
       if (out.error) {
         if (out.unconfirmed) { S.sentTo = id.includes('@') ? id : ''; S.auth = 'verify'; return; }
-        return alert(out.error);
+        return void (say = out.error);
       }
     }
     S.tab = 'feed'; await load();
     // Whichever way in they came, the link they arrived on is taken now. This is what
     // makes it "sign up and you are in the group" rather than "sign up, then go and join".
     await takePendingJoin();
-  } finally { render(); }
+  } finally {
+    render();
+    // Focused before the message goes up, so closing the message hands the cursor back to it.
+    const pw = document.querySelector('.auth form [name=password]');
+    if (pw && say) pw.focus();
+    if (say) alert(say);
+  }
 }
 // The username-to-email swap happens on the server so the address never comes back here.
 async function signIn(id, password) {
@@ -10956,7 +11044,7 @@ async function inviteFriend(id) {
 }
 async function accept(id) { await q(sb.rpc('accept_invite', {invite_id: id})); load(); }
 async function decline(id) { await q(sb.from('invites').delete().eq('id', id)); load(); }
-async function unfriend(id) { if (!confirm(`Remove ${name(user(id))} from your friends?`)) return; const [a, b] = [me().id, id].sort(); await q(sb.from('friendships').delete().eq('a', a).eq('b', b)); load(); }
+async function unfriend(id) { if (!await ask(`Remove ${name(user(id))} from your friends?`, 'Remove')) return; const [a, b] = [me().id, id].sort(); await q(sb.from('friendships').delete().eq('a', a).eq('b', b)); load(); }
 // One person's decision about one group. Flipped where you stand and written behind you,
 // because a switch that waits on the network feels broken; a failure puts it back.
 async function toggleMute(gid) {
@@ -10971,7 +11059,7 @@ async function toggleMute(gid) {
     showErr(friendlyError(e, "Couldn't save that. Try again in a moment."), String(e && e.message || e));
   }
 }
-async function leaveGroup(gid) { const g = S.groups.find(x => x.id === gid); if (!confirm(`Leave ${g.name}? Your posts stay, but you won't see the group anymore.`)) return; await q(sb.from('group_members').delete().eq('group_id', gid).eq('user_id', me().id)); load(); }
+async function leaveGroup(gid) { const g = S.groups.find(x => x.id === gid); if (!await ask(`Leave ${g.name}? Your posts stay, but you won't see the group anymore.`, 'Leave')) return; await q(sb.from('group_members').delete().eq('group_id', gid).eq('user_id', me().id)); load(); }
 async function inviteToGroup(gid, uid) { await q(sb.from('invites').insert({type: 'group', from_user: me().id, to_user: uid, group_id: gid})); dlg(); load(); }
 async function saveGroup(f, id) {
   const fd = new FormData(f), metrics = fd.getAll('metric'), targets = fd.getAll('target');
@@ -10996,7 +11084,7 @@ async function saveGroup(f, id) {
   // all of it. That can take a long streak away, which is worth a moment's thought first.
   const was = id && S.groups.find(x => x.id === id);
   if (was && (schedOf(was) !== schedule || (schedule === 'weekly' && perWeek(was) !== per_week))
-      && !confirm('Streaks will be recounted under the new schedule.')) {
+      && !await ask('Streaks will be recounted under the new schedule.', 'Save')) {
     f.querySelectorAll('button').forEach(b => b.disabled = false); const b = f.querySelector('button.primary'); if (b) b.textContent = 'Save';
     return;
   }
@@ -12671,7 +12759,7 @@ async function clipBytes(f) {
 }
 // The only copy, so it asks first.
 async function dropQueued(id) {
-  if (!confirm('Remove this clip? It is the only copy of it, and it will not be posted.')) return;
+  if (!await ask('Remove this clip? It is the only copy of it, and it will not be posted.', 'Remove')) return;
   try { await outDel(id); } catch (e) {}
   await readOutbox(); render();
 }
@@ -13138,7 +13226,7 @@ async function dropFiles(store, bucket, paths) {
 }
 async function delPost(id, ask = 'Delete this post?') {
   if (reviewStop(postById(id))) return;
-  if (!confirm(ask)) return;
+  if (!await window.ask(ask, 'Delete')) return;
   const p = postById(id);
   if (!p) return;
   // The file only goes once the row has. A row the database kept, because it is under
@@ -13216,10 +13304,10 @@ function commentMenu(el) {
       : `<button type="button" onclick="closeTrays();reportDlg('comment',${id},${jsq(c.userId)})">Report</button>`}`, 'opts');
 }
 // Asked first, like every delete. One with replies under it takes them with it, so that is said too.
-function delCommentAsk(id) {
+async function delCommentAsk(id) {
   if (reviewStop(S.comments.find(c => c.id === id))) return;
   const under = S.comments.filter(c => c.replyTo === id).length;
-  if (!confirm(under ? `Delete this comment? The ${under === 1 ? 'reply' : `${under} replies`} under it go too.` : 'Delete this comment?')) return;
+  if (!await ask(under ? `Delete this comment? The ${under === 1 ? 'reply' : `${under} replies`} under it go too.` : 'Delete this comment?', 'Delete')) return;
   delComment(id);
 }
 async function delComment(id) {
@@ -13660,10 +13748,16 @@ const typing = () => {
   if (el.tagName === 'TEXTAREA') return true;
   return el.tagName === 'INPUT' && !/^(button|submit|reset|checkbox|radio|range|file|color|image)$/.test(el.type);
 };
+// In the iPhone app the Keyboard plugin (resize "none") takes the keyboard away from the
+// web view altogether: nothing is resized and nothing scrolls the page up under the status
+// bar. What it says instead is how tall the keyboard is, the moment it starts to move, and
+// that is all the page needs: the chat column ends above it, sheets climb over it, and a
+// field it would cover is brought up into view. The browser keeps the visualViewport way.
+let NKB = 0;
 function fitBar() {
   const vv = self.visualViewport, root = document.documentElement;
-  const keys = typing();
-  const gap = vv ? Math.max(0, Math.round(innerHeight - vv.height - vv.offsetTop)) : 0;
+  const keys = typing() || NKB > 0;
+  const gap = Math.max(NKB, vv ? Math.max(0, Math.round(innerHeight - vv.height - vv.offsetTop)) : 0);
   // One number, deliberately: a toolbar sliding away is tens of pixels and a keyboard is
   // hundreds, so above this the bar is put away and below it the bar follows. Two
   // thresholds would leave a band in between — exactly where a keyboard's opening frames
@@ -13687,6 +13781,18 @@ addEventListener('focusin', fitBar);
 // flash the bar back for a frame. Let the focus settle first.
 addEventListener('focusout', () => setTimeout(fitBar, 0));
 fitBar();
+if (NATIVE && Capacitor.getPlatform() === 'ios' && plug('Keyboard')) {
+  document.documentElement.classList.add('nkb');
+  addEventListener('keyboardWillShow', e => { NKB = Math.round(e.keyboardHeight || 0); fitBar(); });
+  addEventListener('keyboardWillHide', () => { NKB = 0; fitBar(); });
+  // A field the keyboard has landed on is moved up to just above it, inside whatever scrolls.
+  addEventListener('keyboardDidShow', () => {
+    const el = document.activeElement;
+    if (!typing() || !el.getBoundingClientRect) return;
+    const r = el.getBoundingClientRect();
+    if (r.bottom > innerHeight - NKB - 12 || r.top < 0) el.scrollIntoView({block: 'center'});
+  });
+}
 
 // A notification is worth tapping only if it arrives somewhere. The service worker sends
 // the app to /#post-<id>; this is the other half, run once the feed has something in it.
