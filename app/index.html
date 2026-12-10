@@ -7030,7 +7030,7 @@ function chatView(key) {
       ${helpBtn()}
     </div>
     <div class="msgs" id="msgs">${chatBody(key)}</div>
-    <div class="emoji cemoji" hidden>${EMOJI.map(e => `<button type="button" onclick="putChatEmoji(this,'${e}')">${e}</button>`).join('')}</div>
+    <div class="emoji cemoji" hidden>${EMOJI.map(e => `<button type="button" onpointerdown="event.preventDefault()" onclick="putChatEmoji(this,'${e}')">${e}</button>`).join('')}</div>
     ${replyBar(key)}
     <form class="csend" onsubmit="event.preventDefault();sendMessage(this,${jsq(key)})">
       <button type="button" class="emo" onclick="toggleChatEmoji(this)" aria-label="Emoji">${SMILEY}</button>
@@ -7406,7 +7406,7 @@ function commentsFor(p, cs) {
       <textarea class="autogrow" rows="1" name="body" placeholder="${editing ? 'Edit your comment' : replying ? 'Write a reply' : 'Write a comment'}" maxlength="500" required autocomplete="off" enterkeyhint="send"></textarea>
       <button class="primary">${editing ? 'Save' : 'Send'}</button>
     </form>
-    <div class="emoji" hidden>${EMOJI.map(e => `<button type="button" onclick="putEmoji(this,'${e}')">${e}</button>`).join('')}</div>
+    <div class="emoji" hidden>${EMOJI.map(e => `<button type="button" onpointerdown="event.preventDefault()" onclick="putEmoji(this,'${e}')">${e}</button>`).join('')}</div>
   </div>`;
 }
 // Each comment followed by every reply under it, however deep, in the order they were
