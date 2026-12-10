@@ -124,6 +124,7 @@ struct LockCard: View {
         .padding(16)
         .foregroundStyle(tone.ink)
         .background(tone.fill)
+        .environment(\.mascotSticker, tone.sticker)
     }
 
     func headline(over: Bool) -> String {

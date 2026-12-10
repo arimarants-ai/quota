@@ -3,7 +3,7 @@
 // The widgets are Swift and Java, which nothing in this repository compiles except the Android
 // build in CI, and the Xcode project file is edited by hand. What can be checked without either
 // toolchain is checked here: the project file still holds together and puts the widget's art in
-// the widget, every picture the code names exists in light and dark, every id the Java sets is
+// the widget, every picture the code names is there as one downsized cut-out, every id the Java sets is
 // in its layout, and the line of the day is the same fourteen lines, in the same order, on the
 // page and on both phones.
 import assert from 'node:assert/strict';
@@ -42,16 +42,33 @@ ok(new RegExp(`${fileRef} /\\* Assets\\.xcassets \\*/ = \\{isa = PBXFileReferenc
 const appRes = section('Resources', '504EC3021FED79650016851F');
 ok(!appRes.includes(bf), "  and only the widget builds it, not the app as well");
 
-// ---- the widget's pictures, light and dark
+// ---- the widget's pictures: one cut-out per pose
+// The colourful widgets sit on their own background whatever the phone's light or dark mode,
+// so each pose is a single transparent PNG, downsized: 600 px on its long side at most, and
+// 180 px for the two small copies the Live Activity uses.
 const CAT = 'native/ios/App/QuotaWidget/Assets.xcassets';
 const NAMES = ['Morning', 'Partway', 'LastHours', 'Done', ...Array.from({length: 14}, (_, i) => `Motivation${String(i + 1).padStart(2, '0')}`)];
-for (const n of NAMES) {
-  const dir = `${CAT}/Mascot${n}.imageset`, c = JSON.parse(read(`${dir}/Contents.json`));
-  const files = c.images.map(x => x.filename);
-  assert.ok(files.every(f => f && existsSync(join(ROOT, dir, f))), `Mascot${n}: a file it names is missing`);
-  assert.ok(c.images.some(x => !x.appearances) && c.images.some(x => (x.appearances || []).some(a => a.value === 'dark')), `Mascot${n}: needs light and dark`);
+const SMALL = ['DoneSmall', 'LastHoursSmall'];
+const png = p => {
+  const b = readFileSync(join(ROOT, p));
+  assert.ok(b.subarray(1, 4).toString() === 'PNG', `${p} is not a PNG`);
+  return { w: b.readUInt32BE(16), h: b.readUInt32BE(20), alpha: b[25] === 6 || b[25] === 4 };
+};
+for (const n of [...NAMES, ...SMALL]) {
+  const dir = `${CAT}/Mascot${n}.imageset`;
+  assert.ok(existsSync(join(ROOT, dir, 'Contents.json')), `Mascot${n}: the imageset is missing`);
+  let c;
+  assert.doesNotThrow(() => { c = JSON.parse(read(`${dir}/Contents.json`)); }, `Mascot${n}: Contents.json is not valid JSON`);
+  assert.ok(Array.isArray(c.images) && c.images.length === 1, `Mascot${n}: one image, the same in light and dark`);
+  const [img] = c.images;
+  assert.ok(img.filename && !img.appearances && img.idiom === 'universal', `Mascot${n}: a universal image with no dark variant`);
+  assert.ok(existsSync(join(ROOT, dir, img.filename)), `Mascot${n}: ${img.filename} is missing`);
+  const { w, h, alpha } = png(`${dir}/${img.filename}`), max = SMALL.includes(n) ? 180 : 600;
+  assert.ok(alpha, `Mascot${n}: a cut-out, with transparency`);
+  assert.ok(Math.max(w, h) <= max && Math.max(w, h) >= max * 0.6, `Mascot${n}: ${w}x${h}, should be downsized to ${max} px on the long side`);
+  assert.ok(readdirSync(join(ROOT, dir)).every(f => f === 'Contents.json' || f === img.filename), `Mascot${n}: a file in the imageset that nothing names`);
 }
-ok(true, `all ${NAMES.length} imagesets name files that are there, light and dark`);
+ok(true, `all ${NAMES.length + SMALL.length} imagesets are one downsized cut-out each, named in valid JSON and there`);
 const swift = ['Shared.swift', 'StreakWidget.swift', 'QuotaWidgetBundle.swift'].map(f => read(`native/ios/App/QuotaWidget/${f}`)).join('\n');
 const named = [...swift.matchAll(/"(Mascot[A-Za-z]+)"/g)].map(m => m[1]);
 ok(named.length >= 4 && named.every(n => existsSync(join(ROOT, CAT, `${n}.imageset`))), 'every picture the Swift names by name is in the catalog');

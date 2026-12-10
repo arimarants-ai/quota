@@ -106,9 +106,9 @@ func motivationLine(_ date: Date) -> String { motivationLines[motivationIndex(da
 // "MascotMotivation01" to "MascotMotivation14".
 func motivationArt(_ date: Date) -> String { String(format: "MascotMotivation%02d", motivationIndex(date) + 1) }
 
-// ---- Colour. Bright and never green (the mascot is green), and the same whether the phone
-// is in light or dark mode. Each background carries the text colour that passes WCAG AA
-// (4.5:1) at both ends of its gradient; the numbers after each are those two ratios.
+// ---- Colour. Bright, and the same whether the phone is in light or dark mode. Each
+// background carries the text colour that passes WCAG AA (4.5:1) at both ends of its
+// gradient; the numbers after each are those two ratios.
 func hex(_ v: UInt32) -> Color {
     Color(red: Double(v >> 16 & 0xFF) / 255, green: Double(v >> 8 & 0xFF) / 255, blue: Double(v & 0xFF) / 255)
 }
@@ -116,6 +116,8 @@ let nearBlack = hex(0x0B0C0E)
 
 struct Tone {
     let top: Color, bottom: Color, ink: Color
+    // A white sticker edge round the mascot, for a background close to its own green.
+    var sticker = false
     var fill: LinearGradient { LinearGradient(colors: [top, bottom], startPoint: .topLeading, endPoint: .bottomTrailing) }
 }
 
@@ -125,27 +127,53 @@ let palette = [
     Tone(top: hex(0x5CCBFF), bottom: hex(0x249BFF), ink: nearBlack),  // sky blue 10.7, 6.7
     Tone(top: hex(0x8B4DFF), bottom: hex(0x5B21B6), ink: .white),     // purple 4.6, 9.0
     Tone(top: hex(0xFFDF4A), bottom: hex(0xFFBE0B), ink: nearBlack),  // yellow 14.8, 11.8
+    // The logo's green, the deep half of its ring: the half white text passes on.
+    Tone(top: hex(0x188549), bottom: hex(0x0B5A34), ink: .white, sticker: true),  // brand green 4.7, 8.3
     Tone(top: hex(0xFF8A7A), bottom: hex(0xFF5A4E), ink: nearBlack),  // coral 8.5, 6.4
     Tone(top: hex(0x3FE0F0), bottom: hex(0x00AFD6), ink: nearBlack),  // aqua 12.2, 7.6
 ]
 // The last hours: hot orange to red. 6.8, 4.7.
 let urgentTone = Tone(top: hex(0xFF6A2B), bottom: hex(0xE83A0C), ink: nearBlack)
 
-// A new colour every day. Seven colours and fourteen poses, so the Motivation widget's pose
-// and colour always change together.
+// A new colour every day. Eight colours and fourteen poses, so a pose comes round on a
+// different colour each time.
 func toneOfDay(_ date: Date) -> Tone { palette[((dayNumber(date) % palette.count) + palette.count) % palette.count] }
 
 // ---- The little extras, drawn rather than baked into the pictures
 
 // A mascot from the asset catalog. In iOS 18's tinted and clear looks it stays in full colour.
+// On a green day it gets a white sticker edge: its silhouette in white, nudged out in eight
+// directions behind it, so the green Q does not sink into the green background.
 struct Mascot: View {
     let name: String
+    @Environment(\.mascotSticker) var sticker
     var body: some View {
+        ZStack {
+            if sticker {
+                ForEach(0..<8, id: \.self) { i in
+                    let a = Double(i) * .pi / 4
+                    Image(name).resizable().renderingMode(.template).scaledToFit()
+                        .foregroundStyle(.white)
+                        .offset(x: 2.5 * cos(a), y: 2.5 * sin(a))
+                }
+            }
+            art
+        }
+    }
+    @ViewBuilder var art: some View {
         if #available(iOS 18.0, *) {
             Image(name).resizable().widgetAccentedRenderingMode(.fullColor).scaledToFit()
         } else {
             Image(name).resizable().scaledToFit()
         }
+    }
+}
+
+private struct MascotStickerKey: EnvironmentKey { static let defaultValue = false }
+extension EnvironmentValues {
+    var mascotSticker: Bool {
+        get { self[MascotStickerKey.self] }
+        set { self[MascotStickerKey.self] = newValue }
     }
 }
 
@@ -249,9 +277,9 @@ extension View {
     // its own, so the words get them here.
     @ViewBuilder func widgetBackground(_ tone: Tone) -> some View {
         if #available(iOS 17.0, *) {
-            containerBackground(for: .widget) { tone.fill }
+            containerBackground(for: .widget) { tone.fill }.environment(\.mascotSticker, tone.sticker)
         } else {
-            padding(16).background(tone.fill)
+            padding(16).background(tone.fill).environment(\.mascotSticker, tone.sticker)
         }
     }
 }
