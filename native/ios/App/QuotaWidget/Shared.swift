@@ -89,23 +89,137 @@ let motivationLines = [
     "Easy day? Still counts.", "Keep it rolling.", "Breathe. Then go.", "You vs. yesterday.",
 ]
 
-func motivationIndex(_ date: Date) -> Int {
+// Days since 1 January 1970 of the local date: what the line, the picture and the colour
+// of the day all turn on.
+func dayNumber(_ date: Date) -> Int {
     let d = Calendar.current.dateComponents([.year, .month, .day], from: date)
     var utc = Calendar(identifier: .gregorian)
     utc.timeZone = TimeZone(identifier: "UTC") ?? .current
     let start = utc.date(from: DateComponents(year: d.year, month: d.month, day: d.day)) ?? date
-    let n = Int(floor(start.timeIntervalSince1970 / 86_400))
-    return ((n % 14) + 14) % 14
+    return Int(floor(start.timeIntervalSince1970 / 86_400))
 }
+
+func motivationIndex(_ date: Date) -> Int { ((dayNumber(date) % 14) + 14) % 14 }
 
 func motivationLine(_ date: Date) -> String { motivationLines[motivationIndex(date)] }
 
 // "MascotMotivation01" to "MascotMotivation14".
 func motivationArt(_ date: Date) -> String { String(format: "MascotMotivation%02d", motivationIndex(date) + 1) }
 
-// Dark text on the light art and white on the dark, which is the one the system picks.
-func inkColor(_ scheme: ColorScheme) -> Color { scheme == .dark ? .white : Color(red: 11 / 255, green: 12 / 255, blue: 14 / 255) }
-func doneColor(_ scheme: ColorScheme) -> Color { scheme == .dark ? quotaBright : quotaGreen }
+// ---- Colour. Bright and never green (the mascot is green), and the same whether the phone
+// is in light or dark mode. Each background carries the text colour that passes WCAG AA
+// (4.5:1) at both ends of its gradient; the numbers after each are those two ratios.
+func hex(_ v: UInt32) -> Color {
+    Color(red: Double(v >> 16 & 0xFF) / 255, green: Double(v >> 8 & 0xFF) / 255, blue: Double(v & 0xFF) / 255)
+}
+let nearBlack = hex(0x0B0C0E)
+
+struct Tone {
+    let top: Color, bottom: Color, ink: Color
+    var fill: LinearGradient { LinearGradient(colors: [top, bottom], startPoint: .topLeading, endPoint: .bottomTrailing) }
+}
+
+let palette = [
+    Tone(top: hex(0xFFA41B), bottom: hex(0xFF7B00), ink: nearBlack),  // orange 9.9, 7.5
+    Tone(top: hex(0xFF5FA8), bottom: hex(0xF0287F), ink: nearBlack),  // hot pink 6.9, 5.0
+    Tone(top: hex(0x5CCBFF), bottom: hex(0x249BFF), ink: nearBlack),  // sky blue 10.7, 6.7
+    Tone(top: hex(0x8B4DFF), bottom: hex(0x5B21B6), ink: .white),     // purple 4.6, 9.0
+    Tone(top: hex(0xFFDF4A), bottom: hex(0xFFBE0B), ink: nearBlack),  // yellow 14.8, 11.8
+    Tone(top: hex(0xFF8A7A), bottom: hex(0xFF5A4E), ink: nearBlack),  // coral 8.5, 6.4
+    Tone(top: hex(0x3FE0F0), bottom: hex(0x00AFD6), ink: nearBlack),  // aqua 12.2, 7.6
+]
+// The last hours: hot orange to red. 6.8, 4.7.
+let urgentTone = Tone(top: hex(0xFF6A2B), bottom: hex(0xE83A0C), ink: nearBlack)
+
+// A new colour every day. Seven colours and fourteen poses, so the Motivation widget's pose
+// and colour always change together.
+func toneOfDay(_ date: Date) -> Tone { palette[((dayNumber(date) % palette.count) + palette.count) % palette.count] }
+
+// ---- The little extras, drawn rather than baked into the pictures
+
+// A mascot from the asset catalog. In iOS 18's tinted and clear looks it stays in full colour.
+struct Mascot: View {
+    let name: String
+    var body: some View {
+        if #available(iOS 18.0, *) {
+            Image(name).resizable().widgetAccentedRenderingMode(.fullColor).scaledToFit()
+        } else {
+            Image(name).resizable().scaledToFit()
+        }
+    }
+}
+
+// White pill with dark text: readable on every background.
+struct Badge: View {
+    let text: Text
+    var size: CGFloat = 13
+    var body: some View {
+        text
+            .font(.system(size: size, weight: .heavy, design: .rounded))
+            .foregroundStyle(nearBlack)
+            .lineLimit(1).minimumScaleFactor(0.6)
+            .padding(.horizontal, size * 0.7).padding(.vertical, size * 0.3)
+            .background(Capsule().fill(.white))
+    }
+}
+
+// Three dashes fanning out, the "look at me" lines next to a big number.
+struct Sparks: View {
+    var color: Color
+    var body: some View {
+        ZStack {
+            ForEach(0..<3) { i in
+                Capsule().fill(color).frame(width: 3, height: 8)
+                    .offset(y: -9)
+                    .rotationEffect(.degrees(Double(i - 1) * 42))
+            }
+        }
+        .frame(width: 22, height: 22)
+    }
+}
+
+// Sparkles, and confetti on a day that is done. Sits behind the mascot only, never the words.
+struct Celebration: View {
+    var confetti = false
+    @Environment(\.widgetRenderingMode) var mode
+    private static let bits: [(x: CGFloat, y: CGFloat, color: Color, angle: Double, round: Bool)] = [
+        (0.06, 0.18, .white, 20, false), (0.92, 0.10, hex(0xFFDF4A), -30, false), (0.22, 0.04, hex(0x5CCBFF), 50, true),
+        (0.98, 0.55, .white, 70, true), (0.03, 0.62, hex(0xFF5FA8), -15, false), (0.70, 0.02, .white, 10, false),
+        (0.45, 0.10, hex(0xFFA41B), 35, true), (0.86, 0.86, hex(0x8B4DFF), -45, false),
+    ]
+    var body: some View {
+        GeometryReader { g in
+            ZStack {
+                if mode == .fullColor && confetti {
+                    ForEach(0..<Self.bits.count, id: \.self) { i in
+                        let b = Self.bits[i]
+                        Group {
+                            if b.round { Circle().fill(b.color).frame(width: 6, height: 6) }
+                            else { RoundedRectangle(cornerRadius: 1.5).fill(b.color).frame(width: 4, height: 10) }
+                        }
+                        .rotationEffect(.degrees(b.angle))
+                        .position(x: g.size.width * b.x, y: g.size.height * b.y)
+                    }
+                }
+                Image(systemName: "sparkle").font(.system(size: 14, weight: .bold)).foregroundStyle(.white)
+                    .position(x: g.size.width * 0.12, y: g.size.height * 0.30)
+                Image(systemName: "sparkle").font(.system(size: 9, weight: .bold)).foregroundStyle(.white.opacity(0.9))
+                    .position(x: g.size.width * 0.88, y: g.size.height * 0.24)
+            }
+        }
+    }
+}
+
+// A mascot in its own box, with the extras behind it. The box is reserved: words never go in it.
+struct MascotBox: View {
+    let name: String
+    var confetti = false
+    var body: some View {
+        Mascot(name: name)
+            .background(Celebration(confetti: confetti))
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+    }
+}
 
 // The Quota ring, drawn rather than shipped as an image so it is sharp at every size.
 struct Mark: View {
@@ -131,14 +245,13 @@ extension View {
         }
     }
 
-    // A picture from the widget's asset catalog, filling the whole widget behind the words.
-    // Only the one named is loaded. iOS 16 gives a widget no margins of its own, so the words
-    // get them here.
-    @ViewBuilder func widgetArt(_ name: String) -> some View {
+    // A colour background for the home screen widgets. iOS 16 gives a widget no margins of
+    // its own, so the words get them here.
+    @ViewBuilder func widgetBackground(_ tone: Tone) -> some View {
         if #available(iOS 17.0, *) {
-            containerBackground(for: .widget) { Image(name).resizable().scaledToFill() }
+            containerBackground(for: .widget) { tone.fill }
         } else {
-            padding(16).background(Image(name).resizable().scaledToFill())
+            padding(16).background(tone.fill)
         }
     }
 }
