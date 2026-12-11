@@ -467,6 +467,13 @@
         getUser: async () => ({ data: { user: { id: 'u1', email: M().email ?? 'ari@example.com', user_metadata: M().meta || {} } }, error: null }),
         // Off to Apple or Google. A real one leaves the page; here it is only written down.
         signInWithOAuth: async (args) => { (self.__oauth = self.__oauth || []).push({ ...args }); return { data: {}, error: null }; },
+        // The ID token from the phone's own Apple or Google sheet, traded for a session.
+        signInWithIdToken: async (args) => {
+          (self.__idTokens = self.__idTokens || []).push({ ...args });
+          if (M().idTokenError) return { data: {}, error: err(M().idTokenError) };
+          M().session = { user: { id: 'u1' } };
+          return { data: { session: M().session, user: { id: 'u1', user_metadata: M().meta || {} } }, error: null };
+        },
         // A code to log in with. Refused only when a test says so, the way a real one is
         // refused for going too fast.
         signInWithOtp: async (args) => { (self.__otpSends = self.__otpSends || []).push({ ...args });

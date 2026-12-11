@@ -160,6 +160,12 @@ begin
   if has_function_privilege('anon', 'public.my_profile()', 'EXECUTE') then
     raise exception 'my_profile() is open to the anon key';
   end if;
+  -- The Apple refresh tokens (v68) are the service role's alone.
+  if has_table_privilege('authenticated', 'public.apple_tokens', 'SELECT')
+     or has_table_privilege('anon', 'public.apple_tokens', 'SELECT')
+     or has_table_privilege('authenticated', 'public.apple_tokens', 'INSERT') then
+    raise exception 'apple_tokens is reachable from the API';
+  end if;
   -- Every table in public has RLS on. A new one without it is open to the anon key.
   if exists (select 1 from pg_class c join pg_namespace n on n.oid = c.relnamespace
              where n.nspname = 'public' and c.relkind = 'r' and not c.relrowsecurity) then

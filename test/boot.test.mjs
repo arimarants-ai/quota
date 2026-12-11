@@ -2994,9 +2994,68 @@ await withPage({ session: null, providers: { google: true } }, async page => {
     history.replaceState(null, '', '#error=access_denied&error_description=denied'); goToHash(); });
   check('  a cancelled Google sign-in says so', /cancelled/.test((await page.evaluate(() => self.__alerts)).join(' ')) && !(await page.evaluate(() => location.hash)));
 });
+// Inside the App Store app: the phone's own sheets, never a redirect.
 await withNative({ session: null, providers: { apple: true, google: true } }, async page => {
   await settle(page);
-  check('inside the App Store app neither shows until it can sign in natively', await page.locator('#app .oauth').count() === 0);
+  check('inside the iPhone app Apple shows first, then Google, now its client ID is filled in',
+    await page.evaluate(() => [...document.querySelectorAll('#app .oauth')].map(b => b.classList[1]).join()) === 'apple,google');
+  check('  Google comes after Apple, never without it, and stays hidden while its client ID is a placeholder', await page.evaluate(() => {
+    const id = '123-abc.apps.googleusercontent.com', both = {apple: true, google: true};
+    return nativeOffers(both, 'ios', true, id).join() === 'apple,google'
+      && nativeOffers({google: true}, 'ios', true, id).join() === ''
+      && nativeOffers(both, 'ios', true, 'REPLACE_WITH_GOOGLE_IOS_CLIENT_ID').join() === 'apple'
+      && nativeOffers(both, 'android', true, id).join() === '' && nativeOffers(both, 'ios', false, id).join() === '';
+  }));
+  const n = await page.evaluate(async () => { const a = await makeNonce(), b = await makeNonce();
+    const h = hex(await crypto.subtle.digest('SHA-256', new TextEncoder().encode(a.raw)));
+    return {raw: a.raw, hashed: a.hashed, h, differs: a.raw !== b.raw}; });
+  check('a nonce is 32 random bytes, and Apple gets its SHA-256', /^[0-9a-f]{64}$/.test(n.raw) && n.hashed === n.h && n.hashed !== n.raw && n.differs, JSON.stringify(n));
+  // On the log-in screen too.
+  await page.evaluate(() => { S.auth = 'login'; render(); });
+  await page.waitForTimeout(150);
+  check('  the log-in screen has the Apple button', await page.locator('#app .oauth.apple').count() === 1);
+});
+// A new person through Apple, arriving on an invite: the sheet, the token with the raw nonce,
+// the name Apple gave kept, every gate still in front of them, and the invite still waiting.
+await withNative({ session: null, noUsername: true, providers: { apple: true }, socialProfile: { givenName: 'Ari', familyName: 'Marants' } }, async page => {
+  await page.evaluate(() => setPending('abc123XYZ789'));
+  await settle(page);
+  await page.locator('#app .oauth.apple').click();
+  await page.waitForTimeout(900);
+  const got = await page.evaluate(() => ({ login: __native.socialLogins, init: __native.socialInit, tokens: self.__idTokens, edits: self.__userEdits,
+    invokes: (self.__invokes || []).filter(x => x.name === 'apple'), code: pendingJoin(), joined: !!self.__joined }));
+  const sent = got.login && got.login[0], tok = got.tokens && got.tokens[0];
+  check('Apple opens the phone\'s sheet with a hashed nonce, and Supabase gets the raw one', sent && sent.provider === 'apple' && tok && tok.provider === 'apple'
+    && tok.token === 'header.payload.sig' && /^[0-9a-f]{64}$/.test(tok.nonce) && sent.options.nonce !== tok.nonce, JSON.stringify(got));
+  check('  the Apple code goes to the server to be kept for revoking', got.invokes.length === 1 && got.invokes[0].body.action === 'link' && got.invokes[0].body.code === 'code123');
+  check('  the name Apple gave once is kept on the account', got.edits.some(e => e.data && e.data.full_name === 'Ari Marants'), JSON.stringify(got.edits));
+  check('  and a new account still has the username and the birthday to go', await page.locator('#app input[name=username]').count() === 1
+    && await page.locator('#app input[name=birthday][required]').count() === 1);
+  check('  with the invite still waiting for when they are done', got.code === 'abc123XYZ789' && !got.joined, JSON.stringify(got));
+  check('  and still under 13 is refused', await page.evaluate(() => ageOn('2020-01-01') < 13));
+});
+const GOOGLE_ID = /const GOOGLE_IOS_CLIENT_ID = '([^']+)'/.exec(readSync(new URL('../app/index.html', import.meta.url), 'utf8'))[1];
+// Somebody coming back through Google, once its client ID is in: straight in, and the crew
+// they were invited to joined there and then, as a log-in by email does.
+await withNative({ session: null, providers: { apple: true, google: true } }, async page => {
+  await page.evaluate(() => setPending('abc123XYZ789'));
+  await settle(page);
+  await page.evaluate(() => nativeSignIn('google'));
+  await page.waitForTimeout(900);
+  const got = await page.evaluate(() => ({ tokens: self.__idTokens, init: __native.socialInit, apple: (self.__invokes || []).filter(x => x.name === 'apple'),
+    joined: !!self.__joined, code: pendingJoin(), user: !!me()?.username }));
+  check('a returning person through Google is signed in with the Google token', got.tokens && got.tokens[0].provider === 'google' && got.user, JSON.stringify(got));
+  check('  with Google set up on the phone from GOOGLE_IOS_CLIENT_ID, online', got.init && !!got.init.apple && got.init.google
+    && got.init.google.iOSClientId === GOOGLE_ID && got.init.google.mode === 'online', JSON.stringify(got.init));
+  check('  nothing sent to the Apple function for a Google sign-in', !got.apple.length);
+  check('  and the invite they arrived on taken straight away', got.joined && got.code === '', JSON.stringify(got));
+});
+// Closing the sheet is not an error; a refusal is said in words.
+await withNative({ session: null, providers: { apple: true }, socialError: 'The operation couldn\u2019t be completed. (com.apple.AuthenticationServices.AuthorizationError error 1001.)' }, async (page, alerts) => {
+  await settle(page);
+  await page.locator('#app .oauth.apple').click();
+  await page.waitForTimeout(400);
+  check('cancelling the Apple sheet says nothing and signs nobody in', !alerts.length && !(await page.evaluate(() => self.__idTokens || [])).length, alerts.join());
 });
 
 // Logging in with a code instead of the password.
@@ -7526,6 +7585,8 @@ await withPage(SIGNED_IN, async page => {
   check('  the right one removes every file first, including ones in groups since left',
     ['1/u1/p.mp4', '9/u1/left.mp4', 'u1/me.jpg'].every(x => removed.includes(x)), JSON.stringify(removed));
   check('  then deletes the account', (await page.evaluate(() => self.__rpcs)).includes('delete_account'));
+  check('  having asked for the Apple connection to be revoked first',
+    (await page.evaluate(() => (self.__invokes || []).filter(x => x.name === 'apple').map(x => x.body.action))).join() === 'revoke');
   check('  and leaves nothing on the phone and nobody signed in',
     await page.evaluate(() => !S.me && localStorage.getItem('theme') === null));
 });
@@ -7573,6 +7634,12 @@ async function withNative(mode, body, platform = 'ios', perm = {}) {
           getPhoto: call('Camera', 'getPhoto', () => { throw new Error('User denied access to photos'); }) },
         Clipboard: { read: call('Clipboard', 'read', () => { if (!self.__clip) throw new Error('There is no data on the clipboard'); return { value: self.__clip, type: 'text/plain' }; }),
           write: call('Clipboard', 'write', a => { self.__clip = a.string; }) },
+        // The phone's Apple and Google sheets. What comes back is the test's to say.
+        SocialLogin: { initialize: call('SocialLogin', 'initialize', a => { N.socialInit = a; }),
+          login: call('SocialLogin', 'login', a => { N.socialLogins = [...(N.socialLogins || []), a];
+            if (self.__MODE && self.__MODE.socialError) throw new Error(self.__MODE.socialError);
+            return { provider: a.provider, result: { idToken: 'header.payload.sig', authorizationCode: a.provider === 'apple' ? 'code123' : undefined,
+              profile: (self.__MODE && self.__MODE.socialProfile) || {} } }; }) },
         PushNotifications: { addListener: listen('PushNotifications'),
           checkPermissions: call('PushNotifications', 'checkPermissions', { receive: 'prompt' }),
           requestPermissions: call('PushNotifications', 'requestPermissions', { receive: 'granted' }),

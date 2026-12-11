@@ -5314,3 +5314,22 @@ select cron.schedule('live-activity-stages', '*/5 * * * *', $cron$
   ) where exists (select 1 from private.config where key = 'hook_secret' and value <> '')
       and exists (select 1 from public.live_activity_tokens);
 $cron$);
+
+-- ============================================================
+-- v68 (Sign in with Apple in the iOS app): safe to run on an existing project, and safe
+-- to run twice. Deploy the `apple` function after it, with its four secrets
+-- (supabase/functions/apple/index.ts says which).
+--
+-- The refresh token Apple hands back for somebody who signed in with Apple, kept only so
+-- it can be revoked when they delete their account. Nobody reads it but the service role:
+-- row security is on with no policy at all, and the API roles have no grant on it. It goes
+-- with the account (on delete cascade), after the function has revoked it.
+-- ============================================================
+create table if not exists public.apple_tokens (
+  user_id uuid primary key references auth.users(id) on delete cascade,
+  refresh_token text not null,
+  updated_at timestamptz not null default now()
+);
+alter table public.apple_tokens enable row level security;
+revoke all on table public.apple_tokens from public, anon, authenticated;
+grant select, insert, update, delete on table public.apple_tokens to service_role;
