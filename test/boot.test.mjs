@@ -7473,7 +7473,8 @@ async function withNative(mode, body, platform = 'ios', perm = {}) {
         Haptics: { impact: call('Haptics', 'impact'), notification: call('Haptics', 'notification') },
         StatusBar: { setStyle: call('StatusBar', 'setStyle'), setBackgroundColor: call('StatusBar', 'setBackgroundColor') },
         App: { addListener: listen('App'), minimizeApp: call('App', 'minimizeApp') },
-        Quota: { setWidget: quota('setWidget'), startCountdown: quota('startCountdown'), endCountdown: quota('endCountdown') },
+        Quota: { setWidget: quota('setWidget'), startCountdown: quota('startCountdown'), endCountdown: quota('endCountdown'),
+          addListener: listen('Quota') },
         Camera: { checkPermissions: call('Camera', 'checkPermissions', () => ({ camera: perm.camera || 'granted', photos: 'granted' })),
           getPhoto: call('Camera', 'getPhoto', () => { throw new Error('User denied access to photos'); }) },
         PushNotifications: { addListener: listen('PushNotifications'),
@@ -7508,6 +7509,9 @@ await withNative({ ...SIGNED_IN, wheel: false }, async page => {
   check('  and a 0 is posting too', zero.posted === true && zero.cdLeft === 50, JSON.stringify(zero));
   const all = await snap(50);
   check('done: nothing left for the Countdown', all.done === true && all.cdLeft === 0 && all.cdPct === 1, JSON.stringify(all));
+  // The card's push token and its end come back as plugin events, which go to the server.
+  check('the countdown card\'s token and its end are listened for', await page.evaluate(() =>
+    ['countdownToken', 'countdownEnded'].every(e => (__native.listeners[`Quota.${e}`] || []).length === 1)));
   check('the line of the day is one of the fourteen, in turn, the same for a date wherever it is asked',
     await page.evaluate(() => lineOfDay('1970-01-01').n === 1 && lineOfDay('1970-01-14').n === 14 && lineOfDay('1970-01-15').n === 1
       && lineOfDay('2026-11-10').line === MOTIVATION[(dayNo('2026-11-10') % 14)] && MOTIVATION.length === 14));
