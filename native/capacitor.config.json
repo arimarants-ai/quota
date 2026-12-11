@@ -8,6 +8,7 @@
     "SplashScreen": { "launchShowDuration": 600, "launchAutoHide": true, "backgroundColor": "#ffffff", "showSpinner": false },
     "StatusBar": { "overlaysWebView": true, "style": "LIGHT" },
     "PushNotifications": { "presentationOptions": ["badge", "sound", "alert"] },
-    "Keyboard": { "resize": "none", "autoBackdropColor": "dom" }
+    "Keyboard": { "resize": "none", "autoBackdropColor": "dom" },
+    "SocialLogin": { "providers": { "apple": true, "google": true, "facebook": false, "twitter": false }, "logLevel": 1 }
   }
 }

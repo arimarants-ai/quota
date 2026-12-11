@@ -8236,6 +8236,11 @@ async function deleteAccount(f) {
         if (error) throw error;
       }
     }
+    // Signed in with Apple: Apple requires the app's connection to the Apple ID to be cut
+    // too. Done first, while the session still exists to ask with. Not a reason to keep the
+    // account if it fails: the account going matters more than the connection does.
+    try { const {error} = await sb.functions.invoke('apple', {body: {action: 'revoke'}}); if (error) console.error('Apple revoke', error); }
+    catch (e) { console.error('Apple revoke', e); }
     const gone = await sb.rpc('delete_account');
     if (gone.error) throw gone.error;
   } catch (e) {
@@ -8431,13 +8436,68 @@ const finePrint = () => `<p class="fine">By continuing you agree to Quota's ${['
 // ---- Apple and Google
 // Which ones this phone gets. Apple only where there is an Apple ID to use it with: on a
 // Samsung or a Pixel the button would be a stranger's. Google works everywhere. Inside the
-// App Store app neither shows yet: Google refuses to sign in inside an app's web view, and
-// both need the phone's own sign-in sheet, which is the native app's job.
+// App Store app it is the phone's own sheet instead of a redirect (Google refuses to sign
+// in inside an app's web view): see nativeOffers() below.
 //
 // Whether a provider is switched on is Supabase's to say, not this file's, so turning
 // Apple on once the developer account exists is a dashboard switch and not a release.
 const device = () => NATIVE ? Capacitor.getPlatform() : isIOS() ? 'ios' : /Android/i.test(navigator.userAgent) ? 'android' : 'web';
-const offers = () => NATIVE || !S.providers ? [] : [device() === 'ios' && S.providers.apple && 'apple', S.providers.google && 'google'].filter(Boolean);
+const offers = () => !S.providers ? [] : NATIVE ? nativeOffers(S.providers, device(), !!plug('SocialLogin'), GOOGLE_IOS_CLIENT_ID)
+  : [device() === 'ios' && S.providers.apple && 'apple', S.providers.google && 'google'].filter(Boolean);
+
+// ---- Apple and Google inside the App Store app
+// The phone's own sheets (@capgo/capacitor-social-login), never a browser, and the ID token
+// they hand back is traded with Supabase for a session. iPhone only for now: Android's app
+// keeps email until it has its own Google setup.
+//
+// The iOS OAuth client from Google Cloud. Fill this in, and put the same ID reversed
+// (com.googleusercontent.apps.<the part before .apps.googleusercontent.com>) in
+// native/ios/App/App/Info.plist under CFBundleURLSchemes. test/native.test.mjs fails if the
+// two disagree. While it still says REPLACE_WITH the Google button stays hidden.
+const GOOGLE_IOS_CLIENT_ID = 'REPLACE_WITH_GOOGLE_IOS_CLIENT_ID';
+// Apple first, and Google never without Apple: App Review guideline 4.8.
+const nativeOffers = (on, platform, plugged, googleId) => platform !== 'ios' || !plugged || !on.apple ? []
+  : ['apple', on.google && /\.apps\.googleusercontent\.com$/.test(googleId) && 'google'].filter(Boolean);
+// A fresh random nonce for every sign-in. Apple and Google are given its SHA-256 and write
+// that into the ID token; Supabase is given the nonce itself, hashes it and compares, so a
+// token lifted from somewhere else cannot be replayed into a session.
+const hex = buf => [...new Uint8Array(buf)].map(b => b.toString(16).padStart(2, '0')).join('');
+async function makeNonce() {
+  const raw = hex(crypto.getRandomValues(new Uint8Array(32)));
+  return {raw, hashed: hex(await crypto.subtle.digest('SHA-256', new TextEncoder().encode(raw)))};
+}
+let socialReady = null;
+async function nativeSignIn(provider) {
+  const SL = plug('SocialLogin'), who = provider === 'apple' ? 'Apple' : 'Google';
+  let r;
+  try {
+    socialReady ||= SL.initialize({apple: {clientId: 'app.hitquota.quota', useProperTokenExchange: true},
+      ...(nativeOffers({apple: 1, google: 1}, 'ios', true, GOOGLE_IOS_CLIENT_ID).includes('google') && {google: {iOSClientId: GOOGLE_IOS_CLIENT_ID, mode: 'online'}})});
+    await socialReady.catch(e => { socialReady = null; throw e; });
+    const n = await makeNonce();
+    r = (await SL.login({provider, options: {scopes: provider === 'apple' ? ['email', 'name'] : ['email', 'profile'], nonce: n.hashed}})).result || {};
+    if (!r.idToken) throw new Error(`${who} did not say who you are`);
+    const {data, error} = await sb.auth.signInWithIdToken({provider, token: r.idToken, nonce: n.raw});
+    if (error) throw error;
+    // Apple says the name once, on the very first sign-in, and never in the token. Kept on
+    // the account so the next screen can fill it in; a name already there is left alone.
+    const p = r.profile || {}, full = [p.givenName, p.familyName].filter(Boolean).join(' ').trim().slice(0, 40);
+    if (full && !(data.user?.user_metadata || {}).full_name) await sb.auth.updateUser({data: {full_name: full}});
+  } catch (e) {
+    // Closing the sheet is a change of mind, not something that went wrong.
+    if (/cancel|1001/i.test(String(e?.message || e))) return;
+    return alert(friendlyError(e, `Couldn't sign in with ${who}. Try again.`));
+  }
+  // So the Apple connection can be cut when the account is deleted, which Apple requires.
+  // Nothing waits on it: a sign-in that worked is not undone by this failing.
+  if (provider === 'apple' && r.authorizationCode) sb.functions.invoke('apple', {body: {action: 'link', code: r.authorizationCode}})
+    .then(({error}) => error && console.error('Apple link', error)).catch(e => console.error('Apple link', e));
+  S.auth = 'login'; S.tab = 'feed';
+  await load(); render(); scrollTo(0, 0);
+  // A returning person joins the crew they were invited to now. A new one still has the
+  // username, birthday and terms to go, and saveSetup() takes the invite when they are done.
+  if (me()?.username) await takePendingJoin();
+}
 async function peekProviders() {
   try {
     const res = await fetch(`${SUPABASE_URL}/auth/v1/settings`, {headers: {apikey: SUPABASE_KEY}});
@@ -8454,6 +8514,7 @@ const oauthButtons = () => offers().map(p => `<button type="button" class="oauth
 // rest of the account with their name already in it; somebody returning comes back in.
 // An invite they arrived on is in storage, so it survives the trip.
 async function oauth(provider) {
+  if (NATIVE) return nativeSignIn(provider);
   const {error} = await sb.auth.signInWithOAuth({provider, options: {redirectTo: location.origin + '/'}});
   if (error) alert(friendlyError(error, `Couldn't reach ${provider === 'apple' ? 'Apple' : 'Google'}. Try again.`));
 }

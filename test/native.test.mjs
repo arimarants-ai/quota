@@ -165,4 +165,18 @@ for (const [name, folder, targetId, groupId] of [['the app', 'App', '504EC3031FE
     EmailsOrTextMessages: 'Emails or Text Messages', UserID: 'User ID', DeviceID: 'Device ID', OtherDataTypes: 'Other Data', ProductInteraction: 'Product Interaction' };
   ok(types.length > 0 && types.every(t => label[t] && store.includes(label[t])), `the app's manifest lists ${types.length} kinds of data, each one in the App Privacy answers`);
 }
+// Sign in with Apple and Google (native-social-signin).
+{
+  for (const f of ['App.entitlements', 'App.Release.entitlements'])
+    ok(/<key>com\.apple\.developer\.applesignin<\/key>\s*<array>\s*<string>Default<\/string>\s*<\/array>/.test(read(`native/ios/App/App/${f}`)), `${f} can Sign in with Apple`);
+  // The Google client ID is filled in once, in the page; the URL scheme is the same ID reversed.
+  const id = /const GOOGLE_IOS_CLIENT_ID = '([^']+)'/.exec(read('app/index.html'))?.[1] || '';
+  const scheme = /<string>(com\.googleusercontent\.apps\.[^<]+)<\/string>/.exec(read('native/ios/App/App/Info.plist'))?.[1] || '';
+  const want = id.startsWith('REPLACE_WITH') ? `com.googleusercontent.apps.${id}` : `com.googleusercontent.apps.${id.replace(/\.apps\.googleusercontent\.com$/, '')}`;
+  ok(!!id && scheme === want, `Info.plist has the Google client ID reversed as its URL scheme (${scheme})`);
+  const cfg = JSON.parse(read('native/capacitor.config.json')).plugins.SocialLogin.providers;
+  ok(cfg.apple && cfg.google && cfg.facebook === false && cfg.twitter === false, 'the sign-in plugin brings Apple and Google and leaves the Facebook SDK out');
+  const spm = read('native/ios/App/CapApp-SPM/Package.swift');
+  ok(spm.includes('.iOS(.v15)') && spm.includes('CapgoCapacitorSocialLogin'), '  it is in the Swift package, which still targets iOS 15');
+}
 console.log('PASS: the widgets hold together where no compiler looks');
