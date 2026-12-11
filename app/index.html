@@ -597,6 +597,35 @@ button.rg{border:0;font:inherit}
 #recap .aw-also p{margin:6px 0 0;font-size:13.5px;display:flex;flex-direction:column}
 #recap .aw-also em{font-style:normal;color:rgba(255,255,255,.7)}
 /* This month's, on the group page: a soft rounded card, a row an award. */
+.card.awards.tapcard{cursor:pointer}
+.card.awards .aall{display:flex;align-items:center;justify-content:center;gap:6px;width:100%;margin-top:10px;padding:12px 0;border-radius:var(--r-pill);background:var(--text);color:var(--bg);font-size:14px;font-weight:800}
+.card.awards .aall svg{width:16px;height:16px;fill:none;stroke:currentColor;stroke-width:2.4;stroke-linecap:round;stroke-linejoin:round}
+/* The Awards page: a chip a month, a card an award. */
+.awmonths{display:flex;gap:6px;overflow-x:auto;padding:12px 18px 2px;scrollbar-width:none}
+.awmonths::-webkit-scrollbar{display:none}
+.awmonths .chip{flex:none;font-size:13px;padding:8px 13px;border:0;color:var(--text)}
+.awmonths .chip.on{background:var(--mk);color:#fff}
+.awnote{margin:8px 18px 0;font-size:13px}
+.awcard .awh{display:flex;align-items:center;gap:12px}
+.awcard .awh .grow{min-width:0}
+.awcard .awh b{display:block;font-size:15px;font-weight:800}
+.awcard .awh .grow span{display:block;font-size:12.5px;color:var(--muted)}
+.awcard .aic{width:36px;height:36px;border-radius:50%;background:var(--card);display:grid;place-items:center;flex:none}
+.awcard .aic svg{width:19px;height:19px;fill:none;stroke:var(--acc,currentColor);stroke-width:2;stroke-linecap:round;stroke-linejoin:round}
+.awcard .awnone{margin:12px 0 0;font-weight:800;color:var(--muted)}
+.awcard .awbig{display:flex;align-items:baseline;gap:8px;flex-wrap:wrap;margin-top:12px}
+.awcard .awbig .num{font-size:44px;line-height:1;color:var(--mkt)}
+.awcard .awbig span{font-size:13px;font-weight:700;color:var(--muted)}
+.awcard .awwho{display:flex;align-items:center;gap:10px;margin-top:8px;min-width:0}
+.awcard .awwho b{font-size:14px;font-weight:800;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.awcard .afaces{display:flex;flex:none}
+.awcard .afaces .av + .av{margin-left:-8px}
+.awcard .afaces .av{box-shadow:0 0 0 2px var(--soft)}
+.awcard .awbars{margin-top:12px;display:flex;flex-direction:column;gap:8px}
+.awcard .awbar{display:grid;grid-template-columns:minmax(0,5.5em) 1fr auto;align-items:center;gap:10px;font-size:12.5px}
+.awcard .awbar .prg2{margin:0}
+.awcard .awname{font-weight:700;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.awcard .awn{color:var(--muted);font-weight:700;white-space:nowrap}
 .card.awards .ahead{display:flex;align-items:center;justify-content:space-between;gap:10px}
 .card.awards .ahead b{font-size:16px;font-weight:800}
 .card.awards .aleft{font-size:12px;font-weight:800;padding:5px 10px;border-radius:var(--r-pill);background:var(--card);color:var(--muted);white-space:nowrap}
@@ -2171,7 +2200,7 @@ if (typeof supabase === 'undefined') {
 // Kept in step with VERSION in sw.js, and checked by test/static.test.mjs. It is what
 // answers "which build is this phone actually running", which is the first thing worth
 // knowing about a fault that only happens on somebody's own device.
-const BUILD = 'quota-v192';
+const BUILD = 'quota-v193';
 const SUPABASE_URL = 'https://txvjakpeyfnzigtsvmja.supabase.co';
 const SUPABASE_KEY = 'eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBhYmFzZSIsInJlZiI6InR4dmpha3BleWZuemlndHN2bWphIiwicm9sZSI6ImFub24iLCJpYXQiOjE3ODgyOTgzMDgsImV4cCI6MjEwMzg3NDMwOH0.W5YleWkxqjWFN-V9THtpO7Jcwy6LalqIYyAblXjkb9c';
 // Max video size. 50 MB is the hard cap on Supabase's free plan (verified: 50 MB uploads, 51 MB rejected).
@@ -3203,6 +3232,9 @@ async function fetchAll() {
   S.ticks = ticks;
   S.likes = (likes || []).map(l => ({p: l.post_id, u: l.user_id}));
   S.reacts = (reacts || []).map(r => ({p: r.post_id, u: r.user_id, e: r.emoji}));
+  // Every like and reaction, a blocked person's included, for Crowd favorite (monthAwards).
+  // Taken here because hideBlocked() takes theirs off the screen below.
+  S.cheers = [...S.likes, ...S.reacts];
   S.stories = (stories || []).map(x => ({id: x.id, u: x.user_id, kind: x.kind, path: x.media_path, store: storeOf(x),
     review: !!x.hidden_at, body: x.body, style: (x.style && typeof x.style === 'object') ? x.style : {}, ts: Date.parse(x.created_at)}));
   // Yours say what you have watched; the rest are who watched yours, which is all the
@@ -3263,7 +3295,7 @@ async function fetchAll() {
   // Whatever the recaps already signed is kept, so a reload does not empty their cards.
   const was = new Map(S.hist.map(h => [h.id, h]));
   S.hist = totals.map(t => ({id: t.id, groupId: t.group_id, userId: t.user_id, day: t.day, ts: Date.parse(t.created_at),
-    metric: t.metric, amount: t.amount, path: t.video_path, store: storeOf(t)}))
+    metric: t.metric, amount: t.amount, path: t.video_path, store: storeOf(t), held: !!t.hidden_at}))
     .map(h => { const o = was.get(h.id); return o && o.path === h.path ? {...h, url: o.url, until: o.until, poster: o.poster} : h; });
   // How far back the whole feed runs without a gap: the newest FIRST_PAGE by time, which
   // are the first FIRST_PAGE of these. Yesterday's posts can reach further back than that
@@ -5652,6 +5684,7 @@ function subScreen(v) {
     : !g ? (closeSub(), '')
     : v.kind === 'month' ? monthView(g)
     : v.kind === 'day' ? dayView(g, v.day)
+    : v.kind === 'awards' ? awardsView(g)
     : recapsView(g);
 }
 const backTo = (label, fn = 'closeSub()') => `<button class="ghost back" onclick="${fn}">‹ ${esc(label)}</button>`;
@@ -5796,11 +5829,28 @@ function myDayView(day) {
 // Blocking somebody hides them from you as everywhere else: an award of theirs is left off
 // your screen. It is never handed to the runner-up, which would be a different winner on
 // different phones.
-const AWARD_TITLE = {most: 'Most in one video', streak: 'Longest streak', never: 'Never missed a day'};
+//
+// Two more since (v193): Most total (everything posted towards the first quota) and Crowd
+// favorite (likes and reactions on your posts that month, your own on your own not counted).
+// Every member can read every like and reaction on the group's posts, so the phones agree
+// as long as each counts the same ones: a blocked person's are kept for this (S.cheers, taken
+// before hideBlocked drops them from the screen), and a post held for review is left out
+// everywhere, since only its poster can still see what it got.
+// Early bird and Night owl were asked for and are not here: a post carries its local day but
+// only a UTC time, and the poster's time zone is deliberately not readable by anybody else
+// (profiles.tz, v-column grant), so the only clock left is the viewer's, which differs by phone.
+const AWARD_TITLE = {most: 'Most in one video', streak: 'Longest streak', never: 'Never missed a day', total: 'Most total', crowd: 'Crowd favorite'};
+// Which a group's card leads with, and the order everywhere else.
+const AWARD_ORDER = ['most', 'streak', 'total', 'never', 'crowd'];
+const awardKeys = g => AWARD_ORDER.filter(k => k !== 'streak' || byDay(g));
+const AWARD_DEF = {most: 'Biggest single post', streak: 'Most days in a row this month', total: 'Everything logged this month',
+  never: 'Every one that was due, done', crowd: 'Most likes and reactions received'};
 const AWARD_ICON = {
   most: '<path d="M4 7.5h10.5v9H4zM14.5 10.5 20 7.5v9l-5.5-3"/>',
   streak: '<path d="M12 3c.6 3 4.5 4.7 4.5 9.3a4.5 4.5 0 0 1-9 0c0-2 1-3.3 2-4.3.3 1.6 1 2.5 2 2.8C11 8.6 11.2 5.6 12 3Z"/>',
   never: '<circle cx="12" cy="12" r="8.5"/><path d="M8.3 12.3l2.5 2.5 5-5.2"/>',
+  total: '<path d="M5 20V13M10 20V9M15 20V11M20 20V5M3.5 20h18"/>',
+  crowd: '<path d="M12 19.5s-7.5-4.4-7.5-9.6A4.2 4.2 0 0 1 12 7.6a4.2 4.2 0 0 1 7.5 2.3c0 5.2-7.5 9.6-7.5 9.6Z"/>',
 };
 const monthEndOf = from => { const y = +from.slice(0, 4), m = +from.slice(5, 7) - 1; return ymdOf(y, m, monthDays(y, m)); };
 // Named in UTC, for the same reason recapsOf names them that way.
@@ -5813,19 +5863,25 @@ function monthAwards(g, from) {
   if (from > t) return out;
   const days = [];
   for (let x = dayNo(from); x <= dayNo(to); x++) days.push(fromDayNo(x));
+  // board: everybody on it, best first, for the Awards page's bars.
   const top = (score) => {
     let best = 0, who = [];
+    const board = [];
     for (const uid of g.members) {
       const n = score(uid);
+      if (n > 0) board.push({uid, n});
       if (n > best) { best = n; who = [uid]; } else if (n === best && n > 0) who.push(uid);
     }
-    return {n: best, winners: best > 0 ? who : []};
+    return {n: best, winners: best > 0 ? who : [], board: board.sort((a, b) => b.n - a.n)};
   };
   // Most in one video: one post, not a day's total.
   const metric = (g.quotas[0] || {}).metric;
   if (metric) {
     const r = top(uid => Math.max(0, ...days.flatMap(d => totalsFor(g.id, uid, metric, d).map(x => +x.n || 0))));
     if (r.n > 0) out.push({k: 'most', ...r, unit: metric});
+    // Most total: the month's sum towards the same quota.
+    const s = top(uid => days.reduce((a, d) => a + done(g, uid, metric, d), 0));
+    if (s.n > 0) out.push({k: 'total', ...s, unit: metric});
   }
   // Longest streak: counted the way best() counts one, over rest days and over a day the
   // month's pass covered once something had been done, but only inside the month.
@@ -5874,15 +5930,31 @@ function monthAwards(g, from) {
   // Everybody who did it, not only whoever had the most days to do: somebody who joined on
   // the 10th and missed nothing since has never missed a day either.
   const all = g.members.map(uid => ({uid, n: counted(uid)})).filter(x => x.n > 0);
-  if (all.length) out.push({k: 'never', n: Math.max(...all.map(x => x.n)), winners: all.map(x => x.uid), unit: byDay(g) ? 'day' : unitOf(g)});
-  return out;
+  if (all.length) out.push({k: 'never', n: Math.max(...all.map(x => x.n)), winners: all.map(x => x.uid),
+    board: all.sort((a, b) => b.n - a.n), unit: byDay(g) ? 'day' : unitOf(g)});
+  // Crowd favorite: what the month's posts got, counted the same on every phone (see above).
+  const gone = voidedPosts(), mine = me() && me().id;
+  const posts = new Map(S.hist.filter(p => p.groupId === g.id && p.day >= from && p.day <= to && !p.held && !gone.has(p.id)).map(p => [p.id, p.userId]));
+  const got = {};
+  // Everybody else's from the load, your own as they are now, so a tap shows at once.
+  for (const c of [...(S.cheers || []).filter(c => c.u !== mine), ...[...S.likes, ...S.reacts].filter(c => c.u === mine)]) {
+    const owner = posts.get(c.p);
+    if (owner && owner !== c.u) got[owner] = (got[owner] || 0) + 1;
+  }
+  const crowd = top(uid => got[uid] || 0);
+  if (crowd.n > 0) out.push({k: 'crowd', ...crowd, unit: 'cheer'});
+  return out.sort((a, b) => AWARD_ORDER.indexOf(a.k) - AWARD_ORDER.indexOf(b.k));
 }
 // Who of an award's winners you can see.
 const awardShown = a => a.winners.filter(u => !S.blocked.has(u));
 // How an award's number reads: under the big number, and in a line.
+const cheers = n => n === 1 ? 'like or reaction' : 'likes and reactions';
 const awardUnit = a => a.k === 'most' ? `${a.unit} in one video` : a.k === 'streak' ? `${a.n === 1 ? 'day' : 'days'} in a row`
+  : a.k === 'total' ? `${a.unit} this month` : a.k === 'crowd' ? cheers(a.n)
   : `${plural(a.n, a.unit).replace(/^\d+ /, '')} due, ${a.unit === 'day' ? 'every one done' : 'every one made'}`;
-const awardShort = a => a.k === 'most' ? `${a.n} ${a.unit}` : plural(a.n, a.unit);
+// Any one person's number for an award, in a line: the bars on the Awards page use it too.
+const awardNum = (a, n) => a.k === 'most' || a.k === 'total' ? `${n.toLocaleString()} ${a.unit}` : a.k === 'crowd' ? `${n.toLocaleString()} ${cheers(n)}` : plural(n, a.unit);
+const awardShort = a => awardNum(a, a.n);
 const winnersText = ids => names(ids).replace(/^you\b/, 'You');
 
 // ---- recaps
@@ -6293,20 +6365,64 @@ function groupView(g) {
   <h3>Proof</h3>${flagTip(g)}${feed(S.posts.filter(p => p.groupId === g.id), false, false, g.id)}`;
 }
 // This month's awards, as they stand: who would get each one if the month closed now. It is
-// a race, not a verdict, so it says so, and an award nobody is on yet is up for grabs.
+// a race, not a verdict, so it says so. The card shows the first three somebody is on, in
+// AWARD_ORDER, and opens the Awards page for the rest; with nobody on any yet, the first
+// three are up for grabs.
+const awardRow = (k, a, who) => `<div class="arow"><span class="aic"><svg viewBox="0 0 24 24" aria-hidden="true">${AWARD_ICON[k]}</svg></span>
+      <div class="grow"><b>${esc(AWARD_TITLE[k])}</b><span>${who.length ? `${esc(winnersText(who))} · ${esc(awardShort(a))}` : 'Up for grabs'}</span></div>
+      ${who.length ? `<span class="afaces">${who.slice(0, 3).map(u => av(user(u), 'sm')).join('')}</span>` : ''}</div>`;
+const monthLeft = from => dayNo(monthEndOf(from)) - dayNo(today()) + 1;
 function awardsCard(g) {
   if (S.demo || g.members.length < 2) return '';
-  const t = today(), from = `${t.slice(0, 8)}01`, left = dayNo(monthEndOf(from)) - dayNo(t) + 1;
-  const list = monthAwards(g, from);
-  const rows = (byDay(g) ? ['most', 'streak', 'never'] : ['most', 'never']).map(k => {
-    const a = list.find(x => x.k === k), who = a ? awardShown(a) : [];
-    return `<div class="arow"><span class="aic"><svg viewBox="0 0 24 24" aria-hidden="true">${AWARD_ICON[k]}</svg></span>
-      <div class="grow"><b>${esc(AWARD_TITLE[k])}</b><span>${who.length ? `${esc(winnersText(who))} \u00b7 ${esc(awardShort(a))}` : 'Up for grabs'}</span></div>
-      ${who.length ? `<span class="afaces">${who.slice(0, 3).map(u => av(user(u), 'sm')).join('')}</span>` : ''}</div>`;
-  }).join('');
-  return `<div class="card awards"><div class="ahead"><b>${esc(monthName(from))} awards</b><span class="aleft">${plural(left, 'day')} left</span></div>
-    <p class="muted small">Who's on track right now. Anyone can still take it.</p>${rows}</div>`;
+  const from = `${today().slice(0, 8)}01`, list = monthAwards(g, from), keys = awardKeys(g);
+  const on = keys.map(k => ({k, a: list.find(x => x.k === k)})).map(x => ({...x, who: x.a ? awardShown(x.a) : []}));
+  const lead = on.filter(x => x.who.length);
+  const rows = (lead.length ? lead : on).slice(0, 3).map(x => awardRow(x.k, x.a, x.who)).join('');
+  // The button has no handler of its own: its tap is the card's, so it opens once.
+  return `<div class="card awards tapcard" onclick="openSub('awards',${g.id})"><div class="ahead"><b>${esc(monthName(from))} awards</b><span class="aleft">${plural(monthLeft(from), 'day')} left</span></div>
+    <p class="muted small">Who's on track right now. Anyone can still take it.</p>${rows}
+    <button type="button" class="aall">See all ${keys.length} awards<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 12h14M13 6l6 6-6 6"/></svg></button></div>`;
 }
+// The Awards page: every award that applies, this month's or a closed one's, with who is on
+// it. Months go back to when the group began, a year at most, and only those with a winner
+// you can see.
+// ponytail: each month's chip works out that month's awards on every render; a year of
+// months is still small next to the group screen's own sums.
+function awardMonths(g) {
+  const t = today(), out = [`${t.slice(0, 8)}01`];
+  const began = g.created_at ? ymd(new Date(g.created_at)).slice(0, 8) + '01' : '';
+  let y = +t.slice(0, 4), m = +t.slice(5, 7) - 1;
+  for (let i = 0; i < 12; i++) {
+    if (--m < 0) { m = 11; y--; }
+    const from = ymdOf(y, m, 1);
+    if (from < began) break;
+    if (monthAwards(g, from).some(a => awardShown(a).length)) out.push(from);
+  }
+  return out;
+}
+function awardsView(g) {
+  const months = awardMonths(g), from = months.includes(S.sub.month) ? S.sub.month : months[0];
+  const now = from === months[0], list = monthAwards(g, from);
+  const card = k => {
+    const a = list.find(x => x.k === k), who = a ? awardShown(a) : [];
+    const def = k === 'never' && !byDay(g) ? `Every ${unitOf(g)} that was due, made` : AWARD_DEF[k];
+    const head = `<div class="awh"><span class="aic"><svg viewBox="0 0 24 24" aria-hidden="true">${AWARD_ICON[k]}</svg></span>
+      <div class="grow"><b>${esc(AWARD_TITLE[k])}</b><span>${esc(def)}</span></div></div>`;
+    if (!who.length) return `<div class="card awcard">${head}<p class="awnone">${now ? 'Up for grabs' : 'Nobody took it'}</p></div>`;
+    const bars = a.board.filter(x => !S.blocked.has(x.uid)).slice(0, 3);
+    return `<div class="card awcard">${head}
+      <div class="awbig"><b class="num">${a.n.toLocaleString()}</b><span>${esc(awardUnit(a))}</span></div>
+      <div class="awwho"><span class="afaces">${who.slice(0, 3).map(u => av(user(u), 'sm')).join('')}</span><b>${esc(winnersText(who))}</b></div>
+      <div class="awbars">${bars.map(x => `<div class="awbar"><span class="awname">${esc(x.uid === me().id ? 'You' : name(user(x.uid)))}</span>
+        <span class="prg2"><i style="--w:${Math.max(4, Math.round(x.n / a.n * 100))}%"></i></span><span class="awn">${esc(awardNum(a, x.n))}</span></div>`).join('')}</div></div>`;
+  };
+  return `<div class="hdr"><div class="top"><button type="button" class="ghost gback" onclick="closeSub()">‹ ${esc(g.name)}</button>
+      <span class="end">${helpBtn()}</span></div><h1>Awards</h1></div>
+    <div class="awmonths">${months.map(m => `<button type="button" class="chip${m === from ? ' on' : ''}" aria-pressed="${m === from}" onclick="awardMonth(${jsq(m)})">${esc(monthName(m))}${m.slice(0, 4) === today().slice(0, 4) ? '' : ` ${m.slice(0, 4)}`}</button>`).join('')}</div>
+    <p class="muted awnote">${now ? `${plural(monthLeft(from), 'day')} left. This is a race, not a verdict.` : `Final for ${esc(monthName(from))}.`}</p>
+    ${awardKeys(g).map(card).join('')}`;
+}
+function awardMonth(m) { S.sub = {...S.sub, month: m}; render(); }
 // Who owes the crew, kindly: a name, the forfeit in the crew's own words, and which day.
 // Anybody else in the group can mark it paid; nobody marks their own.
 function owedCard(g) {
@@ -14553,7 +14669,8 @@ if (location.hash === '#test') {
   // ---- the month's awards, on March 2026, which is long closed. Everybody joined on 20 February.
   {
     const was = S.totals, wasJ = S.joined, wasB = S.blocked;
-    S.totals = []; S.joined = {}; S.blocked = new Set();
+    const wasH = S.hist, wasL = S.likes, wasR = S.reacts, wasC = S.cheers, wasF = S.flags, wasM = S.me;
+    S.totals = []; S.joined = {}; S.blocked = new Set(); S.hist = []; S.likes = []; S.reacts = []; S.cheers = []; S.flags = [];
     const mk = (id, members, more = {}) => { members.forEach(u => { S.joined[`${id}|${u}`] = Date.parse('2026-02-20T12:00'); });
       return {id, quotas: [{metric: 'pushups', target: 10}], members, created_at: '2026-01-01T12:00', ...more}; };
     const add = (gid, u, d, n = 10, m = 'pushups') => S.totals.push({g: gid, u, d, m, n});
@@ -14607,7 +14724,40 @@ if (location.hash === '#test') {
       'blocking somebody hides them on your screen and leaves the winners as they are');
     console.assert(awardUnit(aw(g2, 'streak')) === 'days in a row' && awardShort(aw(g1, 'most')) === '30 pushups'
       && awardUnit(aw(g3, 'never')) === 'days due, every one done', 'and the awards read as they should');
+    S.blocked = new Set();
+    // Most total: the month's sum towards the first quota, ties shared, only the month.
+    console.assert(aw(g1, 'total').n === 50 && aw(g1, 'total').winners.join() === 'a,c' && awardShort(aw(g1, 'total')) === '50 pushups'
+      && awardUnit(aw(g1, 'total')) === 'pushups this month', 'most total is 30 + 20 and 25 + 25, the 80 in February left out, and they share it', aw(g1, 'total'));
+    console.assert(awardNum({k: 'total', unit: 'pages'}, 1240) === `${(1240).toLocaleString()} pages`, '  and a big total reads with its separator');
+    console.assert(aw(g1, 'total').board.map(x => x.uid + x.n).join() === 'a50,c50,b30', '  with everybody on the board, best first, for the bars');
+    console.assert(aw(g5, 'total').n === 100 && aw(g5, 'total').unit === 'lb', '  in whatever the quota counts');
+    // Crowd favorite: likes and reactions on the month's posts. You are a; x is somebody blocked.
+    S.me = {id: 'a'};
+    S.hist = [{id: 'p1', groupId: 60, userId: 'a', day: '2026-03-05'}, {id: 'p2', groupId: 60, userId: 'b', day: '2026-03-10'},
+      {id: 'p3', groupId: 60, userId: 'c', day: '2026-03-11', held: true}, {id: 'p4', groupId: 60, userId: 'c', day: '2026-04-01'},
+      {id: 'p5', groupId: 60, userId: 'c', day: '2026-03-06'}, {id: 'p6', groupId: 61, userId: 'c', day: '2026-03-06'}];
+    S.flags = [{post: 'p5', outcome: 'upheld'}];
+    // What the load brought, a blocked person's included and a stale row of your own.
+    S.cheers = [{p: 'p1', u: 'b'}, {p: 'p1', u: 'c', e: '🔥'}, {p: 'p1', u: 'x'}, {p: 'p2', u: 'c'}, {p: 'p2', u: 'x', e: '💪'},
+      {p: 'p2', u: 'a'}, {p: 'p3', u: 'b'}, {p: 'p4', u: 'b'}, {p: 'p5', u: 'b'}, {p: 'p6', u: 'b'}];
+    // And your own as they are now: a like on b's post, and a reaction on your own.
+    S.likes = [{p: 'p2', u: 'a'}]; S.reacts = [{p: 'p1', u: 'a', e: '🔥'}];
+    S.blocked = new Set(['x']);
+    console.assert(aw(g1, 'crowd').n === 3 && aw(g1, 'crowd').winners.join() === 'a,b',
+      "crowd favorite: a blocked person's count too, your own on your own does not, nor a held, voided or April post, nor another group's", aw(g1, 'crowd'));
+    S.likes = [];
+    console.assert(aw(g1, 'crowd').winners.join() === 'a' && awardShort(aw(g1, 'crowd')) === '3 likes and reactions',
+      '  and taking your like back shows at once, not from the stale row', aw(g1, 'crowd'));
+    S.blocked = new Set(['a']);
+    console.assert(aw(g1, 'crowd').winners.join() === 'a' && !awardShown(aw(g1, 'crowd')).length,
+      '  a blocked winner is hidden, never replaced by the runner-up');
+    console.assert(monthAwards({...g1, members: ['a']}, '2026-03-01').length === 0, '  and a group of one still gets none');
+    // Which apply: a weekly group has no streak, so four; a daily one has all five, in order.
+    S.blocked = new Set();
+    console.assert(awardKeys(g4).join() === 'most,total,never,crowd' && awardKeys(g1).join() === AWARD_ORDER.join()
+      && monthAwards(g1, '2026-03-01').map(x => x.k).join() === 'most,streak,total,crowd', 'the awards that apply, in their order', monthAwards(g1, '2026-03-01'));
     S.totals = was; S.joined = wasJ; S.blocked = wasB;
+    S.hist = wasH; S.likes = wasL; S.reacts = wasR; S.cheers = wasC; S.flags = wasF; S.me = wasM;
   }
 
   // ---- the thirty-day grid: how much of a day got done, across the groups that needed it.
