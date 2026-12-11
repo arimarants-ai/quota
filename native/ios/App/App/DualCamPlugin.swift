@@ -35,6 +35,8 @@ public class DualCamPlugin: CAPPlugin, CAPBridgedPlugin {
 
     // { mode: 'photo' | 'video', maxSeconds?: number }
     //   -> { path, mime, seconds }, or rejected with code CANCELLED / DENIED / UNAVAILABLE.
+    // The screen has its own Photo / Video switch, so what comes back can be the other one:
+    // the mime says which, and a close says which mode it was left on ({ mode }).
     @objc func capture(_ call: CAPPluginCall) {
         guard AVCaptureMultiCamSession.isMultiCamSupported else {
             return call.reject("This phone can't run both cameras at once.", "UNAVAILABLE")
@@ -50,8 +52,8 @@ public class DualCamPlugin: CAPPlugin, CAPBridgedPlugin {
                     switch outcome {
                     case .done(let url, let mime, let seconds):
                         call.resolve(["path": url.absoluteString, "mime": mime, "seconds": seconds])
-                    case .cancelled:
-                        call.reject("Closed.", "CANCELLED")
+                    case .cancelled(let mode):
+                        call.reject("Closed.", "CANCELLED", nil, ["mode": mode])
                     case .failed(let why):
                         call.reject(why, "UNAVAILABLE")
                     }
@@ -87,12 +89,12 @@ public class DualCamPlugin: CAPPlugin, CAPBridgedPlugin {
 
 enum DualCamOutcome {
     case done(URL, String, Double)
-    case cancelled
+    case cancelled(String)
     case failed(String)
 }
 
 final class DualCamViewController: UIViewController, AVCaptureVideoDataOutputSampleBufferDelegate, AVCaptureAudioDataOutputSampleBufferDelegate {
-    private let video: Bool
+    private var video: Bool
     private let maxSeconds: Double
     // The flash, on both cameras at once: the light on the back, and for a picture the
     // whole screen white, as bright as it goes, for the front.
@@ -204,20 +206,7 @@ final class DualCamViewController: UIViewController, AVCaptureVideoDataOutputSam
         do {
             try add(camera: backCam, output: backOut, preview: backPreview, mirrored: false)
             try add(camera: frontCam, output: frontOut, preview: frontPreview, mirrored: true)
-            if video, AVCaptureDevice.authorizationStatus(for: .audio) == .authorized,
-               let mic = AVCaptureDevice.default(for: .audio) {
-                let micIn = try AVCaptureDeviceInput(device: mic)
-                if session.canAddInput(micIn) {
-                    session.addInputWithNoConnections(micIn)
-                    if session.canAddOutput(audioOut) {
-                        session.addOutputWithNoConnections(audioOut)
-                        audioOut.setSampleBufferDelegate(self, queue: dataQueue)
-                        let ports = micIn.ports.filter { $0.mediaType == .audio }
-                        let conn = AVCaptureConnection(inputPorts: ports, output: audioOut)
-                        if session.canAddConnection(conn) { session.addConnection(conn) }
-                    }
-                }
-            }
+            if video { addMic() }
         } catch {
             session.commitConfiguration()
             return fail("Both cameras couldn't be started.")
@@ -231,7 +220,23 @@ final class DualCamViewController: UIViewController, AVCaptureVideoDataOutputSam
         }
         session.startRunning()
         torch(flashOn && video)
-        DispatchQueue.main.async { self.shutter.isEnabled = true }
+        DispatchQueue.main.async { self.shutter.isEnabled = true; self.live = true }
+    }
+
+    // The microphone, for a clip. Added to the running session when Video is picked on this
+    // screen, inside a configuration change, so the cameras carry on without stopping.
+    // Only on sessionQueue, and only once; without permission the clip is silent.
+    private func addMic() {
+        guard !session.outputs.contains(audioOut), AVCaptureDevice.authorizationStatus(for: .audio) == .authorized,
+              let mic = AVCaptureDevice.default(for: .audio), let micIn = try? AVCaptureDeviceInput(device: mic),
+              session.canAddInput(micIn) else { return }
+        session.addInputWithNoConnections(micIn)
+        guard session.canAddOutput(audioOut) else { return session.removeInput(micIn) }
+        session.addOutputWithNoConnections(audioOut)
+        audioOut.setSampleBufferDelegate(self, queue: dataQueue)
+        let ports = micIn.ports.filter { $0.mediaType == .audio }
+        let conn = AVCaptureConnection(inputPorts: ports, output: audioOut)
+        if session.canAddConnection(conn) { session.addConnection(conn) }
     }
 
     private func add(camera: AVCaptureDevice, output: AVCaptureVideoDataOutput, preview: AVCaptureVideoPreviewLayer, mirrored: Bool) throws {
@@ -496,8 +501,8 @@ final class DualCamViewController: UIViewController, AVCaptureVideoDataOutputSam
 
     // ---- leaving
     @objc private func closeTapped() {
-        if recording { return stopRecording() }       // ✕ mid-clip keeps it, as in the page
-        end(.cancelled)
+        if recording || stopping { return stopRecording() }       // ✕ mid-clip keeps it, as in the page
+        end(.cancelled(video ? "video" : "photo"))
     }
     private func fail(_ why: String) { end(.failed(why)) }
     private func end(_ outcome: DualCamOutcome) {
@@ -586,12 +591,17 @@ final class DualCamViewController: UIViewController, AVCaptureVideoDataOutputSam
         shutter.addSubview(shutterInner)
         view.addSubview(shutter)
 
-        let label = UILabel()
-        label.text = video ? "FRONT + BACK VIDEO" : "FRONT + BACK"
-        label.textColor = Self.green
-        label.font = UIFont.systemFont(ofSize: 13, weight: .bold)
-        label.translatesAutoresizingMaskIntoConstraints = false
-        view.addSubview(label)
+        // Photo / Video, the same switch as on the page's camera: green for the one you are in.
+        // Changing it changes the shutter, not the cameras (see modeChanged).
+        modeSwitch.selectedSegmentIndex = video ? 0 : 1
+        modeSwitch.backgroundColor = UIColor(white: 0, alpha: 0.45)
+        modeSwitch.selectedSegmentTintColor = Self.green
+        let font = UIFont.systemFont(ofSize: 13, weight: .bold)
+        modeSwitch.setTitleTextAttributes([.foregroundColor: UIColor.white, .font: font], for: .normal)
+        modeSwitch.setTitleTextAttributes([.foregroundColor: UIColor(red: 4 / 255, green: 36 / 255, blue: 15 / 255, alpha: 1), .font: font], for: .selected)
+        modeSwitch.addTarget(self, action: #selector(modeChanged), for: .valueChanged)
+        modeSwitch.translatesAutoresizingMaskIntoConstraints = false
+        view.addSubview(modeSwitch)
 
         let g = view.safeAreaLayoutGuide
         innerW = shutterInner.widthAnchor.constraint(equalToConstant: 64)
@@ -616,12 +626,40 @@ final class DualCamViewController: UIViewController, AVCaptureVideoDataOutputSam
             shutterInner.centerXAnchor.constraint(equalTo: shutter.centerXAnchor),
             shutterInner.centerYAnchor.constraint(equalTo: shutter.centerYAnchor),
             innerW!, innerH!,
-            label.centerXAnchor.constraint(equalTo: view.centerXAnchor),
-            label.bottomAnchor.constraint(equalTo: shutter.topAnchor, constant: -16),
+            modeSwitch.centerXAnchor.constraint(equalTo: view.centerXAnchor),
+            modeSwitch.bottomAnchor.constraint(equalTo: shutter.topAnchor, constant: -16),
+            modeSwitch.widthAnchor.constraint(equalToConstant: 176), modeSwitch.heightAnchor.constraint(equalToConstant: 34),
         ])
     }
     private var innerW: NSLayoutConstraint?
     private var innerH: NSLayoutConstraint?
+    private let modeSwitch = UISegmentedControl(items: ["VIDEO", "PHOTO"])
+    private var live = false                           // the cameras are running and the shutter has been on
+
+    // Photo and Video in place: the session keeps running and only the shutter, its light and
+    // (for a clip) the microphone change. Not while a clip is being recorded or saved.
+    @objc private func modeChanged() {
+        let want = modeSwitch.selectedSegmentIndex == 0
+        // A picture being taken (the shutter is off until it is done) finishes as what it was.
+        guard !recording, !stopping, !(live && !shutter.isEnabled), want != video else { modeSwitch.selectedSegmentIndex = video ? 0 : 1; return }
+        video = want
+        paintMode()
+        torch(flashOn && video)
+        guard video else { return }
+        DualCamPlugin.permitted(video: true) { _ in
+            self.sessionQueue.async {
+                guard !self.session.outputs.contains(self.audioOut) else { return }
+                self.session.beginConfiguration()
+                self.addMic()
+                self.session.commitConfiguration()
+            }
+        }
+    }
+    private func paintMode() {
+        shutterInner.backgroundColor = video ? Self.green : .white
+        shutter.accessibilityLabel = video ? "Record" : "Take picture"
+        modeSwitch.selectedSegmentIndex = video ? 0 : 1
+    }
 
     private func setRecordingLook(_ on: Bool) {
         innerW?.constant = on ? 30 : 64
@@ -631,6 +669,7 @@ final class DualCamViewController: UIViewController, AVCaptureVideoDataOutputSam
             self.view.layoutIfNeeded()
         }
         shutter.accessibilityLabel = on ? "Stop" : "Record"
+        modeSwitch.isHidden = on                       // the clock has the screen while it records
         if !on { clock.text = "" }
     }
     private func flashBlink() {

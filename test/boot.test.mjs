@@ -7644,7 +7644,9 @@ await withNative(SIGNED_IN, async page => {
       capture: o => { N.dual.push(o);
         if (self.__dualAnswer === 'cancel') return Promise.reject(Object.assign(new Error('Closed.'), {code: 'CANCELLED'}));
         if (self.__dualAnswer === 'none') return Promise.reject(Object.assign(new Error('no'), {code: 'UNAVAILABLE'}));
-        const video = o.mode === 'video';
+        // Closed after Photo / Video was changed on the app's screen: it says which it was left on.
+        if (self.__dualAnswer === 'cancel-other') return Promise.reject(Object.assign(new Error('Closed.'), {code: 'CANCELLED', data: {mode: o.mode === 'video' ? 'photo' : 'video'}}));
+        const video = self.__dualAnswer === 'switched' ? o.mode !== 'video' : o.mode === 'video';
         const url = URL.createObjectURL(new Blob([new Uint8Array(4096)], {type: video ? 'video/mp4' : 'image/jpeg'}));
         return Promise.resolve({path: url, mime: video ? 'video/mp4' : 'image/jpeg', seconds: video ? 42.5 : 0}); },
     };
@@ -7671,6 +7673,16 @@ await withNative(SIGNED_IN, async page => {
   const c = await page.evaluate(() => ({calls: __native.dual, open: $('#cam').open, stream: !!CAM.stream, n: __got.length}));
   check('  a story clip is held to the length of a story', c.calls.at(-1).maxSeconds === 10, JSON.stringify(c));
   check('  closing it comes back to the page camera, running', c.open && c.stream && c.n === 2, JSON.stringify(c));
+  // The app's camera screen has its own Photo / Video switch: what comes back is whichever
+  // it was left on, and the page follows it.
+  await page.evaluate(() => { CAM.mode = 'video'; self.__dualAnswer = 'cancel-other'; camDualTap(); }); await page.waitForTimeout(200); await ready();
+  const co = await page.evaluate(() => ({mode: CAM.mode, on: $('#cammodes .on').dataset.m, saved: localStorage.getItem('quota.storyMode')}));
+  check('  closing it after switching to Photo there comes back to the page camera in Photo', co.mode === 'photo' && co.on === 'photo' && co.saved === 'photo', JSON.stringify(co));
+  await page.evaluate(() => { self.__dualAnswer = 'switched'; camDualTap(); }); await page.waitForTimeout(300);
+  const sw = await page.evaluate(() => ({call: __native.dual.at(-1), got: __got.at(-1)}));
+  check('  a story opened on Photo is still held to a story\'s length if it is switched to Video there', sw.call.mode === 'photo' && sw.call.maxSeconds === 10, JSON.stringify(sw));
+  check('  and what comes back as a clip is taken as a clip', sw.got.type === 'video/mp4' && sw.got.name === 'clip.mp4' && sw.got.own === 10, JSON.stringify(sw));
+  await page.evaluate(() => { self.__dualAnswer = 'cancel'; openCam('story'); }); await ready();
   await page.evaluate(() => { self.__dualAnswer = 'none'; camModeTo('photo'); }); await ready();
   await page.evaluate(() => camDualTap()); await page.waitForTimeout(200); await ready();
   const f = await page.evaluate(() => ({native: nativeDual, dual: CAM.dual, note: $('#camnote').textContent}));
@@ -7729,17 +7741,25 @@ await withPage(NO_WHEEL, async page => {
       const now = $('#campre');
       if (!now || now === was) return;
       mo.disconnect();
-      done({newHidden: now.classList.contains('camwait') && getComputedStyle(now).opacity === '0',
-        oldShown: was.isConnected && was.classList.contains('camold') && getComputedStyle(was).opacity === '1'
-          && was.getBoundingClientRect().width >= innerWidth - 2});
+      const still = document.querySelector('#cam .camfreeze:not(.going)'), b = still && still.getBoundingClientRect();
+      done({covered: !!still && getComputedStyle(still).opacity === '1' && +getComputedStyle(still).zIndex >= 1
+          && b.width >= innerWidth - 2 && b.height >= innerHeight - 2,
+        // Under the still, the new one is laid out at full size and drawn, not held back hidden:
+        // a phone gets to settle its size while it is covered.
+        newUnder: !now.classList.contains('camwait') && getComputedStyle(now).opacity === '1'
+          && now.getBoundingClientRect().width >= innerWidth - 2,
+        oldGone: was.isConnected && was.classList.contains('camold')});
     });
     mo.observe($('#camview'), {childList: true});
     camFlip();
   }));
-  check('flipping keeps the last picture up while the new camera starts', mid.newHidden && mid.oldShown, JSON.stringify(mid));
+  check('flipping keeps the last picture up, full screen, while the new camera starts', mid.covered && mid.oldGone, JSON.stringify(mid));
+  check('  with the new one laid out at full size under it', mid.newUnder, JSON.stringify(mid));
   await ready();
   const after = await page.evaluate(() => ({shown: !$('#campre').classList.contains('camwait'), old: document.querySelectorAll('#cam video').length}));
   check('  then shows the new one, and lets the last one go', after.shown && after.old === 1, JSON.stringify(after));
+  await page.waitForTimeout(300);
+  check('  the still fades out and is gone', await page.evaluate(() => !document.querySelector('#cam .camfreeze')));
   await page.evaluate(() => camClose());
   check('  closing leaves nothing behind', await page.evaluate(() => document.querySelectorAll('#cam video').length === 1 && !$('#campre').srcObject));
 });
@@ -7762,6 +7782,149 @@ await withPage(NO_WHEEL, async page => {
   check('  and so does changing mode', await page.evaluate(() => { const b = $('#campre').getBoundingClientRect();
     return Math.abs(b.width - innerWidth) < 2 && Math.abs(b.height - innerHeight) < 2 && document.querySelectorAll('#campre').length === 1; }));
   await page.evaluate(() => camClose());
+});
+
+// Opening the camera is never a black screen while the phone starts it: the app shows,
+// dimmed and blurred, under the controls, and the picture fades in once it is really there.
+await withPage(NO_WHEEL, async page => {
+  await settle(page);
+  const ready = () => page.waitForFunction(() => CAM.step === 'ready', null, {timeout: 8000});
+  const first = await page.evaluate(() => {
+    openCam('post');
+    const d = $('#cam'), bd = getComputedStyle(d, '::backdrop');
+    return {cold: d.classList.contains('cold'), bg: getComputedStyle(d).backgroundColor,
+      hidden: getComputedStyle($('#campre')).opacity === '0', blur: /blur/.test(bd.backdropFilter || bd.webkitBackdropFilter || ''),
+      controls: !$('#camgo').hidden && getComputedStyle($('#camgo')).visibility !== 'hidden'};
+  });
+  check('opening the camera shows the app under the controls, not black, until there is a picture',
+    first.cold && first.bg !== 'rgb(0, 0, 0)' && /rgba\(0, 0, 0, 0\.\d+\)/.test(first.bg) && first.hidden && first.controls, JSON.stringify(first));
+  check('  dimmed and blurred', first.blur, JSON.stringify(first));
+  await ready(); await page.waitForTimeout(350);
+  const live = await page.evaluate(() => ({cold: $('#cam').classList.contains('cold'), bg: getComputedStyle($('#cam')).backgroundColor,
+    op: getComputedStyle($('#campre')).opacity, fade: getComputedStyle($('#campre')).transitionProperty}));
+  check('  then the picture fades in over a black screen', !live.cold && live.bg === 'rgb(0, 0, 0)' && live.op === '1' && /opacity|all/.test(live.fade), JSON.stringify(live));
+  // An iPhone changes the camera's size just after it starts, and draws the new size small in
+  // black until it lays the picture out again: the shrink after a flip.
+  const rs = await page.evaluate(async () => {
+    const v = $('#campre');
+    v.dispatchEvent(new Event('resize'));
+    const still = document.querySelector('#cam .camfreeze:not(.going)'), b = still && still.getBoundingClientRect();
+    const covered = !!still && b.width >= innerWidth - 2 && b.height >= innerHeight - 2;
+    await new Promise(r => setTimeout(r, 800));
+    return {covered, gone: !document.querySelector('#cam .camfreeze'), same: $('#campre') === v, step: CAM.step};
+  });
+  check('the camera changing size under the picture puts a full-screen still of it over the top', rs.covered, JSON.stringify(rs));
+  check('  until it has drawn a few frames at the new size, then lets it go', rs.gone && rs.same && rs.step === 'ready', JSON.stringify(rs));
+  await page.evaluate(() => camClose());
+  check('  closing leaves nothing cold behind', await page.evaluate(() => !$('#cam').classList.contains('cold') && !$('#cam').open));
+  // Back from the app being put away, the camera starts again the same way: never black.
+  await page.evaluate(() => openCam('post')); await ready();
+  const back = await page.evaluate(() => {
+    Object.defineProperty(document, 'hidden', {value: true, configurable: true});
+    document.dispatchEvent(new Event('visibilitychange'));
+    Object.defineProperty(document, 'hidden', {value: false, configurable: true});
+    document.dispatchEvent(new Event('visibilitychange'));
+    return $('#cam').classList.contains('cold');
+  });
+  check('  nor coming back to it after the app was put away', back);
+  await ready();
+  await page.evaluate(() => { delete document.hidden; camClose(); });
+});
+
+// Photo and Video are a switch on the camera screen: changing it changes the shutter, not
+// the camera. The one running stays up, the same picture element and all.
+await withPage(NO_WHEEL, async page => {
+  await settle(page);
+  const ready = () => page.waitForFunction(() => CAM.step === 'ready', null, {timeout: 8000});
+  await page.evaluate(() => openCam('post')); await ready();
+  const r = await page.evaluate(async () => {
+    const s = CAM.stream, v = $('#campre'), vt = s.getVideoTracks()[0], mic0 = s.getAudioTracks()[0], real = startCam;
+    let starts = 0;
+    startCam = (...a) => { starts++; return real(...a); };
+    const look = () => ({step: CAM.step, mode: CAM.mode, same: CAM.stream === s && $('#campre') === v && vt.readyState === 'live' && s.getVideoTracks()[0] === vt,
+      mic: s.getAudioTracks().map(t => t.readyState), label: $('#camgo').getAttribute('aria-label'),
+      on: $('#cammodes .on').dataset.m, pic: $('#camgo').classList.contains('pic'), still: !!document.querySelector('#cam .camfreeze')});
+    camModeTo('photo'); const photo = look();
+    camModeTo('video');
+    while (CAM.step !== 'ready') await new Promise(r => setTimeout(r, 10));
+    const video = look();
+    startCam = real;
+    return {starts, photo, video, hadMic: !!mic0, oldMic: mic0 && mic0.readyState};
+  });
+  check('switching to Photo is instant: the same camera, still running', r.photo.same && r.photo.step === 'ready' && r.photo.mode === 'photo' && r.starts === 0 && !r.photo.still, JSON.stringify(r));
+  check('  the shutter takes pictures and Photo is the one lit', r.photo.label === 'Take picture' && r.photo.pic && r.photo.on === 'photo', JSON.stringify(r));
+  check('  the microphone is let go of while it is a picture', r.hadMic && r.oldMic === 'ended' && r.photo.mic.length === 0, JSON.stringify(r));
+  check('  and back to Video is the same camera again, the microphone added to it', r.video.same && r.video.step === 'ready' && r.video.label === 'Record'
+    && !r.video.pic && r.video.on === 'video' && r.video.mic.length === 1 && r.video.mic[0] === 'live' && r.starts === 0, JSON.stringify(r));
+  await page.waitForTimeout(250);         // the green fades in
+  const seg = await page.evaluate(() => { const m = $('#cammodes'), on = m.querySelector('.on'), cs = getComputedStyle(m);
+    return {round: parseFloat(cs.borderTopLeftRadius) > 10, bg: cs.backgroundColor !== 'rgba(0, 0, 0, 0)', on: getComputedStyle(on).backgroundColor}; });
+  check('  the switch is one rounded control, the mode you are in filled green', seg.round && seg.bg && seg.on === 'rgb(47, 211, 111)', JSON.stringify(seg));
+  const shot = await page.evaluate(async () => {
+    camModeTo('photo');
+    const got = new Promise(r => { self.camDeliver = f => r({type: f.type, size: f.size}); });
+    camShutter();
+    return Promise.race([got, new Promise(r => setTimeout(() => r(null), 4000))]);
+  });
+  check('  a picture taken after switching is a picture', shot && shot.type === 'image/jpeg' && shot.size > 1000, JSON.stringify(shot));
+  await page.evaluate(() => { delete self.camDeliver; camClose(); });
+  // A camera opened for a picture, flipped, then switched to Video: the microphone is added to
+  // the camera that is running, which carries on.
+  await page.evaluate(() => openCam('post', true)); await ready();
+  await page.evaluate(() => camFlip()); await ready();
+  const p2v = await page.evaluate(async () => {
+    const s = CAM.stream, vt = s.getVideoTracks()[0], noMic = s.getAudioTracks().length === 0;
+    camModeTo('video');
+    while (CAM.step !== 'ready') await new Promise(r => setTimeout(r, 10));
+    return {noMic, same: CAM.stream === s && s.getVideoTracks()[0] === vt && vt.readyState === 'live', mic: s.getAudioTracks().map(t => t.readyState)};
+  });
+  check('a camera opened for a picture gets the microphone added, not a new camera, for a clip', p2v.noMic && p2v.same && p2v.mic.join() === 'live', JSON.stringify(p2v));
+  // And the clip it records has sound.
+  const rec = await page.evaluate(async () => {
+    const got = new Promise(r => { self.camDeliver = f => r({type: f.type, size: f.size}); });
+    camShutter(); await new Promise(r => setTimeout(r, 1200)); camShutter();
+    return Promise.race([got, new Promise(r => setTimeout(() => r(null), 6000))]).then(x => ({...x, kinds: CAM.rec ? 'still recording' : 'done'}));
+  });
+  check('  and records a clip on it', rec && /^video\//.test(rec.type) && rec.size > 1000, JSON.stringify(rec));
+  await page.evaluate(() => { delete self.camDeliver; camClose(); });
+});
+
+// A swipe down over the page puts the keyboard away, like Messages. A tap (an emoji), a
+// swipe up or sideways, or a drag inside the box being typed in does not.
+await withPage(NO_WHEEL, async page => {
+  await settle(page);
+  const r = await page.evaluate(() => {
+    const box = document.createElement('div');
+    box.style.cssText = 'position:fixed;inset:0;overflow:auto;z-index:99;background:#fff';
+    box.innerHTML = '<div style="height:3000px"><textarea id="kbt"></textarea><input id="kbi"><div class="emoji"><button type="button" id="kbe" onpointerdown="event.preventDefault()">🔥</button></div><p id="kbp">a row</p></div>';
+    document.body.append(box);
+    const ta = $('#kbt'), row = $('#kbp');
+    const touch = (type, el, x, y) => {
+      const t = new Touch({identifier: 1, target: el, clientX: x, clientY: y});
+      el.dispatchEvent(new TouchEvent(type, {bubbles: true, cancelable: true, touches: type === 'touchend' ? [] : [t], changedTouches: [t]}));
+    };
+    const swipe = (el, dx, dy) => {
+      touch('touchstart', el, 100, 300);
+      for (let i = 1; i <= 6; i++) touch('touchmove', el, 100 + dx * i / 6, 300 + dy * i / 6);
+      touch('touchend', el, 100 + dx, 300 + dy);
+    };
+    const out = {};
+    ta.focus();
+    swipe(row, 0, -140); out.up = document.activeElement === ta;
+    swipe(row, 140, 12); out.side = document.activeElement === ta;
+    touch('touchstart', $('#kbe'), 50, 50); touch('touchend', $('#kbe'), 50, 50); out.tap = document.activeElement === ta;
+    swipe(row, 0, 20); out.small = document.activeElement === ta;
+    swipe(ta, 0, 140); out.inField = document.activeElement === ta;
+    swipe(row, 10, 140); out.down = document.activeElement !== ta;
+    $('#kbi').focus(); swipe(row, -6, 90); out.input = document.activeElement !== $('#kbi');
+    swipe(row, 0, 140); out.nothing = document.activeElement === document.body;   // nothing focused: nothing to do
+    box.remove();
+    return out;
+  });
+  check('a swipe down over the page puts the keyboard away', r.down && r.input, JSON.stringify(r));
+  check('  a swipe up or sideways does not, and nor does a short one', r.up && r.side && r.small, JSON.stringify(r));
+  check('  nor does tapping an emoji', r.tap, JSON.stringify(r));
+  check('  nor does a drag inside the box being typed in', r.inField, JSON.stringify(r));
 });
 await withNative(SIGNED_IN, async page => {
   await page.waitForTimeout(800);
