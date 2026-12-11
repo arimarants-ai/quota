@@ -74,15 +74,22 @@ public class QuotaPlugin: CAPPlugin, CAPBridgedPlugin {
     }
 
     // Started, or brought up to date if one is already running for the same midnight. One
-    // from an earlier day is ended first: there is only ever today's.
+    // from an earlier day is ended first: there is only ever today's. The stage is worked out
+    // here, from the deadline, so the page only has to ask again when it changes.
+    //
+    // Started with a push token, so the server can make it louder stage by stage, and end it,
+    // while Quota is shut. The token is the page's to send on (the "countdownToken" event):
+    // it is what lets the server reach this one card, and nothing else.
     @objc func startCountdown(_ call: CAPPluginCall) {
         guard #available(iOS 16.2, *) else { return call.resolve(["started": false, "reason": "old iOS"]) }
         guard ActivityAuthorizationInfo().areActivitiesEnabled else { return call.resolve(["started": false, "reason": "off"]) }
         let deadline = call.getDouble("deadline") ?? 0
+        let end = Date(timeIntervalSince1970: deadline)
         let state = QuotaActivityAttributes.ContentState(
             streak: call.getInt("streak") ?? 0, left: call.getString("left") ?? "",
-            crew: call.getString("crew") ?? "", done: false, unit: call.getString("unit") ?? "day")
-        let content = ActivityContent(state: state, staleDate: Date(timeIntervalSince1970: deadline))
+            crew: call.getString("crew") ?? "", done: false, unit: call.getString("unit") ?? "day",
+            stage: max(2, quotaStage(at: Date(), deadline: end)))
+        let content = ActivityContent(state: state, staleDate: end)
         Task {
             let running = Activity<QuotaActivityAttributes>.activities
             for old in running where old.attributes.deadline != deadline {
@@ -90,13 +97,43 @@ public class QuotaPlugin: CAPPlugin, CAPBridgedPlugin {
             }
             if let current = running.first(where: { $0.attributes.deadline == deadline }) {
                 await current.update(content)
+                await watch(current)
                 return call.resolve(["started": true, "updated": true])
             }
             do {
-                _ = try Activity.request(attributes: QuotaActivityAttributes(deadline: deadline), content: content, pushType: nil)
+                let activity = try Activity.request(attributes: QuotaActivityAttributes(deadline: deadline), content: content, pushType: .token)
+                await watch(activity)
                 call.resolve(["started": true])
             } catch {
                 call.resolve(["started": false, "reason": error.localizedDescription])
+            }
+        }
+    }
+
+    // Each card's push token, as it arrives and every time Apple changes it, and the moment
+    // the card goes (ended, or swiped away), so the page can tell the server to stop. Once per
+    // card: a card already being watched from an earlier call is left alone.
+    private static var watching = Set<String>()
+    // On the main actor, as are the tasks it starts, so the set is only ever touched there.
+    @available(iOS 16.2, *) @MainActor
+    private func watch(_ activity: Activity<QuotaActivityAttributes>) {
+        guard Self.watching.insert(activity.id).inserted else { return }
+        let id = activity.id, deadline = activity.attributes.deadline
+        let hex = { (data: Data) in data.map { String(format: "%02x", $0) }.joined() }
+        // A card from an earlier run of the app may have its token already.
+        if let data = activity.pushToken {
+            notifyListeners("countdownToken", data: ["id": id, "token": hex(data), "deadline": deadline])
+        }
+        Task { [weak self] in
+            for await data in activity.pushTokenUpdates {
+                self?.notifyListeners("countdownToken", data: ["id": id, "token": hex(data), "deadline": deadline])
+            }
+        }
+        Task { [weak self] in
+            for await state in activity.activityStateUpdates where state == .ended || state == .dismissed {
+                Self.watching.remove(id)
+                self?.notifyListeners("countdownEnded", data: ["id": id])
+                break
             }
         }
     }

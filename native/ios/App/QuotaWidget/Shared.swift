@@ -75,11 +75,6 @@ func lastCall(on date: Date) -> Date {
     Calendar.current.date(bySettingHour: 22, minute: 15, second: 0, of: date) ?? date
 }
 
-// When the Streak widget turns to its last hours: 8pm, four hours before midnight.
-func lastHours(on date: Date) -> Date {
-    Calendar.current.date(bySettingHour: 20, minute: 0, second: 0, of: date) ?? date
-}
-
 // The line of the day, and which of the fourteen pictures goes with it: the same for
 // everybody on the same date, all fourteen in turn. The page works it out the same way
 // (lineOfDay in index.html): the local date's day number since 1 January 1970, mod 14.
@@ -134,6 +129,21 @@ let palette = [
 ]
 // The last hours: hot orange to red. 6.8, 4.7.
 let urgentTone = Tone(top: hex(0xFF6A2B), bottom: hex(0xE83A0C), ink: nearBlack)
+
+// The end of a day still owed gets hotter stage by stage (quotaStage). Stage 1 is the last
+// hours as they always were. The last one is near black, where the green Q's black outline
+// would vanish, so it gets the white sticker edge.
+let stageTones = [
+    urgentTone,
+    Tone(top: hex(0xFF7A00), bottom: hex(0xF04A00), ink: nearBlack),           // 2 orange 7.5, 5.3
+    Tone(top: hex(0xDE2A0A), bottom: hex(0xB3170B), ink: .white),              // 3 red-orange 4.7, 6.9
+    Tone(top: hex(0xD90D2B), bottom: hex(0x9E0018), ink: .white),              // 4 red 5.2, 8.5
+    Tone(top: hex(0x5C0010), bottom: hex(0x1A0006), ink: .white, sticker: true), // 5 black-red 14.4, 20.1
+]
+// Stage 0 or anything out of range reads as the last hours.
+func stageTone(_ stage: Int) -> Tone { stageTones[min(max(stage, 1), 5) - 1] }
+// The yellow the last stage shouts in: 10.9 and 15.2 on its background.
+let shoutYellow = hex(0xFFDF4A)
 
 // A new colour every day. Eight colours and fourteen poses, so a pose comes round on a
 // different colour each time.

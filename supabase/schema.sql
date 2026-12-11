@@ -5176,3 +5176,141 @@ begin
     execute format('alter function %s set search_path = %L', f.sig, '');
   end loop;
 end $$;
+
+-- ============================================================
+-- v67 (the lock screen card gets louder, and ends itself): safe to run on an existing
+-- project, and safe to run twice. Adds only: one table, four functions, a trigger and a
+-- cron job. Deploy the new `liveactivity` function (paste its bundled.ts) BEFORE running
+-- this, or the cron calls a function that is not there yet (harmless, but it fails every
+-- five minutes in cron.job_run_details).
+--
+-- The card on the lock screen from 10:15pm gets louder at 11pm, 11:30pm and 11:55pm, and
+-- goes the moment a goal is done. While Quota is open the app does both. While it is shut
+-- only a push can, so the app hands this table the card's own push token, and every five
+-- minutes the cron asks liveactivity to push whatever has changed: the next stage once per
+-- stage, or the end once a goal is done in any group. No token, no card: nothing is ever
+-- started from here.
+--
+-- Stages are counted back from the card's deadline (midnight where the person is, which
+-- the app sends), so nothing here needs a time zone. tz is kept only to read rows by.
+-- ============================================================
+
+create table if not exists public.live_activity_tokens (
+  activity_id text primary key check (length(activity_id) between 1 and 100),
+  user_id uuid not null references public.profiles on delete cascade,
+  token text not null check (length(token) between 16 and 400),
+  deadline timestamptz not null,
+  day date not null,                -- the person's own date the card is for: what "done today" is read on
+  tz text check (tz is null or length(tz) <= 64),
+  -- What the card says (streak, unit, left, crew), so a push can say the same with only the
+  -- stage moved on: a Live Activity push replaces the whole of what the card shows.
+  state jsonb not null default '{}'::jsonb check (pg_column_size(state) <= 2048),
+  -- The last stage pushed. A card starts at 2, from the app, so 2 is never pushed again.
+  stage_sent int not null default 2,
+  ended_at timestamptz,
+  created_at timestamptz not null default now(),
+  updated_at timestamptz not null default now(),
+  -- A card is for one evening: midnight tonight, never a date somebody made up.
+  check (deadline between created_at - interval '1 day' and created_at + interval '2 days')
+);
+create index if not exists live_activity_tokens_deadline on public.live_activity_tokens (deadline);
+create index if not exists live_activity_tokens_user on public.live_activity_tokens (user_id);
+
+-- The same rule as push_subscriptions: your own rows and nobody else's. The sender is the
+-- service role, which row level security does not apply to.
+alter table public.live_activity_tokens enable row level security;
+drop policy if exists "own countdown cards" on public.live_activity_tokens;
+create policy "own countdown cards" on public.live_activity_tokens
+  for all to authenticated using (user_id = auth.uid()) with check (user_id = auth.uid());
+revoke all on public.live_activity_tokens from anon;
+
+-- A phone has one card at a time; a handful covers a few phones and a token changing. More
+-- than that is not a phone, and every row is a push a night.
+create or replace function public.live_activity_tokens_cap() returns trigger
+language plpgsql security definer set search_path = public as $$
+begin
+  if (select count(*) from public.live_activity_tokens where user_id = new.user_id) >= 10 then
+    raise exception 'too many countdown cards';
+  end if;
+  return new;
+end $$;
+drop trigger if exists live_activity_tokens_cap on public.live_activity_tokens;
+create trigger live_activity_tokens_cap before insert on public.live_activity_tokens
+  for each row execute function public.live_activity_tokens_cap();
+
+-- Which stage the end of a day is at, from the minutes left to midnight. The same numbers
+-- as quotaStage in the app (index.html, QuotaActivityAttributes.swift) and stageAt in
+-- liveactivity/message.ts.
+create or replace function public.quota_stage(mins numeric) returns int
+language sql immutable set search_path = '' as $$
+  select case when mins <= 0 or mins > 240 then 0 when mins > 105 then 1 when mins > 60 then 2
+              when mins > 30 then 3 when mins > 5 then 4 else 5 end;
+$$;
+
+-- Whether somebody has done a goal in any group on a day of theirs: every quota of the group
+-- met by what went in that day, a voided or removed post not counting (done_between). For a
+-- month or a year the total so far, and only on a day something went into it, so a total met
+-- last week is not today's goal.
+-- ponytail: the app's own rule (head.done in index.html) is the judge; this is the same for a
+-- day, set days and a week, and the nearest the server can get for a total. The app also
+-- ends the card itself the moment it sees the goal done, so this only has to catch a goal
+-- done somewhere the app is not running (the website, another phone).
+create or replace function public.goal_done(p_user uuid, p_day date) returns boolean
+language sql stable set search_path = public as $$
+  select exists (
+    select 1 from public.group_members gm join public.groups g on g.id = gm.group_id
+     where gm.user_id = p_user
+       and jsonb_array_length(coalesce(g.quotas, '[]'::jsonb)) > 0
+       and (g.schedule not in ('monthly', 'yearly')
+            or exists (select 1 from public.posts po where po.group_id = g.id and po.user_id = p_user
+                         and po.day = p_day and po.removed_at is null))
+       and not exists (
+         select 1 from jsonb_array_elements(g.quotas) q
+          where public.done_between(g.id, p_user, q->>'metric',
+                  case when g.schedule in ('monthly', 'yearly') then public.period_start(g.schedule, p_day) else p_day end,
+                  p_day) < (q->>'target')::numeric));
+$$;
+
+-- What to push right now, claimed as it is returned: an overlapping run or a retried call
+-- cannot push the same stage, or the same end, twice. A card whose goal is done ends,
+-- whatever stage it is at; otherwise a card gets a stage it has not been sent yet. Cards
+-- past their midnight are cleared away first: there is nothing left to push to.
+create or replace function public.live_activity_due(at timestamptz default now())
+returns table (activity_id text, token text, event text, stage int, state jsonb, deadline timestamptz)
+language plpgsql security definer set search_path = public as $$
+begin
+  delete from public.live_activity_tokens t where t.deadline < at - interval '10 minutes';
+  return query
+    update public.live_activity_tokens t set ended_at = at, updated_at = at
+     where t.ended_at is null and t.deadline > at and public.goal_done(t.user_id, t.day)
+    returning t.activity_id, t.token, 'end'::text, 0, t.state, t.deadline;
+  return query
+    update public.live_activity_tokens t
+       set stage_sent = public.quota_stage(extract(epoch from t.deadline - at) / 60), updated_at = at
+     where t.ended_at is null and t.deadline > at
+       and public.quota_stage(extract(epoch from t.deadline - at) / 60) > t.stage_sent
+    returning t.activity_id, t.token, 'update'::text, t.stage_sent, t.state, t.deadline;
+end $$;
+
+-- Named roles, not PUBLIC: on Supabase a revoke from PUBLIC leaves the direct grants to anon
+-- and authenticated standing. Only the edge function needs the sender's query; the helpers
+-- are called from inside security definer functions and need no grant at all.
+revoke all on function public.live_activity_due(timestamptz) from public, anon, authenticated;
+grant execute on function public.live_activity_due(timestamptz) to service_role;
+revoke all on function public.quota_stage(numeric) from public, anon, authenticated;
+revoke all on function public.goal_done(uuid, date) from public, anon, authenticated;
+revoke all on function public.live_activity_tokens_cap() from public, anon, authenticated;
+
+-- Every five minutes, but only while there is a card anywhere: a row lives from 10:15pm to
+-- ten past midnight where its person is, so most runs are the one cheap exists() and no call.
+-- The stages start on the hour, half hour and five to, which five minutes always lands on.
+select cron.unschedule('live-activity-stages') where exists (select 1 from cron.job where jobname = 'live-activity-stages');
+select cron.schedule('live-activity-stages', '*/5 * * * *', $cron$
+  select net.http_post(
+    url     := 'https://txvjakpeyfnzigtsvmja.supabase.co/functions/v1/liveactivity',
+    headers := jsonb_build_object('Content-Type', 'application/json',
+                                  'x-hook-secret', (select value from private.config where key = 'hook_secret')),
+    body    := '{}'::jsonb
+  ) where exists (select 1 from private.config where key = 'hook_secret' and value <> '')
+      and exists (select 1 from public.live_activity_tokens);
+$cron$);

@@ -131,18 +131,21 @@ export const fcmBody = (token: string, n: Note) => JSON.stringify({
     android: n.tag ? { notification: { tag: n.tag } } : undefined },
 });
 
-async function sendApns(token: string, n: Note): Promise<number> {
+// One request to Apple, for a notification or a Live Activity alike: the provider token, the
+// production host first and the sandbox only when production does not know the token, and
+// 410 for a token neither knows, so the caller prunes it.
+async function apnsPost(token: string, o: { type: 'alert' | 'liveactivity'; topic: string; body: string; collapse?: string }): Promise<number> {
   const key = env('APNS_KEY'), kid = env('APNS_KEY_ID'), iss = env('APNS_TEAM_ID');
   if (!key || !kid || !iss) throw new Error('APNs is not set up: APNS_KEY, APNS_KEY_ID and APNS_TEAM_ID are missing');
   const auth = await reuse('apns', () => jwt({ alg: 'ES256', kid }, { iss, iat: Math.floor(Date.now() / 1000) }, key, 'ES256'));
   const post = (host: string) => fetch(`https://${host}/3/device/${token}`, {
     method: 'POST',
     headers: {
-      authorization: `bearer ${auth}`, 'apns-topic': env('APNS_TOPIC') ?? 'app.hitquota.quota',
-      'apns-push-type': 'alert', 'apns-priority': '10',
-      ...(n.tag ? { 'apns-collapse-id': n.tag.slice(0, 64) } : {}),
+      authorization: `bearer ${auth}`, 'apns-topic': o.topic,
+      'apns-push-type': o.type, 'apns-priority': '10',
+      ...(o.collapse ? { 'apns-collapse-id': o.collapse.slice(0, 64) } : {}),
     },
-    body: apnsBody(n),
+    body: o.body,
   });
   // A build run from Xcode gets a token from Apple's sandbox, and one from TestFlight or the
   // App Store gets a production one. Nothing on the token says which, so production is tried
@@ -156,6 +159,15 @@ async function sendApns(token: string, n: Note): Promise<number> {
   }
   return res.status === 410 || why === 'Unregistered' ? 410 : res.status;
 }
+
+const appTopic = () => env('APNS_TOPIC') ?? 'app.hitquota.quota';
+
+const sendApns = (token: string, n: Note) =>
+  apnsPost(token, { type: 'alert', topic: appTopic(), body: apnsBody(n), collapse: n.tag });
+
+/** Update or end a Live Activity: its own push type, and its own topic off the app's. */
+export const sendLiveActivity = (token: string, body: string) =>
+  apnsPost(token, { type: 'liveactivity', topic: `${appTopic()}.push-type.liveactivity`, body });
 
 async function sendFcm(token: string, n: Note): Promise<number> {
   const raw = env('FCM_SERVICE_ACCOUNT');

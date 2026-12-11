@@ -131,14 +131,17 @@ body = body.replace('create extension if not exists pg_cron;\n', '')
 # taken as a pair when a schedule really does follow it with nothing in between; otherwise
 # just the one statement goes.
 CRON = 'select cron.unschedule('
-while CRON in body:
-    cut = body.index(CRON)
-    end = body.index(';', cut) + 1
-    nxt = body.find('select cron.schedule(', end)
-    close = body.find('$cron$);', end)
-    if nxt != -1 and close != -1 and not body[end:nxt].strip():
-        end = close + len('$cron$);')
-    body = body[:cut] + body[end:]
+def uncron(body):
+    while CRON in body:
+        cut = body.index(CRON)
+        end = body.index(';', cut) + 1
+        nxt = body.find('select cron.schedule(', end)
+        close = body.find('$cron$);', end)
+        if nxt != -1 and close != -1 and not body[end:nxt].strip():
+            end = close + len('$cron$);')
+        body = body[:cut] + body[end:]
+    return body
+body = uncron(body)
 open(f'{w}/v6.sql', 'w').write(body)
 # The schedules block on its own as well, so the test can run it a second time over a project
 # that already has it — "safe to run twice" is a promise, and this is where it is checked.
@@ -150,7 +153,9 @@ open(f'{w}/v62.sql', 'w').write(s[s.index('-- v62 (a badge at 10'):s.index('-- v
 # And v63, how long since somebody last posted.
 open(f'{w}/v63.sql', 'w').write(s[s.index('-- v63 (how long since'):s.index("-- v64 (the month's awards")])
 # And v64, the month's awards.
-open(f'{w}/v64.sql', 'w').write(s[s.index("-- v64 (the month's awards"):])
+# To the end of the file, so every block after it is run twice too; their schedules cut the
+# same way as above (v67's is the first after v64 to have one).
+open(f'{w}/v64.sql', 'w').write(uncron(s[s.index("-- v64 (the month's awards"):]))
 EOF
 
 psql "$DATABASE_URL" -v ON_ERROR_STOP=1 -q -c "set client_min_messages = warning" -f "$WORK/shim.sql" -f "$WORK/base.sql" -f "$WORK/v6.sql" >/dev/null

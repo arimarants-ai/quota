@@ -21,8 +21,10 @@ struct StreakEntry: TimelineEntry {
     // ---- the moments the home screen widgets draw
     // An app older than the moments sends no "posted"; that reads as nothing posted yet.
     var posted: Bool { fresh && (snap.posted ?? false) }
-    // From 8pm on a day still owed, the time left counts down.
-    var lastHoursNow: Bool { snap.signedIn && due && !done && date >= lastHours(on: date) }
+    // From 8pm on a day still owed, the time left counts down, and gets louder in four steps
+    // to midnight (quotaStage). 0 on a day that is done, not due, or before 8pm.
+    var stage: Int { snap.signedIn && due && !done ? quotaStage(at: date, deadline: end) : 0 }
+    var lastHoursNow: Bool { stage > 0 }
     enum Moment { case signedOut, morning, partway, lastHours, done, rest }
     var moment: Moment {
         if !snap.signedIn { return .signedOut }
@@ -34,18 +36,40 @@ struct StreakEntry: TimelineEntry {
     var art: String {
         switch moment {
         case .partway: return "MascotPartway"
-        case .lastHours: return "MascotLastHours"
+        case .lastHours: return homeArt(stage)
         case .done, .rest: return "MascotDone"
         case .morning, .signedOut: return "MascotMorning"
         }
     }
-    // A new colour every day; the last hours are always hot orange.
-    var tone: Tone { moment == .lastHours ? urgentTone : toneOfDay(date) }
+    // A new colour every day; the last hours hotter at every stage.
+    var tone: Tone { moment == .lastHours ? stageTone(stage) : toneOfDay(date) }
 
     var status: String {
         if !snap.signedIn { return "Open Quota" }
         if !due { return "Rest day" }
         return done ? "Done today" : "Not posted yet"
+    }
+}
+
+// The home screen's mascot at each stage of the last hours. Never the one the lock screen
+// card shows at the same stage (lockArt in QuotaLiveActivity.swift): the two sit side by side.
+func homeArt(_ stage: Int) -> String {
+    switch stage {
+    case 2: return "MascotMotivation07"   // sweating it
+    case 3: return "MascotMotivation04"   // pointing at you, cross
+    case 4: return "MascotMotivation12"   // running
+    case 5: return "MascotMotivation02"   // stamping on the calendar
+    default: return "MascotLastHours"     // checking the watch
+    }
+}
+
+// The big caps line over the clock, from stage 3 on. Stage 2 says it in the pill instead.
+func homeShout(_ stage: Int) -> String? {
+    switch stage {
+    case 3: return "FINISH NOW"
+    case 4: return "HURRY!"
+    case 5: return "LAST CHANCE"
+    default: return nil
     }
 }
 
@@ -65,6 +89,14 @@ extension StreakEntry {
         s.cdPct = 0.6
         return StreakEntry(date: when, snap: s)
     }
+
+    // A day still owed at a stage of the last hours: 20:02, 22:20, 23:10, 23:40, 23:57.
+    static func stageSample(_ stage: Int, at date: Date = Date()) -> StreakEntry {
+        let at = [1: (20, 2), 2: (22, 20), 3: (23, 10), 4: (23, 40), 5: (23, 57)][stage] ?? (20, 2)
+        let base = sample(.lastHours, at: date)
+        let when = Calendar.current.date(bySettingHour: at.0, minute: at.1, second: 0, of: date) ?? date
+        return StreakEntry(date: when, snap: base.snap)
+    }
 }
 
 struct StreakProvider: TimelineProvider {
@@ -74,15 +106,13 @@ struct StreakProvider: TimelineProvider {
         completion(context.isPreview ? .sample() : StreakEntry(date: Date(), snap: readSnapshot()))
     }
 
-    // Four moments a day change what the widget says without the app saying anything: now,
-    // the last hours at 8pm, the last call at 10:15pm (the lock screen's), and midnight. The
-    // app reloads it whenever it knows more.
+    // The moments a day changes what the widget says without the app saying anything: now,
+    // each stage of the last hours (8pm, and 10:15pm, the lock screen's last call, then 11pm,
+    // 11:30pm and 11:55pm), and midnight. So it gets louder on its own with Quota shut. The
+    // app reloads it whenever it knows more, and a day that is done draws done at every one.
     func getTimeline(in context: Context, completion: @escaping (Timeline<StreakEntry>) -> Void) {
         let now = Date(), snap = readSnapshot(), end = midnight(after: now)
-        var dates = [now]
-        if lastHours(on: now) > now { dates.append(lastHours(on: now)) }
-        if lastCall(on: now) > now { dates.append(lastCall(on: now)) }
-        dates.append(end)
+        let dates = [now] + stageStarts(before: end).filter { $0 > now } + [end]
         completion(Timeline(entries: dates.map { StreakEntry(date: $0, snap: snap) }, policy: .after(end.addingTimeInterval(60))))
     }
 }
@@ -123,13 +153,20 @@ struct DailyCard: View {
                 .font(.system(size: size * 0.5, weight: .black, design: .rounded))
                 .foregroundStyle(ink).lineLimit(2).minimumScaleFactor(0.6).widgetAccentable()
         case .lastHours:
+            // The shout over the clock from stage 3, and the clock biggest from stage 4.
+            let s = entry.stage
             HStack(alignment: .top, spacing: 2) {
                 VStack(alignment: .leading, spacing: -4) {
-                    clock(entry).font(.system(size: size * 0.78, weight: .black, design: .rounded))
-                    Text("left").font(.system(size: size * 0.4, weight: .heavy, design: .rounded))
+                    if let shout = homeShout(s) {
+                        Text(shout).font(.system(size: size * 0.42, weight: .black, design: .rounded))
+                            .foregroundStyle(s == 5 ? shoutYellow : ink)
+                            .padding(.bottom, 4)
+                    }
+                    clock(entry).font(.system(size: size * (s >= 4 ? 0.92 : 0.78), weight: .black, design: .rounded))
+                    if s < 3 { Text("left").font(.system(size: size * 0.4, weight: .heavy, design: .rounded)) }
                 }
                 .foregroundStyle(ink).lineLimit(1).minimumScaleFactor(0.5).widgetAccentable()
-                Sparks(color: ink).rotationEffect(.degrees(60))
+                Sparks(color: s == 5 ? shoutYellow : ink).rotationEffect(.degrees(60))
             }
         default:
             HStack(alignment: .center, spacing: 2) {
@@ -145,7 +182,13 @@ struct DailyCard: View {
         case .signedOut: return Text("Open Quota")
         case .morning: return Text("Let's go!")
         case .partway: return Text(entry.snap.left.isEmpty ? "Not done yet" : "\(entry.snap.left) left")
-        case .lastHours: return Text(entry.snap.left.isEmpty ? "Post your proof" : "\(entry.snap.left) left")
+        case .lastHours:
+            switch entry.stage {
+            case 2: return Text("Finish your goal")
+            case 3, 4: return Text(entry.snap.left.isEmpty ? "POST YOUR PROOF" : "\(entry.snap.left.uppercased()) LEFT")
+            case 5: return Text("POST NOW")
+            default: return Text(entry.snap.left.isEmpty ? "Post your proof" : "\(entry.snap.left) left")
+            }
         case .done: return Text("\(Image(systemName: "checkmark")) Done today")
         case .rest: return Text("Rest day")
         }
@@ -197,7 +240,16 @@ struct DailyCard: View {
 
     var mediumExtra: String? {
         switch entry.moment {
-        case .lastHours: return entry.snap.streak > 0 ? "Keep your \(entry.snap.streak) \(entry.snap.unit) streak" : nil
+        case .lastHours:
+            let n = entry.snap.streak, u = entry.snap.unit
+            guard n > 0 else { return entry.stage >= 2 ? "Today still counts" : nil }
+            switch entry.stage {
+            case 2: return "Don't lose your \(n) \(u) streak"
+            case 3: return "Your \(n) \(u) streak ends at midnight"
+            case 4: return "Minutes left to keep \(n) \(u)\(n == 1 ? "" : "s")"
+            case 5: return "Post now or lose \(n) \(u)\(n == 1 ? "" : "s")"
+            default: return "Keep your \(n) \(u) streak"
+            }
         case .signedOut: return nil
         default: return entry.snap.crew.isEmpty ? motivationLine(entry.date) : entry.snap.crew
         }
@@ -232,7 +284,9 @@ struct DailyCard: View {
     var largeBadge: Text {
         switch entry.moment {
         case .partway: return Text("Keep going!")
-        case .lastHours: return Text("Hurry!")
+        case .lastHours:
+            if entry.stage < 3 { return Text("Hurry!") }
+            return entry.snap.streak > 0 ? Text("\(Image(systemName: "flame.fill")) \(entry.snap.streak)") : Text("GO!")
         default: return badge
         }
     }
@@ -250,7 +304,7 @@ struct DailyCard: View {
     func row(_ icon: String, _ text: Text) -> some View {
         HStack(spacing: 8) {
             Image(systemName: icon).font(.system(size: 14, weight: .bold))
-                .foregroundStyle(entry.moment == .lastHours ? urgentTone.bottom : nearBlack)
+                .foregroundStyle(entry.moment == .lastHours ? stageTone(entry.stage).bottom : nearBlack)
                 .frame(width: 18)
             text.font(.system(size: 17, weight: .heavy, design: .rounded)).foregroundStyle(nearBlack)
                 .lineLimit(1).minimumScaleFactor(0.6)
@@ -442,7 +496,7 @@ struct CountdownCard: View {
     var art: String {
         if !entry.snap.signedIn { return "MascotMorning" }
         if !owed { return "MascotDone" }
-        return entry.lastHoursNow ? "MascotLastHours" : "MascotPartway"
+        return entry.lastHoursNow ? homeArt(entry.stage) : "MascotPartway"
     }
 
     var words: some View {
@@ -455,9 +509,16 @@ struct CountdownCard: View {
                 StreakLine(entry: entry, size: 34)
                 Badge(text: Text(entry.due ? "\(Image(systemName: "checkmark")) Done today" : "Rest day"), size: 14)
             } else {
+                // From 10:15pm a line over the number, louder each stage. A small widget has no
+                // room for it and the metric line both, so there it stands in for that line.
+                if let shout = countShout(entry.stage) {
+                    Text(shout).font(.system(size: 13, weight: .black, design: .rounded))
+                        .foregroundStyle(entry.stage == 5 ? shoutYellow : ink).lineLimit(1).minimumScaleFactor(0.7)
+                        .widgetAccentable()
+                }
                 Text(big).font(.system(size: 30, weight: .black, design: .rounded))
                     .foregroundStyle(ink).lineLimit(1).minimumScaleFactor(0.5).widgetAccentable()
-                if !under.isEmpty {
+                if !under.isEmpty, family == .systemMedium || countShout(entry.stage) == nil {
                     Text(under).font(.system(size: 12, weight: .bold, design: .rounded)).foregroundStyle(ink).lineLimit(1)
                 }
                 if entry.fresh && entry.snap.cdLeft != nil {
@@ -471,7 +532,7 @@ struct CountdownCard: View {
                     .padding(.top, 2)
                 }
                 if family == .systemMedium { Spacer(minLength: 0) } else { MascotBox(name: art).padding(.vertical, 2) }
-                Badge(text: timeLeft(entry), size: 15)
+                Badge(text: timeLeft(entry), size: entry.stage >= 4 ? 18 : 15)
             }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
@@ -488,6 +549,17 @@ struct CountdownCard: View {
         } else {
             words
         }
+    }
+}
+
+// The Countdown widget's line over the number at each stage from 10:15pm.
+func countShout(_ stage: Int) -> String? {
+    switch stage {
+    case 2: return "Finish your goal"
+    case 3: return "FINISH NOW"
+    case 4: return "ALMOST OUT OF TIME"
+    case 5: return "LAST CHANCE"
+    default: return nil
     }
 }
 
@@ -528,7 +600,21 @@ struct QuotaWidgetPreviews: PreviewProvider {
                         .previewDisplayName("Streak \(family) \(moments[i]) \(scheme)")
                 }
             }
+            ForEach([WidgetFamily.systemSmall, .systemMedium, .systemLarge], id: \.self) { family in
+                ForEach(2...5, id: \.self) { s in
+                    StreakWidgetView(entry: .stageSample(s))
+                        .previewContext(WidgetPreviewContext(family: family))
+                        .environment(\.colorScheme, scheme)
+                        .previewDisplayName("Streak stage \(s) \(family) \(scheme)")
+                }
+            }
             ForEach([WidgetFamily.systemSmall, .systemMedium], id: \.self) { family in
+                ForEach(2...5, id: \.self) { s in
+                    CountdownWidgetView(entry: .stageSample(s))
+                        .previewContext(WidgetPreviewContext(family: family))
+                        .environment(\.colorScheme, scheme)
+                        .previewDisplayName("Countdown stage \(s) \(family) \(scheme)")
+                }
                 MotivationWidgetView(entry: .sample())
                     .previewContext(WidgetPreviewContext(family: family))
                     .environment(\.colorScheme, scheme)
