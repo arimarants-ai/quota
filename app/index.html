@@ -2200,7 +2200,7 @@ if (typeof supabase === 'undefined') {
 // Kept in step with VERSION in sw.js, and checked by test/static.test.mjs. It is what
 // answers "which build is this phone actually running", which is the first thing worth
 // knowing about a fault that only happens on somebody's own device.
-const BUILD = 'quota-v193';
+const BUILD = 'quota-v194';
 const SUPABASE_URL = 'https://txvjakpeyfnzigtsvmja.supabase.co';
 const SUPABASE_KEY = 'eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBhYmFzZSIsInJlZiI6InR4dmpha3BleWZuemlndHN2bWphIiwicm9sZSI6ImFub24iLCJpYXQiOjE3ODgyOTgzMDgsImV4cCI6MjEwMzg3NDMwOH0.W5YleWkxqjWFN-V9THtpO7Jcwy6LalqIYyAblXjkb9c';
 // Max video size. 50 MB is the hard cap on Supabase's free plan (verified: 50 MB uploads, 51 MB rejected).
@@ -5830,7 +5830,7 @@ function myDayView(day) {
 // your screen. It is never handed to the runner-up, which would be a different winner on
 // different phones.
 //
-// Two more since (v193): Most total (everything posted towards the first quota) and Crowd
+// Two more since (v194): Most total (everything posted towards the first quota) and Crowd
 // favorite (likes and reactions on your posts that month, your own on your own not counted).
 // Every member can read every like and reaction on the group's posts, so the phones agree
 // as long as each counts the same ones: a blocked person's are kept for this (S.cheers, taken
@@ -5838,7 +5838,7 @@ function myDayView(day) {
 // everywhere, since only its poster can still see what it got.
 // Early bird and Night owl were asked for and are not here: a post carries its local day but
 // only a UTC time, and the poster's time zone is deliberately not readable by anybody else
-// (profiles.tz, v-column grant), so the only clock left is the viewer's, which differs by phone.
+// (profiles.tz, a column grant), so the only clock left is the viewer's, which differs by phone.
 const AWARD_TITLE = {most: 'Most in one video', streak: 'Longest streak', never: 'Never missed a day', total: 'Most total', crowd: 'Crowd favorite'};
 // Which a group's card leads with, and the order everywhere else.
 const AWARD_ORDER = ['most', 'streak', 'total', 'never', 'crowd'];

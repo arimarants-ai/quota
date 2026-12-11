@@ -251,11 +251,13 @@ export type CardRow = {
 // Set ALERTS to false to have the card change without lighting the screen.
 export const ALERTS = true;
 export const alertFor = (stage: number, s: { streak: number; unit: string; left: string }) => {
-  const streak = s.streak > 0 ? `your ${s.streak} ${s.unit} streak` : 'today';
+  const streak = s.streak > 0 ? `your ${s.streak} ${s.unit} streak` : '';
   switch (stage) {
-    case 3: return { title: 'FINISH NOW', body: `Less than an hour to keep ${streak}.` };
-    case 4: return { title: 'ONLY MINUTES LEFT!', body: s.left ? `${s.left} left. Post your proof.` : 'Post your proof.' };
-    case 5: return { title: 'LAST CHANCE', body: `Post now or lose ${streak}.` };
+    case 3: return { title: '⏳ 1 hour left', body: streak
+      ? `Keep ${streak} alive.${s.left ? ` ${s.left} to go 🔥` : ' 🔥'}`
+      : `Keep today alive.${s.left ? ` ${s.left} to go 🔥` : ''}` };
+    case 4: return { title: '🚨 30 minutes!', body: s.left ? `${s.left} to go. Hit record, you've got this 🎥` : "Hit record, you've got this 🎥" };
+    case 5: return { title: '🔥 5 minutes. Last push!', body: streak ? `Post now and ${streak} lives on.` : 'Post now and today counts.' };
     default: return null;
   }
 };

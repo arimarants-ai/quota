@@ -1,6 +1,6 @@
 // node --experimental-strip-types supabase/functions/wheelday/message.test.ts
 import assert from 'node:assert/strict';
-import { endOfDayFor, remindersFor, noticeBody, NOTICE_META, type Due, type Notice } from './message.ts';
+import { endOfDayFor, remindersFor, noticeFor, pick, NOTICE_META, SPIN_TITLE, type Due, type Notice } from './message.ts';
 
 // Some of these are about what a sentence must and must not carry rather than its exact
 // wording, which is a thing worth being able to change without editing a test.
@@ -13,16 +13,16 @@ const due = (user_id: string, wheel_name: string, group_name: string): Due => ({
 
 // One wheel, one person.
 let m = remindersFor([due('a', 'Challenge', 'Mornings')]);
-assert.equal(m.get('a'), 'Spin Challenge in Mornings before you post today.');
+assert.equal(m.get('a'), 'Spin Challenge in Mornings before you post. What will you get? 🎲');
 
 // Two wheels coming due together are one notification, not two buzzes for one trip.
 m = remindersFor([due('a', 'Challenge', 'Mornings'), due('a', 'Recovery', 'Mornings')]);
 assert.equal(m.size, 1);
-assert.equal(m.get('a'), 'Spin Challenge and Recovery in Mornings before you post today.');
+assert.equal(m.get('a'), 'Spin Challenge and Recovery in Mornings before you post. What will you get? 🎲');
 
 // Three read as a list.
 m = remindersFor([due('a', 'One', 'G'), due('a', 'Two', 'G'), due('a', 'Three', 'G')]);
-assert.equal(m.get('a'), 'Spin One, Two and Three in G before you post today.');
+assert.equal(m.get('a'), 'Spin One, Two and Three in G before you post. What will you get? 🎲');
 
 // Wheels in different groups do not claim to be in one of them.
 m = remindersFor([due('a', 'Challenge', 'Mornings'), due('a', 'Sauna', 'Evenings')]);
@@ -32,142 +32,144 @@ assert.match(m.get('a')!, /in 2 groups/);
 m = remindersFor([due('a', 'Challenge', 'Mornings'), due('b', 'Challenge', 'Mornings')]);
 assert.equal(m.size, 2);
 assert.equal(m.get('a'), m.get('b'));
+assert.equal(SPIN_TITLE, "🎡 It's spin day!");
 
 // The same wheel arriving twice for one person does not get said twice.
 m = remindersFor([due('a', 'Challenge', 'Mornings'), due('a', 'Challenge', 'Mornings')]);
-assert.equal(m.get('a'), 'Spin Challenge in Mornings before you post today.');
+assert.equal(m.get('a'), 'Spin Challenge in Mornings before you post. What will you get? 🎲');
 
 
-// ---- the end of somebody's day
+// ---- which wording somebody gets
 {
-  const one = endOfDayFor('40 pushups');
-  ok(one.includes('40 pushups') && /still time/i.test(one),
-    'says what is left and that there is still time', one);
-  const two = endOfDayFor('40 pushups, 20 situps');
-  ok(two.includes('40 pushups') && two.includes('20 situps'),
-    'and both, when two quotas are short', two);
-  ok(!/streak/i.test(one),
-    'and says nothing about a streak, which is either known or not the point', one);
-  const none = endOfDayFor('');
-  ok(none.length > 0 && !none.includes('undefined'),
-    'a line that came back empty still reads as a sentence', none);
+  const list = ['a', 'b', 'c', 'd'];
+  const users = ['0b6f…', 'e2c1-77', 'ari', 'x', '9f2e3a4b-0000-4000-8000-000000000001'];
+  for (const u of users) for (const kind of ['open', 'lastcall', 'lapsed']) {
+    for (let day = 20000; day < 20060; day++) {
+      assert.equal(pick(list, u, day, kind), pick(list, u, day, kind));            // twice the same day: the same
+      assert.notEqual(pick(list, u, day, kind), pick(list, u, day + 1, kind));     // and never the same two days running
+      assert.notEqual(pick(['x', 'y'], u, day, kind), pick(['x', 'y'], u, day + 1, kind));
+    }
+  }
+  ok(true, 'the same person, kind and day always gets the same wording, and the next day a different one');
+  const seen = new Set(Array.from({ length: 4 }, (_, i) => pick(list, 'ari', 20000 + i, 'open')));
+  ok(seen.size === 4, 'four days in a row go through all four wordings');
+  ok(pick(['only'], 'ari', 20001, 'open') === 'only', 'a list of one is always that one');
+  const spread = new Set(users.map(u => pick(list, u, 20000, 'open')));
+  ok(spread.size > 1, 'and different people do not all get the same one on the same day');
 }
-
 
 // ---- the day's one notification
 {
   const n = (over: Partial<Notice> = {}): Notice =>
     ({ user_id: 'a', kind: 'open', hours: 5, group_name: 'Mornings', others: 0, mates: 3,
        line: '', done: 0, needs: 0, ...over }) as Notice;
+  // Every wording one notice can come out as, over enough days to see them all.
+  const every = (x: Notice) => [...new Set(Array.from({ length: 12 }, (_, d) => { const l = noticeFor(x, 20000 + d); return `${l.title} | ${l.body}`; }))];
+  const first = (x: Notice) => { const l = noticeFor(x, 20000); return `${l.title} | ${l.body}`; };
 
-  const w = noticeBody(n({ kind: 'open', hours: 4 }));
-  ok(/4 hours/.test(w) && /Mornings/.test(w), 'the window one leads with how long is left', w);
-  ok(/1 hour\b/.test(noticeBody(n({ kind: 'open', hours: 1 }))), 'and says one hour, not one hours');
+  // The window opening: today's goal and who is waiting, in four wordings.
+  const op = every(n({ kind: 'open', line: '40 pushups' }));
+  ok(op.length === 4 && op.every(t => t.startsWith('☀️ New day, fresh streak | ')), 'the window one has four wordings under one title', op.join('\n'));
+  ok(op.includes("☀️ New day, fresh streak | Today's goal: 40 pushups. Mornings is waiting on you 🔥"), '  the main one says the goal and the group');
+  ok(op.some(t => t.endsWith('👀 Mornings is already warming up. Your move.')), '  and one is only about the crew');
+  // Without a line it is the clock, as it was.
+  const w = first(n({ kind: 'open', hours: 4 }));
+  assert.equal(w, '☀️ New day, fresh streak | 4 hours to post today. Mornings is waiting on you 🔥');
+  ok(/1 hour to post/.test(first(n({ kind: 'open', hours: 1 }))), '  and says one hour, not one hours');
 
-  const alone = noticeBody(n({ kind: 'lastcall', others: 3, mates: 3, hours: 2 }));
-  ok(/Everyone in Mornings/.test(alone) && /streak/i.test(alone),
-    'last call with everyone else in says so, and says streak', alone);
-  ok(!/breaks the streak|the one who/i.test(alone), '  and it is your streak, not a group you are letting down', alone);
-  const some = noticeBody(n({ kind: 'lastcall', others: 2, mates: 3, hours: 2 }));
-  ok(/2 of 3/.test(some) && /streak/i.test(some), 'and counts them when it is only some', some);
-  const nobody = noticeBody(n({ kind: 'lastcall', others: 0, mates: 3, hours: 2 }));
-  ok(!/streak/i.test(nobody) && /2 hours/.test(nobody),
-    'with nobody in there is nothing social to say, so it is just the clock', nobody);
-
-  // The bug this restores: twenty of fifty in is short, and used to get nothing at all
-  // because it counted as "posted". What is owed leads, because it is what you act on.
-  const part = noticeBody(n({ kind: 'lastcall', line: '30 pushups', others: 0, mates: 3, hours: 2 }));
-  ok(/^30 pushups to go\./.test(part), 'somebody part-way through is told what is left', part);
-  const two = noticeBody(n({ kind: 'lastcall', line: '30 pushups, 20 situps', others: 2, mates: 3 }));
-  ok(/30 pushups, 20 situps to go/.test(two) && /2 of 3/.test(two),
-    '  and both quotas, alongside who else is in', two);
+  // Last call: the hours in the title, what is left and who is in in the body.
+  const lc = (over: Partial<Notice>) => every(n({ kind: 'lastcall', hours: 2, ...over }));
+  const some = lc({ line: '30 pushups', others: 2, mates: 3 });
+  ok(some.every(t => t.startsWith('⏰ 2 hours left | ')), 'last call says the hours in the title', some.join('\n'));
+  ok(some.includes("⏰ 2 hours left | 30 pushups to go. 2 of 3 in Mornings are already in. You've got this 💪"), '  counts who is in');
+  ok(some.includes("⏰ 2 hours left | ⚡ Clock's ticking, but you're fast. 30 pushups to go.")
+    && some.includes('⏰ 2 hours left | 🔥 Your streak is on the line. 30 pushups, 2 hours. Easy.') && some.length === 3, '  and rotates with two more');
+  ok(first(n({ kind: 'lastcall', hours: 1 })).startsWith('⏰ 1 hour left | '), '  one hour, not one hours');
+  const alone = lc({ line: '30 pushups', others: 3, mates: 3 });
+  ok(alone.includes('⏰ 2 hours left | 30 pushups to go. Everyone in Mornings is in but you. Keep your streak going 💪'), 'with everyone else in it says so', alone.join('\n'));
+  ok(!alone.some(t => /breaks the streak|the one who|letting/i.test(t)), '  and it is your streak, not a group you are letting down');
+  const two = lc({ line: '30 pushups, 20 situps', others: 2, mates: 3 });
+  ok(two.every(t => /30 pushups, 20 situps/.test(t)), '  and both quotas, whichever wording', two.join('\n'));
+  const nobody = lc({ others: 0 });
+  ok(nobody.length === 1 && !/of 3|Everyone/.test(nobody[0]) && !/undefined/.test(nobody[0]), 'with nobody in and nothing owed there is just the clock', nobody[0]);
+  const bare = lc({ others: 2 });
+  ok(bare.length === 1 && /2 of 3 in Mornings are already in/.test(bare[0]) && !/^⏰.*\| [^2]/.test(bare[0]), '  and with no line it does not make one up', bare[0]);
 
   // The challenge one takes the evening instead of last call, never as well.
-  const ch = noticeBody(n({ kind: 'challenge', group_name: 'Challenge', done: 1, needs: 3, hours: 3 }));
-  ok(/ends tonight/.test(ch) && /1 of 3 days/.test(ch), 'a challenge closing tonight says how far in it is', ch);
-  const one = noticeBody(n({ kind: 'challenge', group_name: 'Challenge', done: 2, needs: 3, hours: 3 }));
-  ok(/one more and it counts/.test(one), '  and one day short is worth saying out loud', one);
-  const none = noticeBody(n({ kind: 'challenge', group_name: 'Challenge', done: 0, needs: 2, hours: 3 }));
-  ok(!/one more/.test(none) && /0 of 2/.test(none), '  but nothing done yet is not one more', none);
+  const ch = first(n({ kind: 'challenge', group_name: 'Challenge', done: 1, needs: 3, hours: 3 }));
+  assert.equal(ch, '🏁 Final stretch! | 1 of 3 days done. Challenge ends tonight 🔥 3 hours left.');
+  const one = first(n({ kind: 'challenge', group_name: 'Pushup month', done: 2, needs: 3, hours: 3 }));
+  assert.equal(one, '🏁 Final stretch! | 2 of 3 days done. One more post tonight and Pushup month is yours 🔥 3 hours left.');
+  const none = first(n({ kind: 'challenge', group_name: 'Challenge', done: 0, needs: 2, hours: 3 }));
+  ok(!/One more/.test(none) && /0 of 2/.test(none), '  but nothing done yet is not one more', none);
+  ok(!/undefined/.test(first(n({ kind: 'challenge', group_name: '', needs: 0, hours: 1 }))), '  and with no name it is your challenge');
   assert.equal(NOTICE_META.challenge.tag, NOTICE_META.lastcall.tag);
-  ok(NOTICE_META.challenge.title === NOTICE_META.lastcall.title,
-    '  and it wears last call\'s tag and title, because it stands in its place');
+  ok(true, 'a challenge wears last call\'s tag, because it stands in its place');
 
-  const lap = noticeBody(n({ kind: 'lapsed', others: 2 }));
-  ok(/posted without you/.test(lap), 'the lapsed one says what was missed', lap);
-  ok(/Three days since your last one/.test(lap),
-    '  and names the reason, which is three days without posting', lap);
-  ok(/still going/.test(noticeBody(n({ kind: 'lapsed', others: 0 }))),
-    'and does not claim they posted when nobody did');
-  ok(!/hour/.test(noticeBody(n({ kind: 'lapsed', others: 2 }))),
-    'a lapsed message is not a countdown', lap);
-
-  // How long it has really been (schema v63). Three to six days: the same message, with the
-  // real count in it.
-  for (const [d, w] of [[3, 'Three'], [4, 'Four'], [5, 'Five'], [6, 'Six']] as const) {
-    const body = noticeBody(n({ kind: 'lapsed', others: 2, since_days: d }));
-    assert.equal(body, `Mornings posted without you today. ${w} days since your last one.`);
-  }
-  ok(true, 'three to six days say the real number, in the same words as before');
-  ok(/still going/.test(noticeBody(n({ kind: 'lapsed', others: 0, since_days: 5 }))),
-    '  and with nobody in today it is still the spot that is waiting');
-  // A week and more: falling behind, and the group is relying on them.
-  const ten = noticeBody(n({ kind: 'lapsed', others: 2, since_days: 10 }));
-  assert.equal(ten, "10 days since your last post, and you're falling behind. Mornings is relying on you.");
-  ok(true, 'ten days says ten, that they are falling behind, and who is relying on them', ten);
-  const week = noticeBody(n({ kind: 'lapsed', others: 0, since_days: 7 }));
-  ok(/^7 days since your last post/.test(week) && /falling behind/.test(week) && /Mornings is relying on you/.test(week),
-    '  from the seventh day on, whoever else has posted', week);
-  ok(!/Three days/.test(ten) && !/hour/.test(ten), '  and never says three, or counts down', ten);
-  const lone = noticeBody(n({ kind: 'lapsed', group_name: '', since_days: 12 }));
-  ok(/^12 days since your last post/.test(lone) && /Your group is relying on you/.test(lone), '  with no group to name, it is your group', lone);
-  // Without the number — a database from before v63, or somebody who has never posted —
-  // it says what it always said.
+  // Three to six days: the real number, and nothing guilty.
+  const lap = every(n({ kind: 'lapsed', others: 2, since_days: 4 }));
+  ok(lap.length === 3 && lap.every(t => t.startsWith('👋 Mornings misses you | ')), 'the lapsed one has three wordings', lap.join('\n'));
+  ok(lap.includes("👋 Mornings misses you | 4 days since your last post. One quick rep and you're back 💪"), '  one with the real count');
+  ok(lap.includes('👋 Mornings misses you | 💬 Your crew posted today. Come see what you missed 👀'), '  one only when somebody did post');
+  const quiet = every(n({ kind: 'lapsed', others: 0, since_days: 5 }));
+  ok(quiet.length === 2 && !quiet.some(t => /posted today/.test(t)), 'and does not claim they posted when nobody did', quiet.join('\n'));
+  ok(!lap.some(t => /hour/.test(t)), 'a lapsed message is not a countdown');
   for (const since of [undefined, null]) {
-    ok(/Three days since your last one/.test(noticeBody(n({ kind: 'lapsed', others: 2, since_days: since }))),
-      `  and with no number (${since}) it is three days, as before`);
+    const b = every(n({ kind: 'lapsed', others: 2, since_days: since }));
+    ok(b.some(t => /It's been a few days\./.test(t)) && !b.some(t => /\d days/.test(t)), `  with no number (${since}) it does not invent one`);
   }
+  assert.equal(first(n({ kind: 'lapsed', group_name: '', since_days: 3 })), "👋 Your crew misses you | 3 days since your last post. One quick rep and you're back 💪");
+  // A week and more: a fresh start, no guilt.
+  const ten = every(n({ kind: 'lapsed', others: 2, since_days: 10 }));
+  ok(ten.length === 2 && ten.includes("🌱 Fresh start today? | It's been 10 days. No guilt, just one small post to get rolling. Mornings is cheering for you 🙌")
+    && ten.includes('🌱 Fresh start today? | 🙌 Mornings would love to see you back. One post is all it takes.'), 'from a week on it is a fresh start', ten.join('\n'));
+  ok(!ten.some(t => /falling behind|relying/i.test(t)), '  and never says falling behind or relying on you');
+  ok(every(n({ kind: 'lapsed', group_name: '', since_days: 12 })).every(t => /Your crew/.test(t)), '  with no group to name, it is your crew');
 
   // The promise the whole block exists to keep: the lapsed message stands in for the
   // window one, so it carries the same tag and replaces it rather than stacking beside it.
   assert.equal(NOTICE_META.lapsed.tag, NOTICE_META.open.tag);
-  ok(NOTICE_META.lastcall.tag !== NOTICE_META.open.tag,
-    'and last call is its own, because it is allowed to arrive as well');
+  ok(NOTICE_META.lastcall.tag !== NOTICE_META.open.tag, 'and last call is its own, because it is allowed to arrive as well');
 
-  // A month's or a year's total, once, near the end (schema v60): what is left, where, and
-  // how long. It stands in for the window that day, so it wears the window's tag.
-  const mo = noticeBody(n({ kind: 'period', line: '4 lb', group_name: 'Run club', unit: 'month', days_left: 3 }));
-  assert.equal(mo, '4 lb to go in Run club. 3 days left this month.');
-  ok(true, 'a month still short near its end says what is left and how many days', mo);
-  const last = noticeBody(n({ kind: 'period', line: '2 books', group_name: 'Readers', unit: 'year', days_left: 1 }));
-  ok(/^2 books to go in Readers\. Last day of the year\.$/.test(last), '  and on its last day says so', last);
-  ok(!/hour|streak/.test(mo), '  and is not a countdown or a streak threat', mo);
+  // A month's or a year's total, once, near the end (schema v60).
+  assert.equal(first(n({ kind: 'period', line: '4 lb', group_name: 'Run club', unit: 'month', days_left: 3 })),
+    '📅 3 days left this month | 4 lb to go in Run club. Finish the month strong 🏁');
+  assert.equal(first(n({ kind: 'period', line: '2 books', group_name: 'Readers', unit: 'year', days_left: 1 })),
+    '📅 Last day of the year | 2 books to go in Readers. Finish the year strong 🏁');
+  ok(true, 'a total still short near its end says what is left and how many days');
   assert.equal(NOTICE_META.period.tag, NOTICE_META.open.tag);
-  ok(true, '  it replaces the window message rather than landing beside it');
 
   // The month's awards (schema v64). On the 1st: they are in, and not who won.
-  const aw = noticeBody(n({ kind: 'awards', group_name: 'Mornings', award_month: '2026-10-01', award_groups: 1 }));
-  assert.equal(aw, "Mornings' October awards are in. See what you got.");
-  ok(true, 'on the 1st, the group\'s awards for last month are in', aw);
-  assert.equal(noticeBody(n({ kind: 'awards', group_name: 'Run club', award_month: '2026-12-01' })), "Run club's December awards are in. See what you got.");
-  const many = noticeBody(n({ kind: 'awards', group_name: 'Mornings', award_month: '2026-01-01', award_groups: 3 }));
-  ok(/^Your January awards are in, from Mornings and 2 more groups\. See what you got\.$/.test(many), '  and with awards in three groups it is still one message', many);
+  assert.equal(first(n({ kind: 'awards', group_name: 'Mornings', award_month: '2026-10-01', award_groups: 1 })),
+    "🏆 October awards are in! | Mornings' awards just dropped. Did you take one home? 👀");
+  assert.equal(first(n({ kind: 'awards', group_name: 'Run club', award_month: '2026-01-01', award_groups: 3 })),
+    '🏆 January awards are in! | Your awards just dropped, from Run club and 2 more groups. Did you take one home? 👀');
+  ok(true, 'the awards say they are in, and how many groups, and not who won');
   // Three days before the month ends: who to beat, with what.
-  const beat = noticeBody(n({ kind: 'beat', group_name: 'Mornings', award_leaders: ['Sam'], award_amount: 120, award_metric: 'pushups' }));
-  assert.equal(beat, "3 days left to beat Sam's 120 pushups for Most in one video.");
-  ok(true, 'three days out, the one to beat for Most in one video', beat);
-  const tie = noticeBody(n({ kind: 'beat', award_leaders: ['Kim', 'Sam'], award_amount: 40, award_metric: 'miles' }));
-  ok(tie === "3 days left to beat Kim and Sam's 40 miles for Most in one video.", '  and a tie names both', tie);
-  ok(!/undefined|null/.test(noticeBody(n({ kind: 'beat', award_leaders: null, award_amount: null }))), '  and with nobody to name still reads as a sentence');
+  assert.equal(first(n({ kind: 'beat', award_leaders: ['Sam'], award_amount: 120, award_metric: 'pushups' })),
+    "🥇 Sam's on top | 3 days left to beat Sam's 120 pushups for Most in one video. Think you can? 😏");
+  assert.equal(first(n({ kind: 'beat', award_leaders: ['Kim', 'Sam'], award_amount: 40, award_metric: 'miles' })),
+    "🥇 Kim and Sam are on top | 3 days left to beat Kim and Sam's 40 miles for Most in one video. Think you can? 😏");
+  assert.equal(first(n({ kind: 'beat', award_leaders: null, award_amount: null })),
+    '🥇 Most in one video | 3 days left to take Most in one video. Think you can? 😏');
+  ok(true, 'three days out, the one to beat, and a tie names both');
   assert.equal(NOTICE_META.awards.tag, NOTICE_META.open.tag);
   assert.equal(NOTICE_META.beat.tag, NOTICE_META.open.tag);
-  ok(true, '  both stand in for the window message rather than landing beside it');
 
-  for (const kind of ['open', 'lastcall', 'lapsed', 'period', 'awards', 'beat'] as const) {
-    const body = noticeBody(n({ kind, group_name: '' }));
-    ok(body.length > 0 && !/undefined|null/.test(body),
-      `${kind} still reads as a sentence with no group to name`, body);
+  for (const kind of ['open', 'lastcall', 'lapsed', 'challenge', 'period', 'awards', 'beat'] as const) {
+    for (const t of every(n({ kind, group_name: '' }))) {
+      ok(t.length > 0 && !/undefined|null|  /.test(t), `${kind} still reads as a sentence with no group to name`, t);
+    }
   }
+}
+
+// ---- the end of somebody's day
+{
+  const one = endOfDayFor('40 pushups');
+  assert.equal(one, '40 pushups to go. Still time tonight 💪');
+  ok(endOfDayFor('40 pushups, 20 situps').includes('20 situps'), 'says what is left, both quotas');
+  ok(!/streak/i.test(one), 'and says nothing about a streak');
+  ok(!/undefined/.test(endOfDayFor('')), 'a line that came back empty still reads as a sentence');
 }
 
 console.log('all wheelday message checks passed');
