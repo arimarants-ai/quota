@@ -2171,7 +2171,7 @@ if (typeof supabase === 'undefined') {
 // Kept in step with VERSION in sw.js, and checked by test/static.test.mjs. It is what
 // answers "which build is this phone actually running", which is the first thing worth
 // knowing about a fault that only happens on somebody's own device.
-const BUILD = 'quota-v190';
+const BUILD = 'quota-v191';
 const SUPABASE_URL = 'https://txvjakpeyfnzigtsvmja.supabase.co';
 const SUPABASE_KEY = 'eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBhYmFzZSIsInJlZiI6InR4dmpha3BleWZuemlndHN2bWphIiwicm9sZSI6ImFub24iLCJpYXQiOjE3ODgyOTgzMDgsImV4cCI6MjEwMzg3NDMwOH0.W5YleWkxqjWFN-V9THtpO7Jcwy6LalqIYyAblXjkb9c';
 // Max video size. 50 MB is the hard cap on Supabase's free plan (verified: 50 MB uploads, 51 MB rejected).
@@ -3563,6 +3563,8 @@ function screenHTML() {
   if (!m.username) return setupView();
   if (needsTerms(m)) return acceptView();
   if (emailGate()) return emailView();
+  // An invite opened while signed in, asked about before anything else, a group or not.
+  if (S.askJoin) return askJoinView(S.askJoin);
   // Nothing else is reachable until there is a group. Checked after the terms so the
   // order of the two screens is always the same one.
   if (!myGroups().length && !S.settings) return needGroupView();
@@ -3666,7 +3668,7 @@ function render() {
   // whole-screen states: there is no tab bar over either, signed in or not.
   // The install step after an invite is a whole screen too: the tab bar would sit on top
   // of the way out of it, and none of the tabs lead anywhere until it is dealt with.
-  const held = !m || !!S.legal || !m.username || needsTerms(m) || emailGate() || !!S.installAfter;
+  const held = !m || !!S.legal || !m.username || needsTerms(m) || emailGate() || !!S.installAfter || !!S.askJoin;
   // A conversation is a screen of its own, the way it is in every app that has one. The tab
   // bar would sit under the box you type in, and worse: the box is pinned to the bottom, so
   // it moved whenever the keyboard class flipped — including between the press and the
@@ -5368,6 +5370,45 @@ const JOIN_PATH = /^\/join\/([A-Za-z0-9]{12})\/?$/;
 // Where links point. Inside the store app the page's own address is the phone's
 // (capacitor://localhost), which is no address to send to a friend.
 const APP_URL = 'https://app.hitquota.app';
+// The App Store listing. EMPTY UNTIL RELEASE DAY, and while it is empty nothing about the
+// App Store shows anywhere (storeHandoff). On release day it becomes
+// 'https://apps.apple.com/app/id6845657208', and nothing else needs to change.
+const APP_STORE_URL = '';
+// An invite opened in Safari on an iPhone without the app goes to the App Store, and the
+// code goes with it on the clipboard: the only thing an app installed from the store can
+// still see of the page that sent it there. The app picks it up once, on its first launch.
+const CLIP_PREFIX = 'quota-invite:';
+const clipCode = t => {
+  const s = String(t || '');
+  return s.startsWith(CLIP_PREFIX) && BARE_RE.test(s.slice(CLIP_PREFIX.length)) ? s.slice(CLIP_PREFIX.length) : '';
+};
+const storeHandoff = () => !!(APP_STORE_URL && pendingJoin() && !NATIVE && isIOS() && !isStandalone());
+// Called straight from the tap: iOS lets a page write to the clipboard only while a tap is
+// being handled, so nothing is awaited before the write starts.
+function toAppStore() {
+  const go = () => { location.href = APP_STORE_URL; };
+  try { navigator.clipboard.writeText(CLIP_PREFIX + pendingJoin()).then(go, go); } catch (e) { go(); }
+}
+// The other end of it, in the store app: once ever, on the first launch with nobody signed
+// in and no invite already in hand. iOS may ask whether Quota can paste from Safari.
+async function pickUpInvite() {
+  const C = plug('Clipboard');
+  // iPhone only, as the hand-off is; and not after a load that failed, when whether anybody
+  // is signed in is not known.
+  if (!C || device() !== 'ios' || S.loadFailed) return;
+  try { if (localStorage.clipLooked) return; localStorage.clipLooked = '1'; } catch (e) { return; }
+  if (S.me || pendingJoin()) return;
+  let text = '';
+  try { text = (await C.read()).value || ''; } catch (e) { return; }   // nothing on it
+  const code = clipCode(text);
+  if (!code || S.me || pendingJoin()) return;
+  setPending(code);
+  // Cleared, so it is not pasted into a message by accident. Straight after the read, so it
+  // still holds exactly that: reading it again to make sure would ask about pasting twice.
+  try { await C.write({string: ''}); } catch (e) {}
+  S.invited = undefined;
+  peekInvite();
+}
 const pendingJoin = () => { try { return localStorage.pendingJoin || ''; } catch (e) { return ''; } };
 const setPending = c => { try { c ? localStorage.pendingJoin = c : delete localStorage.pendingJoin; } catch (e) {} };
 // A whole link, a bare code, or the hash off the end of one. Somebody pasting into a box
@@ -5389,9 +5430,30 @@ let joining = false;
 // Called once there is an account, however that came about: already signed in when the
 // link was opened, just signed up, or just logged in. No separate "join" step anywhere,
 // which is the whole point of the link.
-async function takePendingJoin() {
+// ask: the link was opened by somebody already signed in (the app opening on it, or a tab
+// that was running), who has not said yes to anything yet. They are asked first, on a
+// screen that says which group (askJoinView). Making an account or logging in on the
+// invite's own welcome screen is the yes, so those call this without it.
+async function takePendingJoin(ask) {
   const code = pendingJoin();
   if (!code || joining || !S.me) return;
+  if (ask) {
+    // An account still being made joins at the end of making it, without a question.
+    if (!me() || !me().username) return;
+    let inv = null;
+    try { inv = ((await q(sb.rpc('code_group', {code}))) || [])[0] || null; } catch (e) {}
+    if (code !== pendingJoin() || joining) return;   // another link came in meanwhile, and asks for itself
+    S.invited = inv;
+    // Already in it: nothing to ask, just there.
+    if (inv && myGroups().some(g => g.id === inv.id)) {
+      setPending(''); S.invited = undefined; S.askJoin = null;
+      openGroup(inv.id); render(); toast(`You're already in ${inv.name}`);
+      return;
+    }
+    // A dead or replaced code has no row and nothing to show: joining it says so, in words.
+    if (inv) { S.askJoin = inv; render(); scrollTo(0, 0); return; }
+  }
+  S.askJoin = null;
   joining = true;
   const first = !myGroups().length;
   S.tourHold = 1;                          // not over the group arriving, nor the install step
@@ -5423,6 +5485,18 @@ async function peekInvite() {
   catch (e) { S.invited = null; }
   render();
 }
+// The question, for somebody already signed in: the same facts as the welcome screen.
+function askJoinView(inv) {
+  const does = doesLine(inv.quotas, inv);
+  return `<div class="welcome askjoin"><div class="brand">${LOGO(true)}<span>Quota</span></div>
+    <div class="hero"><h1>Join ${esc(inv.name)}?</h1>
+      ${inv.inviter ? `<p>${esc(inv.inviter)} invited you.</p>` : ''}
+      <div class="invchips">${does ? `<span>${esc(does)}</span>` : ''}${inv.members ? `<span>${plural(inv.members, 'person').replace('persons', 'people')}</span>` : ''}${inv.forfeit ? `<span>Forfeit: ${esc(inv.forfeit)}</span>` : ''}</div>
+      ${inv.inviter ? `<p>You'll be friends with ${esc(inv.inviter)} too.</p>` : ''}</div>
+    <div class="ways"><button class="primary" onclick="takePendingJoin()">Join group</button>
+    <button class="alt" onclick="notNowJoin()">Not now</button></div></div>`;
+}
+function notNowJoin() { setPending(''); S.askJoin = null; S.invited = undefined; render(); scrollTo(0, 0); }
 
 // ---- no account is a groupless account
 // Quota is a group doing something together; on your own it is a note-taking app with a
@@ -8340,8 +8414,8 @@ function welcomeView() {
       <div class="invchips">${does ? `<span>${esc(does)}</span>` : ''}${inv.members ? `<span>${plural(inv.members, 'person').replace('persons', 'people')}</span>` : ''}${inv.forfeit ? `<span>Forfeit: ${esc(inv.forfeit)}</span>` : ''}</div>
       <p>Post proof before midnight, ${inv.forfeit ? 'or owe the crew the forfeit' : 'every day'}. Make an account and you're in the crew${inv.inviter ? ` and friends with ${esc(inv.inviter)}` : ''}, nothing to accept.</p>`
     : `<h1>Pick a daily goal with your crew.</h1><p>Post proof before midnight, or owe them the forfeit.</p>`}</div>
-    <div class="ways">${oauthButtons()}
-    <button class="primary" onclick="S.auth='signup';render();scrollTo(0,0)">Continue with email</button></div>
+    <div class="ways">${storeHandoff() ? `<button class="primary" onclick="toAppStore()">Get the Quota app</button>` : ''}${oauthButtons()}
+    <button class="${storeHandoff() ? 'alt' : 'primary'}" onclick="S.auth='signup';render();scrollTo(0,0)">${storeHandoff() ? 'Continue on the web' : 'Continue with email'}</button></div>
     <div class="switch">Have an account? <button onclick="S.auth='login';render();scrollTo(0,0)">Log in</button></div>
     ${inv && !isStandalone() ? `<p class="invnext">You'll add Quota to your home screen right after.</p>` : ''}
     ${finePrint()}</div>`;
@@ -14046,7 +14120,7 @@ function goTarget(hash) {
   if (jm) {
     setPending(jm[1]);
     S.invited = undefined;
-    if (S.me) takePendingJoin(); else peekInvite();
+    if (S.me) takePendingJoin(true); else peekInvite();
     return;
   }
   // A report, from the moderators' push, or the list of them.
@@ -14128,7 +14202,7 @@ catchInvite();
 readOutbox().then(render);                 // whatever was waiting when the app was last shut
 render();
 restoreSnap().then(ok => { if (ok) render(); });   // what was here last time, while the fresh load is on its way
-load().then(() => { takePendingJoin(); peekInvite(); flushOutbox(); });
+load().then(() => { takePendingJoin(true); peekInvite(); pickUpInvite(); flushOutbox(); });
 peekProviders();
 loadDemo();
 loadPractice();
