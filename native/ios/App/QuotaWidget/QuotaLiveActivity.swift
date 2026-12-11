@@ -9,8 +9,8 @@ struct QuotaLiveActivity: Widget {
     var body: some WidgetConfiguration {
         ActivityConfiguration(for: QuotaActivityAttributes.self) { context in
             LockScreenCountdown(context: context)
-                .activityBackgroundTint(Color.black.opacity(0.82))
-                .activitySystemActionForegroundColor(.white)
+                .activityBackgroundTint(context.state.done ? toneOfDay(Date()).bottom : urgentTone.bottom)
+                .activitySystemActionForegroundColor(context.state.done ? toneOfDay(Date()).ink : urgentTone.ink)
                 .widgetURL(URL(string: "hitquota://record"))
         } dynamicIsland: { context in
             let end = context.attributes.deadlineDate
@@ -77,47 +77,57 @@ struct Countdown: View {
 @available(iOS 16.2, *)
 struct LockScreenCountdown: View {
     let context: ActivityViewContext<QuotaActivityAttributes>
+    var body: some View {
+        LockCard(state: context.state, end: context.attributes.deadlineDate, stale: context.isStale)
+    }
+}
+
+// The lock screen card: hot orange with the worried mascot while the clock runs, the day's
+// colour with the happy one once it is done. Words on the left, mascot in its own box on the
+// right, so the two never overlap.
+@available(iOS 16.1, *)
+struct LockCard: View {
+    let state: QuotaActivityAttributes.ContentState
+    let end: Date
+    let stale: Bool
 
     var body: some View {
-        let state = context.state, end = context.attributes.deadlineDate
         let start = end.addingTimeInterval(-105 * 60)
-        let over = context.isStale || end <= Date()
-        VStack(alignment: .leading, spacing: 10) {
-            HStack {
-                HStack(spacing: 6) {
-                    Mark().frame(width: 14, height: 14)
-                    Text("Quota").font(.system(size: 14, weight: .semibold))
-                }
-                Spacer()
-                Text(headline(state, over: over))
-                    .font(.system(size: 13, weight: .semibold))
-                    .foregroundStyle(state.done ? quotaBright : quotaWarn)
-            }
-            HStack(alignment: .bottom) {
-                VStack(alignment: .leading, spacing: 2) {
+        let over = stale || end <= Date()
+        let tone = state.done ? toneOfDay(Date()) : urgentTone
+        HStack(alignment: .center, spacing: 12) {
+            VStack(alignment: .leading, spacing: 6) {
+                Text(headline(over: over))
+                    .font(.system(size: 14, weight: .heavy, design: .rounded))
+                    .lineLimit(1).minimumScaleFactor(0.7)
+                VStack(alignment: .leading, spacing: 0) {
                     Text(state.done ? "Done for today" : over ? "Today's over" : "Left to post")
-                        .font(.system(size: 12, weight: .medium)).foregroundStyle(.white.opacity(0.65))
+                        .font(.system(size: 12, weight: .bold, design: .rounded)).opacity(0.8)
                     Countdown(end: end, done: state.done)
-                        .font(.system(size: 34, weight: .bold, design: .rounded))
+                        .font(.system(size: 34, weight: .black, design: .rounded))
+                        .lineLimit(1).minimumScaleFactor(0.6)
                 }
-                Spacer()
-                VStack(alignment: .trailing, spacing: 2) {
-                    if !state.left.isEmpty { Text(state.left) }
-                    if !state.crew.isEmpty { Text(state.crew) }
+                if !state.done, !over, start < end {
+                    ProgressView(timerInterval: start...end, countsDown: true) { EmptyView() } currentValueLabel: { EmptyView() }
+                        .tint(tone.ink)
                 }
-                .font(.system(size: 12, weight: .medium)).foregroundStyle(.white.opacity(0.65))
-                .multilineTextAlignment(.trailing)
+                let more = [state.left, state.crew].filter { !$0.isEmpty }.joined(separator: " \u{00B7} ")
+                if !more.isEmpty {
+                    Text(more).font(.system(size: 12, weight: .bold, design: .rounded)).lineLimit(1).minimumScaleFactor(0.8)
+                }
             }
-            if !state.done, !over, start < end {
-                ProgressView(timerInterval: start...end, countsDown: true) { EmptyView() } currentValueLabel: { EmptyView() }
-                    .tint(quotaBright)
-            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+            Mascot(name: state.done ? "MascotDoneSmall" : "MascotLastHoursSmall")
+                .frame(width: 84, height: 84)
+                .background(Celebration(confetti: state.done))
         }
         .padding(16)
-        .foregroundStyle(.white)
+        .foregroundStyle(tone.ink)
+        .background(tone.fill)
+        .environment(\.mascotSticker, tone.sticker)
     }
 
-    func headline(_ state: QuotaActivityAttributes.ContentState, over: Bool) -> String {
+    func headline(over: Bool) -> String {
         if state.done { return "\(state.streak) \(state.unit) streak" }
         if over { return "Streak missed" }
         return state.streak > 0 ? "\(state.streak) \(state.unit) streak at risk" : "Start your streak"
