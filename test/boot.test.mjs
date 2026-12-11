@@ -927,6 +927,21 @@ await withPage(SIGNED_IN, async page => {
   check('  with the line about who is still out kept above it', await page.locator('#app .missline').count() === 1);
 });
 
+// An inner screen keeps the tab it was opened from lit, with the underline under it.
+await withPage(SIGNED_IN, async page => {
+  await settle(page);
+  const lit = () => page.evaluate(() => { const b = document.querySelector('#bar button.on'), i = document.querySelector('#bar .ind');
+    return b ? b.dataset.tab + ':' + i.style.getPropertyValue('--o') : 'none'; });
+  await page.evaluate(() => { openGroup(1); render(); });
+  check('inside a group, Groups stays lit', await lit() === 'groups:1', await lit());
+  await page.evaluate(() => { openWho('u2'); render(); });
+  check('  and on a member\'s profile from it', await lit() === 'groups:1', await lit());
+  await page.evaluate(() => { go('profile'); openSettings(); render(); });
+  check('in Settings, Profile stays lit', await lit() === 'profile:1', await lit());
+  await page.evaluate(() => { go('feed'); openWho('u2'); render(); });
+  check('a profile opened from the feed keeps Feed lit', await lit() === 'feed:1', await lit());
+});
+
 // ---- wheels
 // The wheel is a gate, so the first thing to prove is that it actually gates: you cannot
 // reach the post form with a spin outstanding, and you meet the wheel instead of an error.
