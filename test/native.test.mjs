@@ -48,7 +48,7 @@ ok(!appRes.includes(bf), "  and only the widget builds it, not the app as well")
 // 180 px for the two small copies the Live Activity uses.
 const CAT = 'native/ios/App/QuotaWidget/Assets.xcassets';
 const NAMES = ['Morning', 'Partway', 'LastHours', 'Done', ...Array.from({length: 14}, (_, i) => `Motivation${String(i + 1).padStart(2, '0')}`)];
-const SMALL = ['DoneSmall', 'LastHoursSmall'];
+const SMALL = ['DoneSmall', 'LastHoursSmall', 'Motivation04Small', 'Motivation05Small', 'Motivation12Small'];
 const png = p => {
   const b = readFileSync(join(ROOT, p));
   assert.ok(b.subarray(1, 4).toString() === 'PNG', `${p} is not a PNG`);
@@ -69,13 +69,35 @@ for (const n of [...NAMES, ...SMALL]) {
   assert.ok(readdirSync(join(ROOT, dir)).every(f => f === 'Contents.json' || f === img.filename), `Mascot${n}: a file in the imageset that nothing names`);
 }
 ok(true, `all ${NAMES.length + SMALL.length} imagesets are one downsized cut-out each, named in valid JSON and there`);
-const swift = ['Shared.swift', 'StreakWidget.swift', 'QuotaWidgetBundle.swift'].map(f => read(`native/ios/App/QuotaWidget/${f}`)).join('\n');
+const swift = ['Shared.swift', 'StreakWidget.swift', 'QuotaWidgetBundle.swift', 'QuotaLiveActivity.swift'].map(f => read(`native/ios/App/QuotaWidget/${f}`)).join('\n');
 const named = [...swift.matchAll(/"(Mascot[A-Za-z]+)"/g)].map(m => m[1]);
 ok(named.length >= 4 && named.every(n => existsSync(join(ROOT, CAT, `${n}.imageset`))), 'every picture the Swift names by name is in the catalog');
 ok(/String\(format: "MascotMotivation%02d", motivationIndex\(date\) \+ 1\)/.test(swift), '  and the fourteen are named 01 to 14');
 for (const w of ['StreakWidget()', 'MotivationWidget()', 'CountdownWidget()']) assert.ok(swift.includes(w), w);
 ok(/configurationDisplayName\("Streak"\)/.test(swift) && /configurationDisplayName\("Motivation"\)/.test(swift) && /configurationDisplayName\("Countdown"\)/.test(swift),
   'the gallery has Streak, Motivation and Countdown, Streak first in the bundle');
+
+// ---- the stages of the end of the day, the same in all four places
+// Each counts back from midnight: 1 from 240 minutes left, then 105, 60, 30 and 5. A number
+// moved in one and not the others would have the home screen, the lock screen card and the
+// server's pushes disagree about how loud it is.
+{
+  const edges = src => [...src.matchAll(/m > (\d+)|mins > (\d+)/g)].map(m => +(m[1] ?? m[2]));
+  const fn = (src, start) => { const i = src.indexOf(start); assert.ok(i >= 0, `${start} is not there`); return src.slice(i, src.indexOf('\n}', i) + 2); };
+  const want = [240, 105, 60, 30, 5];
+  const iosStage = fn(read('native/ios/App/Shared/QuotaActivityAttributes.swift'), 'func quotaStage(');
+  const pageStage = fn(read('app/index.html'), 'function quotaStage(');
+  const sql = read('supabase/schema.sql'), sqlStage = sql.slice(sql.indexOf('create or replace function public.quota_stage('), sql.indexOf('$$;', sql.indexOf('create or replace function public.quota_stage(')));
+  const tsStage = fn(read('supabase/functions/liveactivity/message.ts'), 'export const stageAt');
+  for (const [where, src] of [['the phone', iosStage], ['the page', pageStage], ['the database', sqlStage], ['the push', tsStage]]) {
+    assert.deepEqual(edges(src), want, `${where}: the stage edges should be ${want}`);
+  }
+  ok(true, 'the stages start at 240, 105, 60, 30 and 5 minutes to midnight on the phone, the page, the database and the push');
+  ok(/stageStarts\(before: end\)/.test(swift) && /\[240, 105, 60, 30, 5\]/.test(read('native/ios/App/Shared/QuotaActivityAttributes.swift')),
+    '  and the widgets put an entry in their timeline at each one');
+  const keys = [...read('native/ios/App/Shared/QuotaActivityAttributes.swift').matchAll(/forKey: \.(\w+)/g)].map(m => m[1]).sort();
+  ok(JSON.stringify(keys) === JSON.stringify(['crew', 'done', 'left', 'stage', 'streak', 'unit']), '  and the card reads the six keys the server pushes');
+}
 
 // ---- Android
 const A = 'native/android/app/src/main';

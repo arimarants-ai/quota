@@ -2128,3 +2128,118 @@ begin
   if n <> 0 then raise exception 'the window went out twice'; end if;
 end $$;
 \echo PASS: the awards of the month, told
+
+-- ---- v67: the lock screen card, louder by the stage and ended when a goal is done
+-- Two people far apart: Kai in Kolkata (+5:30) and Lou in Los Angeles (-8:00), each with a
+-- card for their own midnight on 10 December, and a daily group of 10 pushups each.
+insert into auth.users (id) values ('67000000-0000-0000-0000-000000000001'), ('67000000-0000-0000-0000-000000000002'),
+  ('67000000-0000-0000-0000-000000000003');
+insert into public.profiles (id, username, tz) values ('67000000-0000-0000-0000-000000000001', 'lakai', 'Asia/Kolkata'),
+  ('67000000-0000-0000-0000-000000000002', 'lalou', 'America/Los_Angeles'),
+  ('67000000-0000-0000-0000-000000000003', 'lanosy', 'UTC');
+insert into public.groups (id, name, quotas) overriding system value values (6701, 'Kai daily', '[{"metric":"pushups","target":10}]'),
+  (6702, 'Lou daily', '[{"metric":"pushups","target":10}]');
+insert into public.group_members (group_id, user_id) values (6701, '67000000-0000-0000-0000-000000000001'),
+  (6702, '67000000-0000-0000-0000-000000000002');
+insert into public.live_activity_tokens (activity_id, user_id, token, deadline, day, tz, state, created_at) values
+  ('card-kai', '67000000-0000-0000-0000-000000000001', 'aaaaaaaaaaaaaaaa1', '2026-12-11 00:00'::timestamp at time zone 'Asia/Kolkata',
+   '2026-12-10', 'Asia/Kolkata', '{"streak":14,"unit":"day","left":"10 pushups","crew":""}', '2026-12-10 22:15'::timestamp at time zone 'Asia/Kolkata'),
+  ('card-lou', '67000000-0000-0000-0000-000000000002', 'bbbbbbbbbbbbbbbb2', '2026-12-11 00:00'::timestamp at time zone 'America/Los_Angeles',
+   '2026-12-10', 'America/Los_Angeles', '{"streak":3,"unit":"day","left":"10 pushups","crew":""}', '2026-12-10 22:15'::timestamp at time zone 'America/Los_Angeles');
+
+do $$
+declare kai timestamptz := '2026-12-11 00:00'::timestamp at time zone 'Asia/Kolkata';
+        lou timestamptz := '2026-12-11 00:00'::timestamp at time zone 'America/Los_Angeles';
+        n int; r record;
+begin
+  -- The stages, counted back from midnight, at and either side of every edge.
+  if public.quota_stage(241) <> 0 or public.quota_stage(240) <> 1 or public.quota_stage(106) <> 1
+     or public.quota_stage(105) <> 2 or public.quota_stage(61) <> 2 or public.quota_stage(60) <> 3
+     or public.quota_stage(31) <> 3 or public.quota_stage(30) <> 4 or public.quota_stage(6) <> 4
+     or public.quota_stage(5) <> 5 or public.quota_stage(0.1) <> 5 or public.quota_stage(0) <> 0 or public.quota_stage(-3) <> 0 then
+    raise exception 'quota_stage should be 1 from 20:00, 2 from 22:15, 3 from 23:00, 4 from 23:30, 5 from 23:55';
+  end if;
+
+  -- 22:40 in Kolkata: stage 2, which the app already drew. Nothing to push, for either.
+  select count(*) into n from public.live_activity_due(kai - interval '80 minutes');
+  if n <> 0 then raise exception 'stage 2 is the app''s and was pushed again: % rows', n; end if;
+  -- 23:10 in Kolkata is 09:40 in Los Angeles: Kai's card goes to 3, Lou's is not even up.
+  select count(*) into n from public.live_activity_due(kai - interval '50 minutes') x where x.activity_id = 'card-lou';
+  if n <> 0 then raise exception 'Lou''s card was pushed at Kai''s 11pm, the middle of Lou''s morning'; end if;
+  select x.event, x.stage, x.state->>'streak' as streak into r from public.live_activity_due(kai - interval '49 minutes') x;
+  if r is not null then raise exception 'the second run of 23:10 pushed again: %', r; end if;
+  -- Claimed by the first of those two calls; make sure that call is what said stage 3.
+  if (select stage_sent from public.live_activity_tokens where activity_id = 'card-kai') <> 3 then
+    raise exception 'Kai''s card should be at stage 3 after 23:10 Kolkata';
+  end if;
+  -- 23:40 and 23:56: 4, then 5, each once, with what the card says carried along.
+  select x.event, x.stage, x.state->>'streak' as streak into r from public.live_activity_due(kai - interval '20 minutes') x;
+  if r.event is distinct from 'update' or r.stage is distinct from 4 or r.streak is distinct from '14' then
+    raise exception 'at 23:40 Kai''s card should get stage 4 with its streak, got %', r;
+  end if;
+  select count(*) into n from public.live_activity_due(kai - interval '19 minutes');
+  if n <> 0 then raise exception 'stage 4 went out twice'; end if;
+  select x.stage into r from public.live_activity_due(kai - interval '4 minutes') x;
+  if r.stage is distinct from 5 then raise exception 'at 23:56 Kai''s card should get stage 5, got %', r; end if;
+
+  -- Lou at 23:05 Los Angeles, with 10 pushups already in: the card ends rather than getting louder.
+  insert into public.posts (group_id, user_id, metric, amount, video_path, day)
+    values (6702, '67000000-0000-0000-0000-000000000002', 'pushups', 10, '6702/l/1.mp4', '2026-12-10');
+  select x.activity_id, x.event into r from public.live_activity_due(lou - interval '55 minutes') x;
+  if r.activity_id is distinct from 'card-lou' or r.event is distinct from 'end' then
+    raise exception 'Lou did the goal, so the card should end at the next look, got %', r;
+  end if;
+  select count(*) into n from public.live_activity_due(lou - interval '25 minutes') x where x.activity_id = 'card-lou';
+  if n <> 0 then raise exception 'an ended card was pushed again'; end if;
+
+  -- A short day is not a done one, and a post on another day is not today's.
+  if public.goal_done('67000000-0000-0000-0000-000000000001', '2026-12-10') then raise exception 'Kai has done nothing'; end if;
+  insert into public.posts (group_id, user_id, metric, amount, video_path, day)
+    values (6701, '67000000-0000-0000-0000-000000000001', 'pushups', 10, '6701/k/1.mp4', '2026-12-09'),
+           (6701, '67000000-0000-0000-0000-000000000001', 'pushups', 6, '6701/k/2.mp4', '2026-12-10');
+  if public.goal_done('67000000-0000-0000-0000-000000000001', '2026-12-10') then raise exception '6 of 10 is not done, and yesterday''s 10 is not today''s'; end if;
+
+  -- Ten minutes after midnight the card is gone, row and all.
+  perform public.live_activity_due(kai + interval '11 minutes');
+  if exists (select 1 from public.live_activity_tokens where activity_id = 'card-kai') then
+    raise exception 'Kai''s card outlived the day';
+  end if;
+end $$;
+
+-- Your own cards and nobody else's; a card is for tonight; and a handful each at most.
+set role authenticated;
+do $$
+declare n int;
+begin
+  perform set_config('test.uid', '67000000-0000-0000-0000-000000000003', true);
+  insert into public.live_activity_tokens (activity_id, user_id, token, deadline, day)
+    values ('card-nosy', auth.uid(), 'cccccccccccccccc3', now() + interval '1 hour', current_date);
+  select count(*) into n from public.live_activity_tokens;
+  if n <> 1 then raise exception 'somebody can see % cards, not just their own', n; end if;
+  begin
+    insert into public.live_activity_tokens (activity_id, user_id, token, deadline, day)
+      values ('card-forged', '67000000-0000-0000-0000-000000000001', 'dddddddddddddddd4', now() + interval '1 hour', current_date);
+    raise exception 'a card was put in under somebody else''s name';
+  exception when insufficient_privilege then null;
+  end;
+  begin
+    insert into public.live_activity_tokens (activity_id, user_id, token, deadline, day)
+      values ('card-far', auth.uid(), 'eeeeeeeeeeeeeeee5', now() + interval '30 days', current_date);
+    raise exception 'a card for a month away was let in';
+  exception when check_violation then null;
+  end;
+  begin
+    insert into public.live_activity_tokens (activity_id, user_id, token, deadline, day)
+      select 'card-' || i, auth.uid(), 'ffffffffffffffff' || i, now() + interval '1 hour', current_date from generate_series(1, 10) i;
+    raise exception 'eleven cards were let in for one person';
+  exception when raise_exception then
+    if sqlerrm <> 'too many countdown cards' then raise; end if;
+  end;
+  begin
+    perform public.live_activity_due();
+    raise exception 'a signed-in user can run the sender''s query';
+  exception when insufficient_privilege then null;
+  end;
+end $$;
+reset role;
+\echo PASS: the lock screen card, louder by the stage and ended when a goal is done

@@ -1,0 +1,51 @@
+// The lock screen card, while Quota is shut: louder at each stage to midnight, and ended
+// the moment a goal is done.
+//
+// pg_cron calls this every five minutes while any card is up (schema.sql v67).
+// public.live_activity_due() decides what each card gets and claims it as it returns it, so
+// an overlapping run or a retried call cannot push the same stage twice. This only sends,
+// and lets a card go when Apple says its token is gone. No token is ever logged or returned.
+import { sameSecret, sendLiveActivity } from '../notify/push.ts';
+import { cardPayload, type CardRow } from './message.ts';
+
+const SUPABASE_URL = Deno.env.get('SUPABASE_URL')!;
+const SERVICE_KEY = Deno.env.get('SUPABASE_SERVICE_ROLE_KEY')!;
+const HOOK_SECRET = Deno.env.get('HOOK_SECRET')!;
+
+const rest = async (path: string, init: RequestInit = {}) => {
+  const res = await fetch(`${SUPABASE_URL}/rest/v1/${path}`, {
+    ...init,
+    headers: { apikey: SERVICE_KEY, Authorization: `Bearer ${SERVICE_KEY}`, 'Content-Type': 'application/json', ...init.headers },
+  });
+  if (!res.ok) throw new Error(`${path} -> ${res.status} ${await res.text()}`);
+  return res.status === 204 ? null : res.json();
+};
+
+Deno.serve(async (req) => {
+  // The cron job is the only caller.
+  if (!sameSecret(req.headers.get('x-hook-secret'), HOOK_SECRET)) return new Response('forbidden', { status: 403 });
+
+  const cards: CardRow[] = await rest('rpc/live_activity_due', { method: 'POST', body: '{}' });
+  const results = await Promise.all(cards.map(async (c) => {
+    try {
+      return { id: c.activity_id, event: c.event, status: await sendLiveActivity(c.token, cardPayload(c)) };
+    } catch (e) {
+      return { id: c.activity_id, event: c.event, status: 0, error: String(e) };
+    }
+  }));
+
+  // Apple does not know the token any more (the card is gone, or the app is): stop carrying it.
+  const dead = results.filter(r => r.status === 410).map(r => r.id);
+  for (const id of dead) {
+    await rest(`live_activity_tokens?activity_id=eq.${encodeURIComponent(id)}`, { method: 'DELETE' }).catch(() => {});
+  }
+  const failed = results.filter(r => r.status !== 410 && (r.status < 200 || r.status >= 300));
+  if (failed.length) console.error('liveactivity: pushes refused', failed.map(r => ({ status: r.status, error: r.error })));
+  return Response.json({
+    cards: cards.length,
+    updated: results.filter(r => r.event === 'update' && r.status >= 200 && r.status < 300).length,
+    ended: results.filter(r => r.event === 'end' && r.status >= 200 && r.status < 300).length,
+    pruned: dead.length,
+    failed: failed.length,
+  });
+});

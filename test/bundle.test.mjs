@@ -18,6 +18,8 @@ const MUST = {
              'async function send', 'x-hook-secret', 'rpc/wheel_due_now', 'rpc/notices_due_now', 'rpc/day_notices_now',
              'storage/v1/object/stories', 'async function sweepStories',
              'rpc/cron_health', 'function cronAlertBody', 'removeR2', 'async function removeObject'],
+  liveactivity: ['Deno.serve', 'function cardPayload', 'sendLiveActivity', 'push-type.liveactivity', 'x-hook-secret',
+                 'rpc/live_activity_due'],
   media: ['Deno.serve', 'function planUpload', 'function canView', 'function canDelete',
           'async function presign', "action === 'sign-upload'", "action === 'sign-view'", 'isModerator'],
   moderation: ['Deno.serve', 'async function send', 'function takedownEmail', 'async function polish',

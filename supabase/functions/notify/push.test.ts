@@ -1,5 +1,5 @@
 // Self-check for push.ts. Run: node --experimental-strip-types push.test.ts
-import { encrypt, vapidHeader, b64u, unb64u, send, jwt, apnsBody, fcmBody, sameSecret } from './push.ts';
+import { encrypt, vapidHeader, b64u, unb64u, send, jwt, apnsBody, fcmBody, sameSecret, sendLiveActivity } from './push.ts';
 
 const subtle = crypto.subtle;
 const dec = new TextDecoder();
@@ -118,6 +118,19 @@ answer = () => new Response(JSON.stringify({ reason: 'BadDeviceToken' }), { stat
 ok(await send({ endpoint: 'apns:gone', p256dh: '', auth: '' }, JSON.stringify(note), vapid) === 410, '  and one neither knows is reported as gone, so it is pruned');
 answer = () => new Response(JSON.stringify({ reason: 'Unregistered' }), { status: 410 });
 ok(await send({ endpoint: 'apns:old', p256dh: '', auth: '' }, JSON.stringify(note), vapid) === 410, '  as is an uninstalled app');
+
+// The lock screen card: the same key, host order and pruning, its own push type and topic.
+seen.length = 0;
+answer = () => new Response('{}', { status: 200 });
+ok(await sendLiveActivity('la1', '{"aps":{}}') === 200, 'a Live Activity push goes to Apple');
+ok(seen[0].url === 'https://api.push.apple.com/3/device/la1' && seen[0].headers['apns-push-type'] === 'liveactivity'
+  && seen[0].headers['apns-topic'] === 'app.hitquota.quota.push-type.liveactivity' && seen[0].body === '{"aps":{}}',
+  '  as a liveactivity, to the app\'s .push-type.liveactivity topic, body as given');
+seen.length = 0;
+answer = url => new Response(JSON.stringify({ reason: 'BadDeviceToken' }), { status: /sandbox/.test(url) ? 200 : 400 });
+ok(await sendLiveActivity('la2', '{}') === 200 && /sandbox/.test(seen[1].url), '  production first, then the sandbox');
+answer = () => new Response(JSON.stringify({ reason: 'BadDeviceToken' }), { status: 400 });
+ok(await sendLiveActivity('la3', '{}') === 410, '  and a token neither knows comes back as gone');
 
 seen.length = 0;
 answer = url => /oauth2/.test(url) ? Response.json({ access_token: 'AT' }) : new Response('{}', { status: 200 });
