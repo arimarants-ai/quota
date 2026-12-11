@@ -2997,9 +2997,9 @@ await withPage({ session: null, providers: { google: true } }, async page => {
 // Inside the App Store app: the phone's own sheets, never a redirect.
 await withNative({ session: null, providers: { apple: true, google: true } }, async page => {
   await settle(page);
-  check('inside the iPhone app Apple shows, and Google stays hidden while its client ID is a placeholder',
-    await page.evaluate(() => [...document.querySelectorAll('#app .oauth')].map(b => b.classList[1]).join()) === 'apple');
-  check('  once the client ID is filled in, Google comes after Apple, and never without it', await page.evaluate(() => {
+  check('inside the iPhone app Apple shows first, then Google, now its client ID is filled in',
+    await page.evaluate(() => [...document.querySelectorAll('#app .oauth')].map(b => b.classList[1]).join()) === 'apple,google');
+  check('  Google comes after Apple, never without it, and stays hidden while its client ID is a placeholder', await page.evaluate(() => {
     const id = '123-abc.apps.googleusercontent.com', both = {apple: true, google: true};
     return nativeOffers(both, 'ios', true, id).join() === 'apple,google'
       && nativeOffers({google: true}, 'ios', true, id).join() === ''
@@ -3034,6 +3034,7 @@ await withNative({ session: null, noUsername: true, providers: { apple: true }, 
   check('  with the invite still waiting for when they are done', got.code === 'abc123XYZ789' && !got.joined, JSON.stringify(got));
   check('  and still under 13 is refused', await page.evaluate(() => ageOn('2020-01-01') < 13));
 });
+const GOOGLE_ID = /const GOOGLE_IOS_CLIENT_ID = '([^']+)'/.exec(readSync(new URL('../app/index.html', import.meta.url), 'utf8'))[1];
 // Somebody coming back through Google, once its client ID is in: straight in, and the crew
 // they were invited to joined there and then, as a log-in by email does.
 await withNative({ session: null, providers: { apple: true, google: true } }, async page => {
@@ -3044,7 +3045,8 @@ await withNative({ session: null, providers: { apple: true, google: true } }, as
   const got = await page.evaluate(() => ({ tokens: self.__idTokens, init: __native.socialInit, apple: (self.__invokes || []).filter(x => x.name === 'apple'),
     joined: !!self.__joined, code: pendingJoin(), user: !!me()?.username }));
   check('a returning person through Google is signed in with the Google token', got.tokens && got.tokens[0].provider === 'google' && got.user, JSON.stringify(got));
-  check('  with no Google set up on the phone while the client ID is a placeholder', got.init && !got.init.google && !!got.init.apple, JSON.stringify(got.init));
+  check('  with Google set up on the phone from GOOGLE_IOS_CLIENT_ID, online', got.init && !!got.init.apple && got.init.google
+    && got.init.google.iOSClientId === GOOGLE_ID && got.init.google.mode === 'online', JSON.stringify(got.init));
   check('  nothing sent to the Apple function for a Google sign-in', !got.apple.length);
   check('  and the invite they arrived on taken straight away', got.joined && got.code === '', JSON.stringify(got));
 });

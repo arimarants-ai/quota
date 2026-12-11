@@ -160,7 +160,7 @@ begin
   if has_function_privilege('anon', 'public.my_profile()', 'EXECUTE') then
     raise exception 'my_profile() is open to the anon key';
   end if;
-  -- The Apple refresh tokens (v67) are the service role's alone.
+  -- The Apple refresh tokens (v68) are the service role's alone.
   if has_table_privilege('authenticated', 'public.apple_tokens', 'SELECT')
      or has_table_privilege('anon', 'public.apple_tokens', 'SELECT')
      or has_table_privilege('authenticated', 'public.apple_tokens', 'INSERT') then

@@ -5316,7 +5316,7 @@ select cron.schedule('live-activity-stages', '*/5 * * * *', $cron$
 $cron$);
 
 -- ============================================================
--- v67 (Sign in with Apple in the iOS app): safe to run on an existing project, and safe
+-- v68 (Sign in with Apple in the iOS app): safe to run on an existing project, and safe
 -- to run twice. Deploy the `apple` function after it, with its four secrets
 -- (supabase/functions/apple/index.ts says which).
 --

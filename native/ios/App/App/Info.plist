@@ -91,7 +91,7 @@
 			<string>google-signin</string>
 			<key>CFBundleURLSchemes</key>
 			<array>
-				<string>com.googleusercontent.apps.REPLACE_WITH_GOOGLE_IOS_CLIENT_ID</string>
+				<string>com.googleusercontent.apps.751708833406-608k53po90ovvbk6sapudu271t1sh8s8</string>
 			</array>
 		</dict>
 	</array>

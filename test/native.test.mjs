@@ -178,5 +178,8 @@ for (const [name, folder, targetId, groupId] of [['the app', 'App', '504EC3031FE
   ok(cfg.apple && cfg.google && cfg.facebook === false && cfg.twitter === false, 'the sign-in plugin brings Apple and Google and leaves the Facebook SDK out');
   const spm = read('native/ios/App/CapApp-SPM/Package.swift');
   ok(spm.includes('.iOS(.v15)') && spm.includes('CapgoCapacitorSocialLogin'), '  it is in the Swift package, which still targets iOS 15');
+  // The plugin ships no privacy manifest and its Swift is linked into the app, so the app's says why it uses UserDefaults.
+  ok(/NSPrivacyAccessedAPICategoryUserDefaults<\/string>\s*<key>NSPrivacyAccessedAPITypeReasons<\/key>\s*<array>\s*<string>CA92\.1<\/string>/.test(read('native/ios/App/App/PrivacyInfo.xcprivacy')),
+    "  and the app's privacy manifest gives its UserDefaults reason (CA92.1)");
 }
 console.log('PASS: the widgets hold together where no compiler looks');

@@ -4,7 +4,7 @@
 // To cut it Apple wants a refresh token, and that only comes from trading in the one-time
 // authorization code the phone's Apple sheet hands back at sign-in. So:
 //   {action: 'link', code}  right after a sign-in with Apple: the code is traded for a
-//                           refresh token, kept in public.apple_tokens (schema v67), which
+//                           refresh token, kept in public.apple_tokens (schema v68), which
 //                           row security closes to everybody but the service role.
 //   {action: 'revoke'}      from deleteAccount(), before the account goes: Apple is told to
 //                           revoke the token, and the row is deleted.

@@ -2,7 +2,8 @@
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <!-- Quota's privacy manifest for the app. It has to agree with the App Privacy answers in
      App Store Connect (STORE_SUBMISSION.md, section 3) and with the privacy policy (LEGAL in
-     app/index.html); change all three together. Capacitor and its plugins carry their own. -->
+     app/index.html); change all three together. Capacitor and its plugins carry their own, except
+     @capgo/capacitor-social-login, declared here. -->
 <plist version="1.0">
 <dict>
 	<key>NSPrivacyTracking</key>
@@ -141,6 +142,16 @@
 			<key>NSPrivacyAccessedAPITypeReasons</key>
 			<array>
 				<string>1C8F.1</string>
+			</array>
+		</dict>
+		<!-- @capgo/capacitor-social-login (Sign in with Apple and Google) keeps its own keys in
+		     the app's standard defaults. It ships no manifest, and its code is in this binary. -->
+		<dict>
+			<key>NSPrivacyAccessedAPIType</key>
+			<string>NSPrivacyAccessedAPICategoryUserDefaults</string>
+			<key>NSPrivacyAccessedAPITypeReasons</key>
+			<array>
+				<string>CA92.1</string>
 			</array>
 		</dict>
 	</array>
