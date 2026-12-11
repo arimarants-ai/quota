@@ -6187,6 +6187,100 @@ await withPage({ ...NO_WHEEL, noGroup: true }, async (page, alerts) => {
   check('  and is not carried around afterwards', await page.evaluate(() => pendingJoin()) === '');
 });
 
+// The same link opened by somebody already signed in (the app opening on it, or a tab that
+// was running) asks first, on a screen that says which group.
+await withPage({ ...NO_WHEEL, noGroup: true }, async page => {
+  await settle(page);
+  await page.evaluate(() => { setPending('samSAM123456'); return takePendingJoin(true); });
+  await page.waitForTimeout(500);
+  const html = await page.innerHTML('#app');
+  check('an invite opened while signed in asks first: Join Mornings?', /Join Mornings\?/.test(html), html.slice(0, 300));
+  check('  naming who sent it, what the group does and how many are in it',
+    /Sam invited you/.test(html) && />50 pushups a day</.test(html) && />2 people</.test(html));
+  check('  with Join group and Not now', await page.locator('button:has-text("Join group")').count() === 1
+    && await page.locator('button:has-text("Not now")').count() === 1);
+  check('  and nothing joined before the answer', await page.evaluate(() => !self.__joined && pendingJoin() === 'samSAM123456'));
+  await page.locator('button:has-text("Join group")').click();
+  await page.waitForTimeout(900);
+  check('  Join group joins, through the same path: friends with the sender too',
+    await page.evaluate(() => self.__joined === true && self.__friended === 'u2' && pendingJoin() === '' && !S.askJoin && S.open === 1));
+});
+await withPage({ ...NO_WHEEL, noGroup: true }, async page => {
+  await settle(page);
+  await page.evaluate(() => { setPending('samSAM123456'); return takePendingJoin(true); });
+  await page.waitForTimeout(500);
+  await page.locator('button:has-text("Not now")').click();
+  await page.waitForTimeout(300);
+  check('  Not now joins nothing and lets the code go',
+    await page.evaluate(() => !self.__joined && pendingJoin() === '' && !S.askJoin)
+    && /Quota is a group thing/.test(await page.innerHTML('#app')));
+});
+// Already in it: no question, just the group, and a word saying so.
+await withPage(NO_WHEEL, async page => {
+  await settle(page);
+  await page.evaluate(() => { setPending('abc123XYZ789'); return takePendingJoin(true); });
+  await page.waitForTimeout(500);
+  check('an invite to a group you are already in opens it without asking',
+    await page.evaluate(() => !S.askJoin && S.open === 1 && pendingJoin() === '' && !self.__joined));
+  check('  and says so', /You're already in Mornings/.test(await page.textContent('#toast')), await page.textContent('#toast'));
+});
+// A dead one opened while signed in: the words it always had, never a blank screen.
+await withPage({ ...NO_WHEEL, noGroup: true }, async (page, alerts) => {
+  await settle(page);
+  await page.evaluate(() => { setPending('deadcode0000'); return takePendingJoin(true); });
+  await page.waitForTimeout(700);
+  check('a dead invite opened while signed in says so, and asks nothing',
+    alerts.some(a => /expired or was replaced/.test(a)) && await page.evaluate(() => !S.askJoin && pendingJoin() === ''), alerts.join(' | '));
+  check('  and the screen is not blank', /Quota is a group thing/.test(await page.innerHTML('#app')));
+});
+// What the App Store hand-off leaves on the clipboard, read back by the app. Exactly that,
+// with a code exactly twelve long, and nothing else counts.
+await withPage(NO_WHEEL, async page => {
+  await settle(page);
+  const got = await page.evaluate(() => ({
+    ok: clipCode('quota-invite:samSAM123456'),
+    short: clipCode('quota-invite:samSAM12345'),
+    long: clipCode('quota-invite:samSAM1234567'),
+    other: clipCode('shopping list: eggs, milk'),
+    link: clipCode('https://app.hitquota.app/join/samSAM123456'),
+    bare: clipCode('samSAM123456'),
+    padded: clipCode(' quota-invite:samSAM123456'),
+  }));
+  check('the clipboard is read as an invite only when it is quota-invite: and a code',
+    got.ok === 'samSAM123456' && !got.short && !got.long && !got.other && !got.link && !got.bare && !got.padded, JSON.stringify(got));
+});
+// The App Store hand-off is off while APP_STORE_URL is empty, even for exactly the person it
+// is for: an invite, in Safari, on an iPhone, without the app.
+const IPHONE = `Object.defineProperty(navigator, 'userAgent', {get: () => 'Mozilla/5.0 (iPhone; CPU iPhone OS 18_0 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.0 Mobile/15E148 Safari/604.1'});`;
+await withPage({ wheel: false, initScript: IPHONE }, async page => {
+  await page.goto(`${base}/?local#join-samSAM123456`, { waitUntil: 'domcontentloaded' });
+  await page.waitForTimeout(1400);
+  const html = await page.innerHTML('#app');
+  check('with APP_STORE_URL empty an invite in Safari on an iPhone looks as it always did',
+    await page.evaluate(() => APP_STORE_URL === '' && isIOS() && !storeHandoff())
+    && /Sam invited you to Mornings/.test(html) && /Continue with email/.test(html) && !/Get the Quota app|Continue on the web|App Store/.test(html), html.slice(0, 400));
+});
+// And with it set, the same person gets the app first, with the code on the clipboard.
+let copied = '';
+await withPage({ wheel: false, initScript: IPHONE + `navigator.clipboard.writeText = t => self.__copy(t);` }, async page => {
+  await page.exposeFunction('__copy', t => { copied = t; });
+  await page.route(u => u.pathname === '/' && u.searchParams.has('store'), async r => {
+    const res = await r.fetch();
+    r.fulfill({ response: res, body: (await res.text()).replace("const APP_STORE_URL = '';", "const APP_STORE_URL = 'https://apps.apple.com/app/id6845657208';") });
+  });
+  let went = '';
+  await page.route('https://apps.apple.com/**', r => { went = r.request().url(); r.fulfill({ body: 'store' }); });
+  await page.goto(`${base}/?local&store#join-samSAM123456`, { waitUntil: 'domcontentloaded' });
+  await page.waitForTimeout(1400);
+  const html = await page.innerHTML('#app');
+  check('with APP_STORE_URL set the invite offers the app first and the web second',
+    /class="primary"[^>]*>Get the Quota app/.test(html) && /class="alt"[^>]*>Continue on the web/.test(html), html.slice(0, 600));
+  await page.locator('button:has-text("Get the Quota app")').click();
+  await page.waitForTimeout(600);
+  check('  and the tap puts the code on the clipboard and goes to the App Store',
+    went === 'https://apps.apple.com/app/id6845657208' && copied === 'quota-invite:samSAM123456', `${went} ${copied}`);
+});
+
 // The code survives the trip through the address bar, which is where it arrives.
 await withPage(NO_WHEEL, async page => {
   await settle(page);
@@ -7477,6 +7571,8 @@ async function withNative(mode, body, platform = 'ios', perm = {}) {
           addListener: listen('Quota') },
         Camera: { checkPermissions: call('Camera', 'checkPermissions', () => ({ camera: perm.camera || 'granted', photos: 'granted' })),
           getPhoto: call('Camera', 'getPhoto', () => { throw new Error('User denied access to photos'); }) },
+        Clipboard: { read: call('Clipboard', 'read', () => { if (!self.__clip) throw new Error('There is no data on the clipboard'); return { value: self.__clip, type: 'text/plain' }; }),
+          write: call('Clipboard', 'write', a => { self.__clip = a.string; }) },
         PushNotifications: { addListener: listen('PushNotifications'),
           checkPermissions: call('PushNotifications', 'checkPermissions', { receive: 'prompt' }),
           requestPermissions: call('PushNotifications', 'requestPermissions', { receive: 'granted' }),
@@ -7484,10 +7580,34 @@ async function withNative(mode, body, platform = 'ios', perm = {}) {
           unregister: call('PushNotifications', 'unregister') },
       } };
     }, [platform, perm]);
+    if (mode && mode.clip) await page.addInitScript(c => { if (!sessionStorage.clipSet) { sessionStorage.clipSet = 1; self.__clip = c; } }, mode.clip);
     await page.goto(`${base}/?local`, { waitUntil: 'domcontentloaded' });
     await body(page, alerts);
   });
 }
+// The first launch after installing from the App Store: the invite comes over on the
+// clipboard, once, and the welcome screen takes it from there.
+await withNative({ wheel: false, clip: 'quota-invite:samSAM123456' }, async page => {
+  await page.waitForTimeout(1600);
+  check('first launch, signed out: an invite on the clipboard is picked up',
+    await page.evaluate(() => pendingJoin() === 'samSAM123456'));
+  check('  and the clipboard is cleared', await page.evaluate(() => self.__clip === ''));
+  check('  and the welcome screen names the group', /Sam invited you to Mornings/.test(await page.innerHTML('#app')));
+  await page.evaluate(() => setPending(''));
+  await page.reload({ waitUntil: 'domcontentloaded' });
+  await page.waitForTimeout(1400);
+  check('  and the clipboard is never read again', await page.evaluate(() => !__native.calls.includes('Clipboard.read') && localStorage.clipLooked === '1'));
+});
+await withNative({ wheel: false, clip: 'shopping list: eggs, milk' }, async page => {
+  await page.waitForTimeout(1600);
+  check('first launch with something else on the clipboard: nothing taken, nothing cleared',
+    await page.evaluate(() => pendingJoin() === '' && self.__clip === 'shopping list: eggs, milk' && !__native.calls.includes('Clipboard.write')));
+});
+await withNative({ ...SIGNED_IN, wheel: false, clip: 'quota-invite:samSAM123456' }, async page => {
+  await page.waitForTimeout(1600);
+  check('first launch signed in: the clipboard is not read',
+    await page.evaluate(() => !__native.calls.includes('Clipboard.read') && pendingJoin() === ''));
+});
 // What the widgets need to pick their moment and fill the Countdown: whether anything went in
 // today, and the first quota still short, as a number, what of, where and how far in.
 await withNative({ ...SIGNED_IN, wheel: false }, async page => {
