@@ -2209,11 +2209,13 @@ end $$;
 -- Your own cards and nobody else's; a card is for tonight; and a handful each at most.
 set role authenticated;
 do $$
-declare n int;
+-- `authenticated` has no usage on schema auth here, so auth.uid() is only called through the
+-- policy (bound by oid); the rows name the user outright.
+declare n int; me uuid := '67000000-0000-0000-0000-000000000003';
 begin
-  perform set_config('test.uid', '67000000-0000-0000-0000-000000000003', true);
+  perform set_config('test.uid', me::text, true);
   insert into public.live_activity_tokens (activity_id, user_id, token, deadline, day)
-    values ('card-nosy', auth.uid(), 'cccccccccccccccc3', now() + interval '1 hour', current_date);
+    values ('card-nosy', me, 'cccccccccccccccc3', now() + interval '1 hour', current_date);
   select count(*) into n from public.live_activity_tokens;
   if n <> 1 then raise exception 'somebody can see % cards, not just their own', n; end if;
   begin
@@ -2224,13 +2226,13 @@ begin
   end;
   begin
     insert into public.live_activity_tokens (activity_id, user_id, token, deadline, day)
-      values ('card-far', auth.uid(), 'eeeeeeeeeeeeeeee5', now() + interval '30 days', current_date);
+      values ('card-far', me, 'eeeeeeeeeeeeeeee5', now() + interval '30 days', current_date);
     raise exception 'a card for a month away was let in';
   exception when check_violation then null;
   end;
   begin
     insert into public.live_activity_tokens (activity_id, user_id, token, deadline, day)
-      select 'card-' || i, auth.uid(), 'ffffffffffffffff' || i, now() + interval '1 hour', current_date from generate_series(1, 10) i;
+      select 'card-' || i, me, 'ffffffffffffffff' || i, now() + interval '1 hour', current_date from generate_series(1, 10) i;
     raise exception 'eleven cards were let in for one person';
   exception when raise_exception then
     if sqlerrm <> 'too many countdown cards' then raise; end if;
