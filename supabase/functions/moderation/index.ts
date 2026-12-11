@@ -166,7 +166,7 @@ if (typeof Deno !== 'undefined') Deno.serve(async req => {
       if (error) return json({ error }, 400);
       const email = decision === 'removed' ? await emailFor(id) : { sent: false, error: null };
       const pushed = await blast((result?.reporters ?? []).filter(Boolean), JSON.stringify({
-        title: 'Quota', body: reportDecidedFor(decision === 'removed'), url: `${SITE_URL}/`, tag: `report-decided-${id}`,
+        ...reportDecidedFor(decision === 'removed'), url: `${SITE_URL}/`, tag: `report-decided-${id}`,
       })).catch(e => { console.warn('moderation: thank-you push failed', String(e)); return 0; });
       return json({ result, email, pushed });
     }
