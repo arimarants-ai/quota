@@ -27,7 +27,7 @@ const rest = async (path: string, init: RequestInit = {}) => {
   return res.status === 204 ? null : res.json();
 };
 
-import { NOTICE_META, noticeBody, remindersFor, type Due, type Notice } from './message.ts';
+import { NOTICE_META, SPIN_TITLE, noticeFor, remindersFor, today, type Due, type Lines, type Notice } from './message.ts';
 import { SWEEP_MAX, sweepStories, type StoryRow } from './sweep.ts';
 import { cronAlertBody, cronAlertDue, type CronFail } from './health.ts';
 import { removeObject } from '../media/r2.ts';
@@ -37,8 +37,9 @@ import { removeObject } from '../media/r2.ts';
 type Sender = (payload: string, sub: Subscription & { endpoint: string }) => Promise<number>;
 
 // Send one message to each of a set of people, and tidy up after the ones whose browser
-// has thrown the subscription away. Both reminders below go through this.
-async function blast(messages: Map<string, string>, title: string, tag: string) {
+// has thrown the subscription away. Both reminders below go through this. Each person has
+// their own title as well as their own words, because the day's notices say whose day it is.
+async function blast(messages: Map<string, Lines>, tag: string) {
   const ids = [...messages.keys()];
   if (!ids.length) return { people: 0, sent: 0, pruned: 0 };
   const subs: (Subscription & { endpoint: string; user_id: string })[] =
@@ -46,8 +47,7 @@ async function blast(messages: Map<string, string>, title: string, tag: string) 
 
   const results = await Promise.all(subs.map(async (s) => {
     const payload = JSON.stringify({
-      title,
-      body: messages.get(s.user_id),
+      ...messages.get(s.user_id),
       url: `${SITE_URL}/`,
       tag,                           // replaces yesterday's rather than stacking up
     });
@@ -89,23 +89,24 @@ Deno.serve(async (req) => {
   ]);
 
   const spin = due.length
-    ? await blast(remindersFor(due), 'Today is wheel spin day', 'wheel-day')
+    ? await blast(new Map([...remindersFor(due)].map(([u, body]) => [u, { title: SPIN_TITLE, body }])), 'wheel-day')
     : { people: 0, sent: 0, pruned: 0 };
 
   // The database already decided who gets what; all that is left is to say it. Each kind
   // goes out as its own blast because the title and the tag differ, and the tag is what
   // makes the lapsed message replace the window one instead of landing beside it.
-  const byKind = new Map<Notice['kind'], Map<string, string>>();
+  const byKind = new Map<Notice['kind'], Map<string, Lines>>();
+  const day0 = today();
   for (const n of notices) {
-    const m = byKind.get(n.kind) ?? new Map<string, string>();
-    m.set(n.user_id, noticeBody(n));
+    const m = byKind.get(n.kind) ?? new Map<string, Lines>();
+    m.set(n.user_id, noticeFor(n, day0));
     byKind.set(n.kind, m);
   }
   const day: Record<string, unknown> = {};
   for (const [kind, msgs] of byKind) {
     const meta = NOTICE_META[kind];
     if (!meta) continue;             // a kind from a newer database than this function knows
-    day[kind] = await blast(msgs, meta.title, meta.tag);
+    day[kind] = await blast(msgs, meta.tag);
   }
 
   // And the third thing on this beat: yesterday's stories. It is here rather than in
@@ -145,7 +146,7 @@ Deno.serve(async (req) => {
       body: JSON.stringify([{ user_id: OWNER_USER_ID, day: today, kind: 'cronalert' }]),
     }).catch(() => []);
     if (!Array.isArray(claimed) || !claimed.length) return { checked: true, failing: rows.length, said: false };
-    const sent = await blast(new Map([[OWNER_USER_ID, cronAlertBody(rows)]]), 'Quota needs a look', 'cron-health');
+    const sent = await blast(new Map([[OWNER_USER_ID, { title: 'Quota needs a look', body: cronAlertBody(rows) }]]), 'cron-health');
     return { checked: true, failing: rows.length, said: true, sent };
   })();
 
