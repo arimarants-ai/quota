@@ -596,6 +596,41 @@ button.rg{border:0;font:inherit}
 #recap .aw-also span{display:block;font-size:11px;font-weight:800;letter-spacing:.08em;text-transform:uppercase;color:rgba(255,255,255,.55);margin-bottom:6px}
 #recap .aw-also p{margin:6px 0 0;font-size:13.5px;display:flex;flex-direction:column}
 #recap .aw-also em{font-style:normal;color:rgba(255,255,255,.7)}
+/* Your month: the same pane, tapped through with a white pill. */
+#recap .pane.mine .who > div{display:flex;flex-direction:column;gap:1px}
+#recap .mr{flex:1;min-height:0;overflow-y:auto;display:flex;flex-direction:column;justify-content:center;gap:10px;padding:8px 26px 12px;color:#fff}
+#recap .mr p{margin:0}
+#recap .mr-k{font-size:13px;font-weight:800;letter-spacing:.06em;text-transform:uppercase;color:#48ec8b}
+#recap .mr-month{margin:2px 0 6px;font-family:Oswald,system-ui,sans-serif;font-weight:700;text-transform:uppercase;white-space:nowrap;overflow:hidden;line-height:1;letter-spacing:.01em}
+#recap .mr-sub{font-size:17px;line-height:1.4;color:rgba(255,255,255,.78)}
+#recap .mr-n{font-size:min(28vw,120px);line-height:.95}
+#recap .mr-u{font-size:16px;line-height:1.4;color:rgba(255,255,255,.75)}
+#recap .mr-big{font-size:28px;font-weight:800;line-height:1.2}
+#recap .mr-tiles{display:grid;grid-auto-flow:column;grid-auto-columns:minmax(0,1fr);gap:8px;margin-top:14px}
+#recap .mr-tiles div{border-radius:18px;background:rgba(255,255,255,.08);padding:12px;min-width:0}
+#recap .mr-tiles b{display:block;font-size:22px;white-space:nowrap}
+#recap .mr-tiles span{display:block;margin-top:2px;font-size:12px;color:rgba(255,255,255,.6);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+#recap .mr-tiles .up b{color:#48ec8b}
+#recap .mr-media{position:relative;align-self:center;height:min(48vh,440px);aspect-ratio:9/16;max-width:100%;border-radius:22px;overflow:hidden;background:#111}
+#recap .mr-media video,#recap .mr-media img{width:100%;height:100%;object-fit:cover;display:block}
+#recap .mr-play{position:absolute;inset:0;margin:auto;width:64px;height:64px;padding:0;border-radius:50%;background:rgba(0,0,0,.45);display:grid;place-items:center}
+#recap .mr-play[hidden]{display:none}
+#recap .mr-play svg{width:28px;height:28px;fill:#fff}
+#recap .mr-line{font-size:16px;color:rgba(255,255,255,.78);text-align:center}
+#recap .mr-line b{color:#fff}
+#recap .mr-aw{display:flex;align-items:center;gap:12px;border-radius:18px;background:rgba(255,255,255,.08);padding:12px 14px}
+#recap .mr-aw .aic{width:36px;height:36px;flex:none;border-radius:50%;background:rgba(72,236,139,.14);display:grid;place-items:center}
+#recap .mr-aw svg{width:19px;height:19px;fill:none;stroke:#48ec8b;stroke-width:2;stroke-linecap:round;stroke-linejoin:round}
+#recap .mr-aw b{display:block;font-size:15px}
+#recap .mr-aw span:not(.aic){display:block;font-size:13px;color:rgba(255,255,255,.65)}
+#recap .mr-share{align-self:flex-start;margin-top:12px;background:none;border:1.5px solid rgba(255,255,255,.55);color:#fff;padding:11px 20px;font-size:15px}
+#recap .mr-nav{display:flex;align-items:center;gap:12px;padding:8px 20px 6px}
+#recap .mr-next{flex:1;height:54px;background:#fff;color:#050706;font-size:17px}
+#recap .mr-back{width:54px;height:54px;flex:none;padding:0;border-radius:50%;background:rgba(255,255,255,.14);color:#fff;display:grid;place-items:center}
+#recap .mr-back svg{width:22px;height:22px;fill:none;stroke:currentColor;stroke-width:2.4;stroke-linecap:round;stroke-linejoin:round}
+/* Its way in on the feed: one line of green, nothing around it. */
+.myrecap{display:flex;align-items:center;justify-content:space-between;gap:10px;width:calc(100% - 36px);margin:2px 18px;padding:10px 0;background:none;border-radius:0;color:var(--mkt);font-size:15px;font-weight:800;text-align:left;white-space:normal}
+.myrecap svg{width:18px;height:18px;flex:none;fill:none;stroke:currentColor;stroke-width:2.4;stroke-linecap:round;stroke-linejoin:round}
 /* This month's, on the group page: a soft rounded card, a row an award. */
 .card.awards.tapcard{cursor:pointer}
 .card.awards .aall{display:flex;align-items:center;justify-content:center;gap:6px;width:100%;margin-top:10px;padding:12px 0;border-radius:var(--r-pill);background:var(--text);color:var(--bg);font-size:14px;font-weight:800}
@@ -2200,7 +2235,7 @@ if (typeof supabase === 'undefined') {
 // Kept in step with VERSION in sw.js, and checked by test/static.test.mjs. It is what
 // answers "which build is this phone actually running", which is the first thing worth
 // knowing about a fault that only happens on somebody's own device.
-const BUILD = 'quota-v195';
+const BUILD = 'quota-v196';
 const SUPABASE_URL = 'https://txvjakpeyfnzigtsvmja.supabase.co';
 const SUPABASE_KEY = 'eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBhYmFzZSIsInJlZiI6InR4dmpha3BleWZuemlndHN2bWphIiwicm9sZSI6ImFub24iLCJpYXQiOjE3ODgyOTgzMDgsImV4cCI6MjEwMzg3NDMwOH0.W5YleWkxqjWFN-V9THtpO7Jcwy6LalqIYyAblXjkb9c';
 // Max video size. 50 MB is the hard cap on Supabase's free plan (verified: 50 MB uploads, 51 MB rejected).
@@ -4043,6 +4078,7 @@ function feedView() {
       }${chals.map(c => `<div><span>${esc(effChallenge(c.sp))}${gs.length > 1 ? `<em>${esc(c.g.name)}</em>` : ''}</span><i class="${c.d >= c.need ? 'done' : ''}" style="--w:${Math.min(100, c.d / c.need * 100)}%"></i><b>${c.d}/${c.need} challenge ${c.need === 1 ? 'day' : 'days'}</b></div>`).join('')}</div>` : ''}</div>`
     + oweBanner()
     + practiceNote()
+    + recapRow()
     + storyRow()
     + flagsBar()
     + (gs.length ? flagTip() : '')
@@ -5651,7 +5687,10 @@ async function shareInvite(gid) {
   const g = S.groups.find(x => x.id === gid);
   const code = myCodes[gid];
   if (!g || !code) return;
-  const text = inviteText(name(me()), g, inviteLink(code));
+  return shareText(inviteText(name(me()), g, inviteLink(code)));
+}
+// Plain text to whatever the phone shares with, or copied where nothing can.
+async function shareText(text) {
   try { if (navigator.share) return await navigator.share({title: 'Quota', text}); } catch (e) { if (e && e.name === 'AbortError') return; }
   try { await navigator.clipboard.writeText(text); alert(`Copied:\n\n${text}`); }
   catch (e) { alert(text); }
@@ -6308,6 +6347,139 @@ function stepRecap(d) {
   R.i = Math.max(0, i);
   paintRecap();
 }
+
+// ---- your month: a personal recap, tapped through at your own pace
+// The last whole month, offered on the feed from the 1st to the 10th of the next, once you
+// posted in it, until you have been through to its last screen on this phone. It is the
+// group recap's dark pane and bars, but nothing moves on by itself: Next, Back, Done.
+// Only your own numbers, and the awards you took with whoever shared them, a blocked person
+// left off as everywhere else. Months are named in UTC, as recapsOf names them.
+const prevMonth = from => { let y = +from.slice(0, 4), m = +from.slice(5, 7) - 2; if (m < 0) { m = 11; y--; } return ymdOf(y, m, 1); };
+const nextMonth = from => fromDayNo(dayNo(monthEndOf(from)) + 1);
+const recapMonth = (t = today()) => +t.slice(8) <= 10 ? prevMonth(`${t.slice(0, 8)}01`) : '';
+// Whole percent, signed; null with nothing to compare against.
+const pctChange = (cur, prev) => prev > 0 ? Math.round((cur - prev) / prev * 100) : null;
+const pctText = p => p > 0 ? `+${p}%` : p < 0 ? `−${-p}%` : '0%';
+// The longest run of days in a row inside [from, to] that are in `days`.
+function bestRunIn(days, from, to) {
+  const has = new Set(days);
+  let b = 0, n = 0;
+  for (let x = dayNo(from); x <= dayNo(to); x++) { n = has.has(fromDayNo(x)) ? n + 1 : 0; b = Math.max(b, n); }
+  return b;
+}
+// The cover's month on one line: sized from its length, so September fits a 390px phone, and
+// fitLine shrinks it again if the font that loaded is wider than Oswald.
+const COVER_CAP = .62;                     // an Oswald capital is narrower than this, in em
+const coverPx = (m, w) => Math.min(96, (Math.min(w, 430) - 52) / (m.length * COVER_CAP));
+const coverSize = m => `min(96px, calc((min(100vw, 430px) - 52px) / ${(m.length * COVER_CAP).toFixed(2)}))`;
+function fitLine(el) {
+  if (el && el.scrollWidth > el.clientWidth) el.style.fontSize = `${parseFloat(getComputedStyle(el).fontSize) * el.clientWidth / el.scrollWidth * .98}px`;
+}
+const recapDone = () => { try { return localStorage.myRecapDone || ''; } catch (e) { return ''; } };
+const markRecapDone = from => { try { localStorage.myRecapDone = from; } catch (e) {} };
+// Everything one month's recap says, from what is already loaded.
+function myMonth(from, uid = me().id) {
+  const to = monthEndOf(from), gs = myGroups(), ids = new Set(gs.map(g => g.id)), gone = voidedPosts();
+  const posts = S.hist.filter(p => p.userId === uid && ids.has(p.groupId) && p.day >= from && p.day <= to && !gone.has(p.id));
+  const sum = (a, b) => { const o = {}; for (const t of S.totals) if (t.u === uid && ids.has(t.g) && t.d >= a && t.d <= b) o[t.m] = (o[t.m] || 0) + (+t.n || 0); return o; };
+  const units = Object.entries(sum(from, to)).filter(x => x[1] > 0).map(([unit, n]) => ({unit, n})).sort((a, b) => b.n - a.n);
+  const days = [...new Set(posts.map(p => p.day))];
+  const pf = prevMonth(from), prev = units.length ? sum(pf, monthEndOf(pf))[units[0].unit] || 0 : 0;
+  const big = posts.filter(p => +p.amount > 0).sort((a, b) => b.amount - a.amount || a.ts - b.ts)[0] || null;
+  const awards = gs.flatMap(g => monthAwards(g, from).filter(a => a.winners.includes(uid))
+    .map(a => ({...a, g, with: awardShown(a).filter(u => u !== uid)})));
+  // Days everybody in the crew made it, the crew bonus's days, as the month grid counts them.
+  const crew = gs.filter(g => g.members.length > 1 && !isTotal(g)).map(g => {
+    const sets = g.members.map(id => hitDays(g, id)), began = g.created_at ? Date.parse(g.created_at) : 0;
+    let n = 0;
+    for (let x = dayNo(from); x <= dayNo(to); x++) { const d = fromDayNo(x);
+      if (onDay(g, d) && Date.parse(`${d}T23:59`) >= began && sets.every(s => s.has(d))) n++; }
+    return {g, n};
+  }).filter(x => x.n > 0);
+  return {from, posts, units, days: days.length, groups: new Set(posts.map(p => p.groupId)).size,
+    best: bestRunIn(days, from, to), pct: units.length ? pctChange(units[0].n, prev) : null, big, awards, crew};
+}
+// Which screens, in order: a screen with nothing to show is left out, not shown empty.
+const recapScreens = d => ['cover', d.units.length && 'totals', d.big && 'big', 'awards', 'next'].filter(Boolean);
+// The month on offer now, or '' when the feed row should not be there.
+function recapOffer(t = today()) {
+  const from = recapMonth(t);
+  if (!from || S.demo || !S.me || recapDone() === from) return '';
+  const ids = new Set(myGroups().map(g => g.id)), to = monthEndOf(from);
+  return S.hist.some(p => p.userId === me().id && ids.has(p.groupId) && p.day >= from && p.day <= to) ? from : '';
+}
+const recapRow = () => { const from = recapOffer();
+  return from ? `<button type="button" class="myrecap" onclick="openMyRecap()">View your ${esc(monthName(from))} recap<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 12h14M13 6l6 6-6 6"/></svg></button>` : ''; };
+let MR = null;                             // {from, d, keys, i}
+async function openMyRecap() {
+  const from = recapOffer();
+  if (!from) return;
+  const d = myMonth(from);
+  MR = {from, d, keys: recapScreens(d), i: 0};
+  if (d.big && d.big.path && !urlFresh(d.big)) { try { await signProof([d.big]); } catch (e) {} }
+  if (!MR) return;
+  $('#recap').hidden = false;
+  paintMine();
+  trimClips();
+}
+function closeMine() { MR = null; closeRecap(); }
+function stepMine(n) {
+  if (!MR) return;
+  if (MR.i + n >= MR.keys.length) return closeMine();
+  MR.i = Math.max(0, MR.i + n);
+  paintMine();
+}
+function playMine(v) {
+  if (!v) return;
+  const b = v.parentNode.querySelector('.mr-play');
+  if (v.paused) { v.play().catch(() => {}); if (b) b.hidden = true; } else { v.pause(); if (b) b.hidden = false; }
+}
+const shortDate = d => new Date(`${d}T00:00:00Z`).toLocaleDateString(undefined, {month: 'short', day: 'numeric', timeZone: 'UTC'});
+function mineScreen(k, d) {
+  const M = monthName(d.from), u = d.units;
+  if (k === 'cover') return `<p class="mr-k">Your month on Quota</p><h1 class="mr-month" style="font-size:${coverSize(M)}">${esc(M)}</h1>
+    <p class="mr-sub">${esc(firstName(me()))}, here is what you put in this month. Tap through it at your own pace.</p>`;
+  if (k === 'totals') return `<p class="mr-k">You logged</p><b class="num mr-n">${u[0].n.toLocaleString()}</b>
+    <p class="mr-u">${esc(u[0].unit)}${u[1] ? ` and ${u[1].n.toLocaleString()} ${esc(u[1].unit)}` : ''} in ${plural(d.days, 'day')}${d.groups > 1 ? ` across ${d.groups} groups` : ''}</p>
+    <div class="mr-tiles"><div><b class="num">${d.posts.length}</b><span>Posts</span></div><div><b class="num">${plural(d.best, 'day')}</b><span>Best streak</span></div>
+    ${d.pct === null ? '' : `<div class="${d.pct > 0 ? 'up' : ''}"><b class="num">${pctText(d.pct)}</b><span>vs ${esc(monthName(prevMonth(d.from)))}</span></div>`}</div>`;
+  if (k === 'big') {
+    const p = d.big, media = !p.url ? '' : isPhoto(p) ? `<div class="mr-media"><img src="${esc(p.url)}" alt=""></div>`
+      : `<div class="mr-media"><video playsinline preload="metadata" src="${esc(p.url)}"${p.poster ? ` poster="${esc(p.poster)}"` : ''} onclick="playMine(this)"
+          onended="this.parentNode.querySelector('.mr-play').hidden=false"></video>
+        <button type="button" class="mr-play" onclick="playMine(this.parentNode.querySelector('video'))" aria-label="Play"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M8 5.5v13l11-6.5z"/></svg></button></div>`;
+    return `<p class="mr-k">Biggest moment</p>${media}<p class="mr-line"><b>${(+p.amount).toLocaleString()} ${esc(p.metric)}</b> in one video, ${esc(shortDate(p.day))}</p>`;
+  }
+  if (k === 'awards') {
+    const rows = d.awards.map(a => `<div class="mr-aw"><span class="aic"><svg viewBox="0 0 24 24" aria-hidden="true">${AWARD_ICON[a.k]}</svg></span>
+      <div><b>${esc(AWARD_TITLE[a.k])}</b><span>${esc(a.g.name)} · ${esc(awardShort(a))}${a.with.length ? ` · shared with ${esc(names(a.with))}` : ''}</span></div></div>`).join('');
+    const crew = d.crew.slice(0, 2).map(x => `<p class="mr-u">${esc(x.g.name)} hit the goal together on ${plural(x.n, 'day')}.</p>`).join('');
+    return `<p class="mr-k">Awards you took</p>${rows || `<p class="mr-big">No awards this time. ${esc(monthName(nextMonth(d.from)))} is yours to take.</p>`}${crew}`;
+  }
+  const n = headStreak().n;
+  return `<p class="mr-k">Heading into ${esc(monthName(nextMonth(d.from)))}</p>
+    <p class="mr-big">${n ? `Your streak is at ${plural(n, 'day')}. Keep it alive.` : 'A fresh month starts today.'}</p>
+    <p class="mr-u">Nobody can take ${esc(M)} from you.</p>
+    <button type="button" class="mr-share" onclick="shareMyRecap()">Share recap</button>`;
+}
+function paintMine() {
+  if (!MR) return;
+  const {d, keys, i} = MR, last = i === keys.length - 1;
+  if (last) markRecapDone(MR.from);
+  $('#recap').innerHTML = `<div class="pane mine">
+    <div class="bars">${keys.map((_, j) => `<i class="${j <= i ? 'done' : ''}"></i>`).join('')}</div>
+    <div class="who">${av(me(), 'sm')}<div><b>Your ${esc(monthName(d.from))}</b><span>${i + 1} of ${keys.length}</span></div>
+      <button type="button" class="x" onclick="closeMine()" aria-label="Close">✕</button></div>
+    <div class="mr">${mineScreen(keys[i], d)}</div>
+    <div class="mr-nav">${i ? `<button type="button" class="mr-back" onclick="stepMine(-1)" aria-label="Back"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M15 5l-7 7 7 7"/></svg></button>` : ''}
+      <button type="button" class="mr-next" onclick="stepMine(1)">${i === 0 ? 'Start' : last ? 'Done' : 'Next'}</button></div>
+  </div>`;
+  const h = $('#recap .mr-month');
+  if (h) { fitLine(h); document.fonts && document.fonts.ready.then(() => fitLine(h)); }
+}
+const recapText = d => { const M = monthName(d.from), u = d.units[0];
+  return `${M} on Quota: ${u ? `${u.n.toLocaleString()} ${u.unit}` : plural(d.posts.length, 'post')} in ${plural(d.days, 'day')}. Best streak ${plural(d.best, 'day')}.`; };
+function shareMyRecap() { if (MR) shareText(recapText(MR.d)); }
 
 // The group screen leads with your own streak in this crew, at the size the feed gives it.
 // The crew's run sits under it as a bonus: every day everyone showed up. One person missing
@@ -14793,6 +14965,49 @@ if (location.hash === '#test') {
   console.assert(!/schema|supabase|block|relation|constraint/i.test(fe({code: '42703', message: 'column "x" of schema.sql v39 block'})), 'nothing technical leaks');
   console.error = was;
   console.assert(name({username: 'sam'}) === 'sam' && name({username: 'sam', display_name: 'Sam D'}) === 'Sam D', 'display name falls back to username');
+  // ---- your month: the personal recap, on November 2026.
+  {
+    console.assert(recapMonth('2026-12-01') === '2026-11-01' && recapMonth('2026-12-10') === '2026-11-01' && recapMonth('2026-12-11') === ''
+      && recapMonth('2026-01-04') === '2025-12-01', 'the last whole month is offered from the 1st to the 10th, across a new year');
+    console.assert(pctChange(60, 50) === 20 && pctText(20) === '+20%' && pctText(pctChange(40, 50)) === '−20%' && pctText(0) === '0%'
+      && pctChange(60, 0) === null, 'the change on last month is signed, and there is none with nothing last month');
+    console.assert(bestRunIn(['2026-10-30', '2026-10-31', '2026-11-01', '2026-11-02', '2026-11-05', '2026-11-06'], '2026-11-01', '2026-11-30') === 2
+      && bestRunIn([], '2026-11-01', '2026-11-30') === 0, 'the best streak is only the days in a row inside the month');
+    console.assert(coverPx('September', 390) * 9 * COVER_CAP <= 390 - 52 && coverPx('September', 390) >= 55 && coverPx('May', 390) === 96,
+      'September fits a 390px phone on one line, still big, and a short month is not blown up', coverPx('September', 390));
+    const was = {t: S.totals, h: S.hist, g: S.groups, m: S.me, j: S.joined, b: S.blocked, f: S.flags, l: S.likes, r: S.reacts, c: S.cheers, d: S.demo};
+    let seen; try { seen = localStorage.myRecapDone; delete localStorage.myRecapDone; } catch (e) {}
+    S.me = {id: 'a', display_name: 'Ari'}; S.blocked = new Set(); S.flags = []; S.likes = []; S.reacts = []; S.cheers = []; S.demo = false;
+    S.joined = {'70|a': Date.parse('2026-01-02T12:00'), '70|b': Date.parse('2026-01-02T12:00')};
+    S.groups = [{id: 70, name: 'Lift', members: ['a', 'b'], quotas: [{metric: 'pushups', target: 10}], created_at: '2026-01-01T12:00'}];
+    const rows = [['a', '2026-11-02', 30], ['a', '2026-11-03', 20], ['a', '2026-11-04', 10], ['b', '2026-11-02', 30], ['a', '2026-10-05', 50], ['a', '2026-08-09', 0]];
+    S.totals = rows.map(([u, d, n]) => ({g: 70, u, d, m: 'pushups', n}));
+    S.hist = rows.map(([u, d, n], i) => ({id: `r${i}`, groupId: 70, userId: u, day: d, amount: n, metric: 'pushups', ts: i, path: `x/${i}.mp4`}));
+    const nov = myMonth('2026-11-01');
+    console.assert(nov.units.length === 1 && nov.units[0].n === 60 && nov.days === 3 && nov.posts.length === 3 && nov.best === 3 && nov.pct === 20,
+      'your month: 60 pushups in 3 days, 3 in a row, up a fifth on October', nov);
+    console.assert(nov.big && nov.big.amount === 30 && nov.big.day === '2026-11-02', '  the biggest moment is your 30, never somebody else\'s');
+    const most = nov.awards.find(a => a.k === 'most');
+    console.assert(most && most.with.join() === 'b' && nov.awards.some(a => a.k === 'total') && nov.crew.length === 1 && nov.crew[0].n === 1,
+      '  the awards you took, the shared one with who shared it, and the one day the crew all made it', nov.awards, nov.crew);
+    S.blocked = new Set(['b']);
+    console.assert(myMonth('2026-11-01').awards.find(a => a.k === 'most').with.length === 0, '  somebody you blocked is left off "shared with"');
+    S.blocked = new Set();
+    console.assert(recapScreens(nov).join() === 'cover,totals,big,awards,next', '  all five screens with everything there');
+    const aug = myMonth('2026-08-01');
+    console.assert(recapScreens(aug).join() === 'cover,awards,next' && aug.pct === null, '  a month with no number skips the totals and the biggest moment');
+    console.assert(myMonth('2026-10-01').pct === null && recapScreens(myMonth('2026-10-01')).join() === 'cover,totals,big,awards,next', '  and no change on a month before it with nothing');
+    console.assert(recapText(nov) === 'November on Quota: 60 pushups in 3 days. Best streak 3 days.', '  the shared line', recapText(nov));
+    console.assert(recapOffer('2026-12-05') === '2026-11-01' && recapOffer('2026-12-11') === '' && recapOffer('2026-10-03') === '',
+      'the feed row: offered while posted in, gone after the 10th and for a month with no posts');
+    markRecapDone('2026-11-01');
+    console.assert(recapOffer('2026-12-05') === '' && recapOffer('2026-11-05') === '2026-10-01', '  gone once seen through, for that month only');
+    try { delete localStorage.myRecapDone; } catch (e) {}
+    S.demo = true;
+    console.assert(recapOffer('2026-12-05') === '', '  and never in demo mode');
+    try { if (seen === undefined) delete localStorage.myRecapDone; else localStorage.myRecapDone = seen; } catch (e) {}
+    Object.assign(S, {totals: was.t, hist: was.h, groups: was.g, me: was.m, joined: was.j, blocked: was.b, flags: was.f, likes: was.l, reacts: was.r, cheers: was.c, demo: was.d});
+  }
   console.log('self-check ok');
 }
 </script>
