@@ -9019,6 +9019,57 @@ if (LONG) await withPage(NO_WHEEL, async page => {
     pf.r === 2 && pf.fast && pa.r === 1 && pa.playing, JSON.stringify({pf, pa}));
 }); else console.log('  skip  the take preview with a long clip (needs ffmpeg; CI has it)');
 
+// ---- your month's recap, from the feed
+// Days 1 to 10 only, so the page's clock is moved to the 5th of this month.
+await withPage({ ...NO_WHEEL, initScript: `(() => { const R = Date, t = new R(); t.setDate(5); const off = t - R.now();
+  self.Date = class extends R { constructor(...a) { a.length ? super(...a) : super(R.now() + off); } static now() { return R.now() + off; } }; })();` }, async page => {
+  await page.setViewportSize({ width: 390, height: 844 });
+  await settle(page);
+  const from = await page.evaluate(() => {
+    const from = recapMonth();
+    try { delete localStorage.myRecapDone; } catch (e) {}
+    [[2, 40], [3, 25]].forEach(([n, a], i) => { const d = `${from.slice(0, 8)}0${n}`;
+      S.totals.push({g: 1, u: 'u1', d, m: 'pushups', n: a});
+      S.hist.push({id: 9900 + i, groupId: 1, userId: 'u1', day: d, ts: Date.parse(d), metric: 'pushups', amount: a, path: ''}); });
+    render(); return from;
+  });
+  await page.waitForTimeout(300);
+  const month = await page.evaluate(f => monthName(f), from);
+  const row = await page.evaluate(() => { const b = document.querySelector('#app .myrecap'); if (!b) return null;
+    const c = getComputedStyle(b); return {text: b.innerText.trim(), bg: c.backgroundColor, under: !!document.querySelector('#app .hdr ~ .myrecap'),
+      beforeStories: !document.querySelector('#app .stories') || !!(b.compareDocumentPosition(document.querySelector('#app .stories')) & 4)}; });
+  check('the feed offers last month\'s recap in one green line under today\'s numbers', row && row.text === `View your ${month} recap`
+    && row.under && row.beforeStories && /rgba\(0, 0, 0, 0\)|transparent/.test(row.bg), JSON.stringify(row));
+  await page.locator('#app .myrecap').click();
+  await page.waitForTimeout(400);
+  const cover = await page.evaluate(() => { const h = $('#recap .mr-month'), fit = h && h.scrollWidth <= h.clientWidth;
+    h.style.fontSize = coverSize('September'); h.textContent = 'September'; fitLine(h);
+    return {fit, sept: h.scrollWidth <= h.clientWidth, px: parseFloat(getComputedStyle(h).fontSize), bars: document.querySelectorAll('#recap .bars i').length,
+      next: $('#recap .mr-next').textContent, back: !!$('#recap .mr-back'), n: $('#recap .who span').textContent, txt: $('#recap').innerText}; });
+  check('  it opens on its cover: the month on one line, Start, no back', cover.fit && cover.next === 'Start' && !cover.back
+    && /Your month on Quota/i.test(cover.txt) && /here is what you put in this month\. Tap through it at your own pace\./.test(cover.txt), JSON.stringify(cover));
+  check('  September fits a 390px phone on one line, still big', cover.sept && cover.px >= 40, JSON.stringify(cover));
+  check('  five screens: cover, totals, biggest moment, awards, and the month ahead',
+    cover.bars === 5 && cover.n === '1 of 5', JSON.stringify(cover));
+  await page.locator('#recap .mr-next').click();
+  const tot = await page.evaluate(() => ({txt: $('#recap').innerText, back: !!$('#recap .mr-back'), on: document.querySelectorAll('#recap .bars i.done').length}));
+  check('  Next shows your total, the days, and the tiles, with a way back', /You logged\s*65\s*pushups in 2 days/i.test(tot.txt) && /Posts/.test(tot.txt)
+    && /2 days\s*Best streak/.test(tot.txt) && tot.back && tot.on === 2, tot.txt);
+  await page.locator('#recap .mr-back').click();
+  check('  and Back goes back', await page.evaluate(() => $('#recap .mr-next').textContent === 'Start'));
+  for (let i = 0; i < 4; i++) await page.locator('#recap .mr-next').click();
+  const last = await page.evaluate(() => ({txt: $('#recap').innerText, next: $('#recap .mr-next').textContent}));
+  check('  the last screen says Done, keeps the month, and shares it', last.next === 'Done' && new RegExp(`Nobody can take ${month} from you\\.`).test(last.txt)
+    && /Share recap/.test(last.txt), last.txt);
+  const aw = await page.evaluate(() => { MR.i = 3; paintMine(); const a = $('#recap').innerText; MR.d.awards = []; paintMine(); return [a, $('#recap').innerText]; });
+  check('  the awards you took, with the group', /Awards you took[\s\S]*Most in one video\s*[^\n]+ · 40 pushups/i.test(aw[0]), aw[0]);
+  check('  and with none, a kind word instead', /No awards this time\. \w+ is yours to take\./.test(aw[1]), aw[1]);
+  await page.evaluate(() => { MR.i = 4; paintMine(); });
+  await page.locator('#recap .mr-next').click();
+  await page.waitForTimeout(300);
+  check('  Done closes it, and the row is gone for that month', await page.evaluate(() => $('#recap').hidden && !document.querySelector('#app .myrecap')));
+});
+
 // The page's own self-check still passes.
 await withPage(null, async page => {
   const logs = [];
