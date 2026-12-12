@@ -8790,15 +8790,32 @@ await withPage(NO_WHEEL, async page => {
     new RegExp(`${dayNo(monthEndOf(today().slice(0, 8) + '01')) - dayNo(today()) + 1} days? left`).test(document.querySelector('.card.awards').innerText)), txt);
   check('  and says it is a race, not a verdict', /Who's on track right now\. Anyone can still take it\./.test(txt), txt);
   check('  Most in one video, with who is ahead and by how much', /Most in one video\s*Sam · 120 pushups/.test(txt), txt);
-  check('  the longest streak and never missed a day, for a group that counts days', /Longest streak/.test(txt) && /Never missed a day/.test(txt), txt);
+  check('  the first three somebody is on, in order, and a way to all of them', /Most in one video[\s\S]*Longest streak[\s\S]*Most total/.test(txt)
+    && !/Never missed a day/.test(txt) && /See all 5 awards/.test(txt), txt);
   check('  in a soft rounded card, not a box', await card.evaluate(el => { const c = getComputedStyle(el); return parseFloat(c.borderTopLeftRadius) >= 12 && c.borderTopStyle === 'none'; }));
   // Somebody you blocked is hidden from it, and the award does not move to you.
   await page.evaluate(() => { S.blocked.add('u2'); render(); });
   await page.waitForTimeout(250);
   const hid = await page.locator('#app .card.awards').innerText();
   check('  somebody you blocked is left off it, and nobody else is put in their place',
-    !/Sam/.test(hid) && /Most in one video\s*Up for grabs/.test(hid), hid);
-  await page.evaluate(() => { S.blocked.delete('u2'); });
+    !/Sam/.test(hid) && !/Most in one video/.test(hid) && !/Most total/.test(hid) && !/You · 60/.test(hid), hid);
+  await page.evaluate(() => { S.blocked.delete('u2'); render(); });
+  // The Awards page, from the card's button: every award that applies, and back to where it was.
+  await page.locator('#app .card.awards .aall').scrollIntoViewIfNeeded();
+  const y0 = await page.evaluate(() => scrollY);
+  await page.locator('#app .card.awards .aall').click();
+  await page.waitForTimeout(500);
+  const aw = await page.evaluate(() => ({h: document.querySelector('#app .hdr h1')?.textContent, cards: document.querySelectorAll('#app .awcard').length,
+    chips: [...document.querySelectorAll('#app .awmonths .chip')].map(c => c.textContent), on: document.querySelector('#app .awmonths .chip.on')?.textContent,
+    text: document.querySelector('#app').innerText, sub: S.sub && S.sub.kind, open: S.open, tab: S.tab}));
+  check('the button opens the Awards page, once, over the group', aw.h === 'Awards' && aw.sub === 'awards' && aw.open === 1 && aw.tab === 'groups', JSON.stringify(aw).slice(0, 300));
+  check('  a card for each of the five, this month chosen', aw.cards === 5 && aw.on === aw.chips[0], JSON.stringify(aw.chips));
+  check('  a race, not a verdict, with the leader and the bars', /days? left\. This is a race, not a verdict\./.test(aw.text) && /Biggest single post/.test(aw.text)
+    && await page.locator('#app .awcard .awbar').count() > 0, aw.text.slice(0, 400));
+  check('  and nobody has a like yet, so Crowd favorite is up for grabs', /Crowd favorite\s*Most likes and reactions received\s*Up for grabs/.test(aw.text), aw.text);
+  await page.evaluate(() => closeSub());
+  await page.waitForTimeout(600);
+  check('  back goes to the group where it was', await page.evaluate(() => !S.sub && S.open === 1) && Math.abs(await page.evaluate(() => scrollY) - y0) < 4, `${y0} → ${await page.evaluate(() => scrollY)}`);
   // A group of one has no awards.
   await page.evaluate(() => { S.groups[0].members = ['u1']; render(); });
   await page.waitForTimeout(250);
