@@ -259,6 +259,9 @@
       // refused the way Postgres refuses it.
       if (st.op === 'insert' && t === 'badges' && self.__badgesBefore62 && [].concat(st.row || []).some(r => r.streak === 10))
         return { data: null, error: { code: '23514', message: 'new row for relation "badges" violates check constraint "badges_streak_check"' } };
+      // A project that has not run v69 yet: flags has no amount column, and PostgREST says so.
+      if (st.op === 'insert' && t === 'flags' && self.__noFlagAmount && st.row && 'amount' in st.row)
+        return { data: null, error: { code: 'PGRST204', message: "Could not find the 'amount' column of 'flags' in the schema cache" } };
       if (st.or != null) return { data: matches(rows(t), st.or), error: null };
       if (st.op) return { data: null, error: null };
       const out = result(t);
@@ -328,7 +331,7 @@
       if (t === 'wheel_days') self.__ticks.push({ ...row });
       if (t === 'posts') self.__posts.push({ id: 500 + self.__posts.length, created_at: new Date().toISOString(), caption: '', ...row });
       if (t === 'stories') self.__stories.push({ id: 600 + self.__stories.length, created_at: new Date().toISOString(), body: null, media_path: null, style: {}, ...row });
-      if (t === 'flags') {
+      if (t === 'flags' && !(self.__noFlagAmount && 'amount' in row)) {
         const id = 800 + self.__flags.length;
         // Four hours off, standing in for three before the flagged person's midnight, and
         // ignoring whatever the page sent, the same as the trigger does.

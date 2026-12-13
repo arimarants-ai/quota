@@ -2245,3 +2245,44 @@ begin
 end $$;
 reset role;
 \echo PASS: the lock screen card, louder by the stage and ended when a goal is done
+
+-- v69: a flag says how much of a post it is about, and an upheld one takes off that much.
+-- Ana flags 20 of Ben's 60; Cal's 30 is flagged whole the old way; Dee's 25 is flagged for
+-- more than it is, which is stored as the whole post. Run after the v64 test's v63 run, which
+-- put done_between() back the way v63 had it.
+reset role;
+\i :v69
+insert into public.posts (id, group_id, user_id, metric, amount, video_path, day, removed_at) overriding system value values
+  (690001, 6401, '64000000-0000-0000-0000-00000000000b', 'pushups', 60, 'p1.mp4', '2026-11-20', null),
+  (690002, 6401, '64000000-0000-0000-0000-00000000000c', 'pushups', 30, 'p2.mp4', '2026-11-20', null),
+  (690003, 6401, '64000000-0000-0000-0000-00000000000d', 'pushups', 25, 'p3.mp4', '2026-11-20', null),
+  (690004, 6401, '64000000-0000-0000-0000-00000000000d', 'pushups', 5, 'p4.mp4', '2026-11-20', null);
+do $$ begin perform set_config('test.uid', '64000000-0000-0000-0000-00000000000a', false); end $$;
+insert into public.flags (post_id, reason, amount) values (690001, 'only 40', 20);
+insert into public.flags (post_id, reason) values (690002, 'not it');
+insert into public.flags (post_id, reason, amount) values (690003, 'none of it', 99);
+do $$ begin
+  begin
+    insert into public.flags (post_id, reason, amount) values (690004, 'zero', 0);
+    raise exception 'a flag for 0 was let in';
+  exception when check_violation then null;
+  end;
+end $$;
+do $$ begin perform set_config('test.uid', '', false); end $$;
+do $$
+declare b uuid := '64000000-0000-0000-0000-00000000000b'; c uuid := '64000000-0000-0000-0000-00000000000c';
+        d uuid := '64000000-0000-0000-0000-00000000000d';
+begin
+  if (select amount from public.flags where post_id = 690003) is not null then raise exception 'a flag bigger than the post should be stored as the whole post'; end if;
+  if public.done_between(6401, b, 'pushups', '2026-11-20', '2026-11-20') <> 60 then raise exception 'an open flag takes nothing off'; end if;
+  update public.flags set outcome = 'upheld', closed_at = now() where post_id in (690001, 690002, 690003);
+  if public.done_between(6401, b, 'pushups', '2026-11-20', '2026-11-20') <> 40 then
+    raise exception 'an upheld flag for 20 of 60 should leave 40, got %', public.done_between(6401, b, 'pushups', '2026-11-20', '2026-11-20'); end if;
+  if public.done_between(6401, c, 'pushups', '2026-11-20', '2026-11-20') <> 0 then raise exception 'an old flag with no amount still takes the whole post'; end if;
+  if public.done_between(6401, d, 'pushups', '2026-11-20', '2026-11-20') <> 5 then raise exception 'a whole-post flag takes that post and nothing else'; end if;
+  -- Never below nothing, and never more than the post, whatever is asked of it.
+  if public.post_counted(690001, 10) <> 0 or public.post_counted(690004, 5) <> 5 then raise exception 'post_counted went out of bounds'; end if;
+  if (select max(t.amount) from public.award_top(6401, '2026-11-20', '2026-11-20') t) is distinct from 40 then
+    raise exception 'most in one video should judge a cut post at what is left of it'; end if;
+end $$;
+\echo PASS: a flag takes off only what it says
