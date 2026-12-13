@@ -4105,6 +4105,19 @@ await withPage(NO_WHEEL, async page => {
   await page.locator('#app .fbar .backx').click();
   await page.waitForTimeout(500);
   check('    which goes back to the feed', await page.evaluate(() => S.flag) === null);
+
+  // Once every one has been decided, the bar says so and can be put away for good.
+  await page.evaluate(() => { S.flags.forEach(f => { f.outcome = 'upheld'; f.closedAt = Date.now(); }); S.tab = 'feed'; render(); });
+  await page.waitForTimeout(300);
+  check('  a decided flag\'s bar has an X',
+    /decision came in/i.test(await page.locator('.fbar-chip').innerText()) && await page.locator('.fbar-x').count() === 1);
+  await page.locator('.fbar-x').click();
+  await page.waitForTimeout(300);
+  check('    which takes it away, remembered on this phone',
+    await page.locator('.fbar-chip').count() === 0
+    && await page.evaluate(() => S.flags.every(f => JSON.parse(localStorage.flagsGone).includes(f.id))));
+  await page.evaluate(() => render()); await page.waitForTimeout(200);
+  check('    and it stays away', await page.locator('.fbar-chip').count() === 0);
 });
 
 // A project where the v27 block has not been run. The tables are not there, and the app has
@@ -8471,7 +8484,7 @@ await withPage({ ...NO_WHEEL, extraGroups: [{ id: 2, name: 'Readers', quotas: [{
   // own history back in place of this one.
   await page.evaluate(() => { S.tab = 'profile'; render(); }); await page.waitForTimeout(300);
   const stat = (await page.locator('.pf .stats div').first().innerText()).replace(/\s+/g, ' ');
-  check('  and the profile says the same', /^2 day streak/i.test(stat), stat);
+  check('  and the profile says the same', /^2 current streak/i.test(stat), stat);
   await page.evaluate(() => { S.tab = 'feed'; render(); }); await page.waitForTimeout(200);
 
   // Today not done yet: still 2, and the widget says not done.
@@ -8816,7 +8829,7 @@ await withPage(NO_WHEEL, async page => {
   await page.evaluate(() => groupDlg()); await page.waitForTimeout(300);
   const txt = await page.locator('#dlg').innerText();
   const at = w => txt.indexOf(w);
-  check('the form goes presets, name, how often, quota', at('Start from') >= 0 && at('Start from') < at('Name') && at('Name') < at('How often')
+  check('the form goes presets, name, how often, quota', at('Quick start') >= 0 && at('Quick start') < at('Name') && at('Name') < at('How often')
     && at('How often') < at('Daily quota'), txt.slice(0, 400));
   const tiles = await page.locator('#dlg .sched .stile b').allInnerTexts();
   check('  How often is five tiles', tiles.join('|') === 'Every day|Set days|Days a week|Per month|Per year', tiles.join('|'));
