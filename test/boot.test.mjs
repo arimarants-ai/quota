@@ -820,6 +820,86 @@ await withPage(NO_WHEEL, async page => {
   check('  and nothing went to the Supabase bucket', !(await page.evaluate(() => (self.__uploads || []).some(u => u.bucket === 'proof'))));
 });
 
+// ---- extra photos and videos on a post (v70)
+// A post with extras is a row that swipes: the live take first, the amount held over the
+// whole row, a count and dots that follow the slide in view. One without is drawn as before.
+await withPage({ ...SIGNED_IN, r2: true, posters: true, extrasPost: true }, async page => {
+  await settle(page);
+  const card = page.locator('#app .post[data-post="1"]');
+  check('a post with extras is a row that swipes', await card.locator('.car .track > .reel').count() === 3);
+  check('  the live take first', await card.locator('.car .track > .reel').first().locator('video.proof:not([data-x])').count() === 1);
+  check('  with a count and dots', (await card.locator('.carn').innerText()) === '1/3' && await card.locator('.cdots i').count() === 3);
+  check('  and the amount held over the whole row', await card.locator('.car > .badge').count() === 1);
+  check('  every extra is signed with the page', await page.evaluate(() => S.posts.find(x => x.id === 1).extras.every(e => e.url)));
+  await card.locator('.car .track').evaluate(t => { t.scrollLeft = t.scrollWidth; t.dispatchEvent(new Event('scroll')); });
+  await page.waitForTimeout(200);
+  check('  swiping along moves the count and the dots', (await card.locator('.carn').innerText()) === '3/3'
+    && await card.locator('.cdots i.on').evaluate(d => [...d.parentNode.children].indexOf(d)) === 2);
+  await page.evaluate(() => render());
+  await page.waitForTimeout(100);
+  check('  and a redraw leaves them where the row is', (await card.locator('.carn').innerText()) === '3/3');
+  check('a post without extras is drawn as it always was',
+    await page.locator('#app .post[data-post="100"] .car').count() === 0 && await page.locator('#app .post[data-post="100"] > .reel').count() === 1);
+  await page.evaluate(() => { window.confirm = () => true; const go = delPost(1); setTimeout(() => { const b = document.querySelector('#ask button.bad'); if (b) b.click(); }, 50); return go; });
+  const gone = await page.evaluate(() => self.__r2removed || []);
+  check('deleting a post removes its extras from R2 too', ['1/u1/a.jpg', '1/u1/b.mp4', '1/u1/b.mp4.jpg'].every(k => gone.includes(k)), gone.join(', '));
+});
+
+// Adding them: after the live take, a strip with + under the preview. + asks camera or
+// camera roll; the roll can give several; each one can be taken off again; they go up
+// beside the take and the row lists them. Without the column, the take goes up alone.
+async function extrasPost(page) {
+  await page.locator('.bar .add').click();
+  await page.waitForFunction(() => $('#cam').open, null, { timeout: 4000 }).catch(() => {});
+  const chooser = page.waitForEvent('filechooser');
+  await page.evaluate(() => camToPhone());
+  await (await chooser).setFiles({ name: 'clip.mp4', mimeType: 'video/mp4', buffer: Buffer.alloc(1048576, 7) });
+  await page.waitForFunction(() => $('#dlg').open && !!document.querySelector('#dlg input[name=amount]'), null, { timeout: 4000 }).catch(() => {});
+  await page.waitForTimeout(200);
+  check('after the take, the strip shows it with a + beside it',
+    await page.locator('#xstrip:not([hidden]) .xt').count() === 1 && await page.locator('#xstrip .xadd').count() === 1);
+  check('  and says the live take comes first', /live take always comes first/.test(await page.locator('#xstrip').innerText()));
+  await page.evaluate(() => { self.__realAsk = true; });   // a real sheet, to choose from
+  await page.locator('#xstrip .xadd').click();
+  check('  + asks: the camera or the camera roll', await page.locator('#ask[open] .col button').count() === 3);
+  const roll = page.waitForEvent('filechooser');
+  await page.locator('#ask .col button', { hasText: 'Choose from camera roll' }).click();
+  await page.evaluate(() => { self.__realAsk = false; });
+  await (await roll).setFiles([{ name: 'a.jpg', mimeType: 'image/jpeg', buffer: Buffer.alloc(2000, 1) },
+    { name: 'b.mp4', mimeType: 'video/mp4', buffer: Buffer.alloc(40000, 3) }]);
+  await page.waitForTimeout(300);
+  check('  the roll can give more than one', await page.locator('#xstrip .xw').count() === 3);
+  await page.locator('#xstrip .xt').nth(1).click();
+  check('  a tile shows in the big preview', await page.locator('#takeprev img').count() === 1 && await page.locator('#xstrip .xt.on').count() === 1);
+  await page.locator('#xstrip .xx').last().click();
+  await page.waitForTimeout(300);
+  check('  an extra can be taken off, and the take cannot', await page.locator('#xstrip .xw').count() === 2 && await page.locator('#xstrip .xw').first().locator('.xx').count() === 0);
+  check('  and they are kept on the phone with the take', await page.evaluate(async () => ((await keptTake()) || {}).extras?.length === 1));
+  await page.locator('#dlg input[name=amount]').fill('20');
+  await page.locator('#dlg button.primary').click();
+  await page.waitForFunction(() => !document.querySelector('#dlg').open && document.querySelector('#sendbar').hidden, null, { timeout: 20000 }).catch(() => {});
+}
+await withPage({ ...NO_WHEEL }, async page => {
+  await settle(page);
+  uploadReply = { status: 200, body: '{}', hold: null };
+  await extrasPost(page);
+  const row = await page.evaluate(() => self.__posts.at(-1));
+  check('a post goes up with its extra beside the take', row && Array.isArray(row.extras) && row.extras.length === 1
+    && row.extras[0].kind === 'photo' && /^1\/u1\/\d+\.jpg$/.test(row.extras[0].key) && row.video_path !== row.extras[0].key, JSON.stringify(row));
+  check('  and the form lets go of them', await page.evaluate(() => composeExtras.length === 0));
+});
+await withPage({ ...NO_WHEEL, noExtrasCol: true }, async page => {
+  await settle(page);
+  uploadReply = { status: 200, body: '{}', hold: null };
+  await extrasPost(page);
+  await page.waitForTimeout(300);
+  const row = await page.evaluate(() => self.__posts.at(-1));
+  check('without the column, the post still goes up with its live take', row && !row.extras && /^1\/u1\//.test(row.video_path || ''), JSON.stringify(row));
+  const gone = await page.evaluate(() => self.__r2removed || []);
+  check('  the extra it uploaded is let go of', gone.some(k => /^1\/u1\/\d+\.jpg$/.test(k)), gone.join(', '));
+  check('  and it says so, once', /aren't switched on yet/.test(await page.locator('#ask').innerText().catch(() => '')));
+});
+
 // The feed opens on a page, not the whole history, and fetches the next as it is reached.
 await withPage({ ...SIGNED_IN, manyPosts: 60 }, async page => {
   await page.setViewportSize({ width: 390, height: 844 });

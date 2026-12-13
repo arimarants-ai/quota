@@ -138,6 +138,8 @@
       .map(p => ({ on_profile: false, ...p, ...(p.id in self.__onprofile ? { on_profile: self.__onprofile[p.id] } : {}) }))
       // Proof already on R2 (schema v50), for the cases about where a file is signed.
       .map(p => (M().r2 && !p.video_store ? { ...p, video_store: 'r2' } : p))
+      // Extra photos and videos on Ari's post (v70), when a case asks for them.
+      .map(p => (M().extrasPost && p.id === 1 ? { ...p, extras: [{ key: '1/u1/a.jpg', kind: 'photo', w: 1080, h: 1350 }, { key: '1/u1/b.mp4', kind: 'video', dur: 3 }] } : p))
       // Under review, or taken down (v56), for the cases about who still sees what.
       .map(p => ((M().hidden || []).includes(p.id) ? { ...p, hidden_at: new Date().toISOString() } : p))
       .map(p => ((M().removed || []).includes(p.id) ? { ...p, hidden_at: new Date().toISOString(), removed_at: new Date().toISOString() } : p)),
@@ -329,6 +331,12 @@
         for (const r of [].concat(row)) self.__badges.push({ earned_at: new Date().toISOString(), ...r });
       if (t === 'comments') self.__cmts.push({ id: 700 + self.__cmts.length, created_at: new Date().toISOString(), ...row });
       if (t === 'wheel_days') self.__ticks.push({ ...row });
+      // A project that has not run v70: the column for extra photos and videos is not there,
+      // and PostgREST says so the way it does for any column it has never heard of.
+      if (t === 'posts' && row.extras && M().noExtrasCol) {
+        self.__extrasRefused = (self.__extrasRefused || 0) + 1;
+        return { then: (res, rej) => Promise.resolve({ data: null, error: { code: 'PGRST204', message: "Could not find the 'extras' column of 'posts' in the schema cache" } }).then(res, rej) };
+      }
       if (t === 'posts') self.__posts.push({ id: 500 + self.__posts.length, created_at: new Date().toISOString(), caption: '', ...row });
       if (t === 'stories') self.__stories.push({ id: 600 + self.__stories.length, created_at: new Date().toISOString(), body: null, media_path: null, style: {}, ...row });
       if (t === 'flags' && !(self.__noFlagAmount && 'amount' in row)) {

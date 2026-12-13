@@ -5442,3 +5442,222 @@ language sql stable security definer set search_path = public as $$
    where c.amount > 0 and c.amount = (select max(c2.amount) from c c2);
 $$;
 revoke all on function public.award_top(bigint, date, date) from public, anon, authenticated;
+
+-- ============================================================
+-- v70 (extra photos and videos on a post): safe to run on an existing project, and safe
+-- to run twice. No redeploy: the media function already signs, and refuses to delete,
+-- whatever media_held() says, and the app works without this block (it posts the live take
+-- alone until the column is here).
+--
+-- A post is still its live take (video_path), which is the proof. Up to four more pictures
+-- or clips can ride along with it: they prove nothing and count for nothing, they are just
+-- more to look at. Each is a file on R2 in the same folder as the take, named the same way:
+--
+--   extras  [{ "key": "<group>/<user>/<ms>.<ext>", "kind": "photo"|"video", "w": 1080, "h": 1350, "dur": 4.2 }]
+--
+-- The row is read through the policies posts already has, so whoever can see a post sees
+-- its extras, and a report that hides the post hides all of it.
+-- ============================================================
+alter table public.posts add column if not exists extras jsonb;
+
+-- Four at most, each a picture or a clip in the poster's own folder for this group. The
+-- folder is what the media function judges a file by, so an extra cannot point at somebody
+-- else's file and borrow their group's right to watch it.
+create or replace function public.extras_ok(x jsonb, gid bigint, uid uuid) returns boolean
+language sql immutable set search_path = public as $$
+  select x is null or (jsonb_typeof(x) = 'array' and jsonb_array_length(x) <= 4 and not exists (
+    select 1 from jsonb_array_elements(x) e
+     where jsonb_typeof(e) <> 'object'
+        or coalesce(e->>'kind', '') not in ('photo', 'video')
+        or coalesce(e->>'key', '') !~ '^[0-9]+/[0-9a-f-]{36}/[A-Za-z0-9._-]+$'
+        or split_part(e->>'key', '/', 1) <> gid::text
+        or split_part(e->>'key', '/', 2) <> uid::text));
+$$;
+alter table public.posts drop constraint if exists posts_extras_ok;
+alter table public.posts add constraint posts_extras_ok check (public.extras_ok(extras, group_id, user_id)) not valid;
+
+-- What the group saw stays what it saw: extras are set when the post goes up and not after.
+create or replace function public.post_edit_guard() returns trigger
+language plpgsql security definer set search_path = public as $$
+begin
+  new.id := old.id; new.user_id := old.user_id; new.group_id := old.group_id;
+  new.metric := old.metric; new.amount := old.amount; new.day := old.day;
+  new.created_at := old.created_at;
+  new.challenge := old.challenge; new.spin_id := old.spin_id;
+  if not public.via_service_role() then
+    new.video_path := old.video_path; new.video_store := old.video_store;
+    new.legacy_video_path := old.legacy_video_path;
+    new.extras := old.extras;
+  end if;
+  return new;
+end $$;
+
+-- The keys of a post's extras, and each clip's still beside it.
+create or replace function public.extra_keys(x jsonb) returns setof text
+language sql immutable set search_path = public as $$
+  select e->>'key' from jsonb_array_elements(case when jsonb_typeof(x) = 'array' then x else '[]'::jsonb end) e
+   where e->>'key' is not null
+  union all
+  select (e->>'key') || '.jpg' from jsonb_array_elements(case when jsonb_typeof(x) = 'array' then x else '[]'::jsonb end) e
+   where e->>'key' is not null and e->>'kind' = 'video';
+$$;
+
+-- Deleting your account removes every file first, extras included.
+create or replace function public.my_files()
+returns table (bucket text, path text)
+language sql security definer stable set search_path = public as $$
+  select case when video_store = 'r2' then 'r2' else 'proof' end, video_path
+    from public.posts where user_id = auth.uid()
+  union all
+  select 'r2', k from public.posts p cross join lateral public.extra_keys(p.extras) k
+   where p.user_id = auth.uid()
+  union all
+  select case when media_store = 'r2' then 'r2' else 'stories' end, media_path
+    from public.stories where user_id = auth.uid() and media_path is not null;
+$$;
+revoke all on function public.my_files() from public, anon, authenticated;
+grant execute on function public.my_files() to authenticated;
+
+-- A report keeps a copy of the extras' keys beside the take's, so a post deleted with its
+-- account still shows the moderators everything that was on it.
+alter table public.reports add column if not exists media_extras jsonb;
+
+create or replace function public.report_snapshot() returns trigger
+language plpgsql security definer set search_path = public as $$
+declare t record;
+begin
+  if new.what = 'user' or new.thing_id is null then return new; end if;
+  if new.what = 'post' then
+    select p.user_id, p.group_id, p.created_at, p.caption as body, p.video_path as path, p.video_store as store, p.extras
+      into t from public.posts p where p.id = new.thing_id;
+  elsif new.what = 'story' then
+    select s.user_id, null::bigint as group_id, s.created_at, coalesce(s.body, '') as body, s.media_path as path, s.media_store as store, null::jsonb as extras
+      into t from public.stories s where s.id = new.thing_id;
+  elsif new.what = 'comment' then
+    select c.user_id, p.group_id, c.created_at, c.body, null::text as path, null::text as store, null::jsonb as extras
+      into t from public.comments c left join public.posts p on p.id = c.post_id where c.id = new.thing_id;
+  elsif new.what = 'message' then
+    select m.user_id, m.group_id, m.created_at, m.body, null::text as path, null::text as store, null::jsonb as extras
+      into t from public.messages m where m.id = new.thing_id;
+  end if;
+  if t.user_id is not null and t.user_id = new.user_id then
+    new.body := left(coalesce(t.body, ''), 1000);
+    new.media_path := t.path;
+    new.media_store := t.store;
+    new.media_extras := t.extras;
+    new.thing_posted_at := t.created_at;
+    new.group_id := coalesce(t.group_id, new.group_id);
+  end if;
+  return new;
+end $$;
+revoke all on function public.report_snapshot() from public, anon, authenticated;
+
+-- Every file something still needs, extras with the rest: the media function will not
+-- delete an extra of a post that is hidden, taken down or waiting on a report, nor one a
+-- report saved a copy of.
+create or replace function public.media_held(p_keys text[])
+returns setof text language sql stable security definer set search_path = public as $$
+  with k as (
+    select x as key from unnest(p_keys) x
+    union select left(x, -4) from unnest(p_keys) x where x ~* '\.(mp4|mov|webm|m4v)\.jpg$'
+  )
+  select r.media_path from public.reports r join k on k.key = r.media_path
+  union select p.video_path from public.posts p join k on k.key = p.video_path
+   where p.hidden_at is not null or p.removed_at is not null
+      or exists (select 1 from public.reports r where r.what = 'post' and r.thing_id = p.id and r.resolved_at is null)
+  union select s.media_path from public.stories s join k on k.key = s.media_path
+   where s.hidden_at is not null or s.removed_at is not null
+      or exists (select 1 from public.reports r where r.what = 'story' and r.thing_id = s.id and r.resolved_at is null)
+  union select e.k from public.reports r cross join lateral public.extra_keys(r.media_extras) e(k) join k on k.key = e.k
+  union select e.k from public.posts p cross join lateral public.extra_keys(p.extras) e(k) join k on k.key = e.k
+   where p.hidden_at is not null or p.removed_at is not null
+      or exists (select 1 from public.reports r where r.what = 'post' and r.thing_id = p.id and r.resolved_at is null);
+$$;
+
+-- What the moderators are shown about a post includes its extras.
+create or replace function public.report_thing(r public.reports) returns jsonb
+language plpgsql stable security definer set search_path = public as $$
+declare out jsonb;
+begin
+  if r.what = 'post' then
+    select jsonb_build_object('owner', p.user_id, 'group_id', p.group_id, 'posted_at', p.created_at,
+             'caption', p.caption, 'metric', p.metric, 'amount', p.amount, 'challenge', p.challenge,
+             'path', p.video_path, 'store', p.video_store, 'extras', p.extras,
+             'hidden_at', p.hidden_at, 'removed_at', p.removed_at)
+      into out from public.posts p where p.id = r.thing_id;
+  elsif r.what = 'story' then
+    select jsonb_build_object('owner', s.user_id, 'group_id', null, 'posted_at', s.created_at, 'caption', coalesce(s.body, ''),
+             'kind', s.kind, 'path', s.media_path, 'store', s.media_store, 'hidden_at', s.hidden_at, 'removed_at', s.removed_at)
+      into out from public.stories s where s.id = r.thing_id;
+  elsif r.what = 'comment' then
+    select jsonb_build_object('owner', c.user_id, 'group_id', p.group_id, 'posted_at', c.created_at, 'caption', c.body,
+             'post_id', c.post_id, 'hidden_at', c.hidden_at, 'removed_at', c.removed_at)
+      into out from public.comments c left join public.posts p on p.id = c.post_id where c.id = r.thing_id;
+  elsif r.what = 'message' then
+    select jsonb_build_object('owner', m.user_id, 'group_id', m.group_id, 'posted_at', m.created_at, 'caption', m.body,
+             'hidden_at', m.hidden_at, 'removed_at', m.removed_at)
+      into out from public.messages m where m.id = r.thing_id;
+  end if;
+  -- Gone (deleted, or taken with the post it was under): the copy the report saved.
+  return coalesce(out, jsonb_build_object('owner', r.user_id, 'group_id', r.group_id, 'posted_at', r.thing_posted_at,
+    'caption', r.body, 'path', r.media_path, 'store', r.media_store, 'extras', r.media_extras, 'gone', r.what <> 'user'));
+end $$;
+revoke all on function public.report_thing(public.reports) from public, anon, authenticated;
+
+-- And the list hands them on, beside the take.
+create or replace function public.mod_reports(status text default 'open') returns jsonb
+language plpgsql stable security definer set search_path = public as $$
+declare out jsonb;
+begin
+  if not public.am_moderator() then
+    raise exception 'only a moderator can see this' using errcode = '42501';
+  end if;
+  with base as (
+    select r.*, r.what || ':' || coalesce(r.thing_id::text, r.user_id::text) as k, public.report_thing(r) as t
+      from public.reports r
+     where case when status = 'done' then r.resolved_at is not null else r.resolved_at is null end
+  ), grouped as (
+    select b.k,
+           case when status = 'done' then b.resolved_at else null end as decided_at,
+           (array_agg(b.id order by b.created_at))[1] as id,
+           count(*)::int as n,
+           min(b.created_at) as first_at,
+           jsonb_agg(jsonb_build_object('id', b.id, 'reason', b.reason, 'details', b.details, 'at', b.created_at,
+             'name', coalesce(nullif(rp.display_name, ''), rp.username), 'username', rp.username) order by b.created_at) as reporters
+      from base b left join public.profiles rp on rp.id = b.by_user
+     group by b.k, case when status = 'done' then b.resolved_at else null end
+  ), cards as (
+    select g.*, r.what, r.thing_id, r.reason, r.details, r.body, r.media_path, r.resolution, r.resolved_at,
+           r.polished_reason, r.strike_no, r.suspended as did_suspend, r.email_sent_at, r.email_error,
+           r.t, coalesce((r.t->>'owner')::uuid, r.user_id) as owner,
+           coalesce((r.t->>'group_id')::bigint, r.group_id) as gid, r.decided_by
+      from grouped g join base r on r.id = g.id
+  )
+  select coalesce(jsonb_agg(jsonb_build_object(
+           'id', c.id, 'what', c.what, 'thing_id', c.thing_id, 'reason', c.reason, 'details', c.details,
+           'body', c.body, 'n', c.n, 'reported_at', c.first_at, 'reporters', c.reporters,
+           'poster_id', c.owner, 'poster_name', coalesce(nullif(po.display_name, ''), po.username),
+           'poster_username', po.username, 'poster_avatar', po.avatar_path,
+           'group_id', c.gid, 'group_name', gr.name,
+           'posted_at', c.t->'posted_at', 'caption', coalesce(c.t->>'caption', c.body), 'metric', c.t->>'metric',
+           'amount', c.t->'amount', 'challenge', c.t->>'challenge', 'kind', c.t->>'kind', 'post_id', c.t->'post_id',
+           'path', coalesce(c.t->>'path', c.media_path), 'store', c.t->>'store', 'extras', c.t->'extras', 'gone', coalesce((c.t->>'gone')::boolean, false),
+           'hidden', c.t->>'hidden_at' is not null, 'removed', c.t->>'removed_at' is not null,
+           'strikes', public.active_strikes(c.owner), 'suspended', po.suspended_at is not null,
+           'resolution', c.resolution, 'resolved_at', c.resolved_at,
+           'decided_by_name', coalesce(nullif(dm.name, ''), nullif(dp.display_name, ''), dp.username),
+           'polished_reason', c.polished_reason, 'strike_no', c.strike_no, 'did_suspend', c.did_suspend,
+           'email_sent_at', c.email_sent_at, 'email_error', c.email_error)
+         order by c.sort), '[]'::jsonb)
+    into out
+    from (select cards.*, case when status = 'done' then -extract(epoch from cards.resolved_at)
+                               else extract(epoch from cards.first_at) end as sort
+            from cards order by sort limit 200) c
+    left join public.profiles po on po.id = c.owner
+    left join public.profiles dp on dp.id = c.decided_by
+    left join public.moderators dm on dm.user_id = c.decided_by
+    left join public.groups gr on gr.id = c.gid;
+  return out;
+end $$;
+revoke all on function public.mod_reports(text) from public, anon, authenticated;
+grant execute on function public.mod_reports(text) to authenticated;
