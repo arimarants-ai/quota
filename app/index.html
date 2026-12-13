@@ -910,6 +910,20 @@ button.rg{border:0;font:inherit}
    overlay above it — absolutely positioned to fill that band, on top of the name and the
    username, which is what a stretched face across every post turned out to be. */
 .reel .proof{position:absolute;inset:0;width:100%;height:100%;object-fit:cover;background:#000;display:block} /* ponytail: cover crops landscape clips; switch to contain if people film sideways */
+/* A post with extras (Feed A): the same 4:5 frame, holding a row that swipes, the live take
+   first with a little of the next one showing at the right edge. The amount stays put over
+   the whole row; each slide is its own player. */
+.car{position:relative;aspect-ratio:4/5}
+.car .track{position:absolute;inset:0;display:flex;gap:4px;overflow-x:auto;overflow-y:hidden;scroll-snap-type:x mandatory;scrollbar-width:none;overscroll-behavior-x:contain}
+.car .track::-webkit-scrollbar{display:none}
+.car .track>.reel{flex:0 0 calc(100% - 22px);height:100%;aspect-ratio:auto;scroll-snap-align:start;scroll-snap-stop:always}
+.car .track>.reel:last-child{scroll-snap-align:end}
+.car .reel .sound,.car .reel .spd{bottom:44px}
+.car .reel .spdm{bottom:82px}
+.car .carn{position:absolute;right:34px;bottom:10px;z-index:4;background:rgba(11,12,14,.72);color:#fff;font-size:12px;font-weight:800;padding:4px 9px;border-radius:var(--r-pill);pointer-events:none}
+.cdots{display:flex;justify-content:center;gap:6px;padding-top:10px}
+.cdots i{width:7px;height:7px;border-radius:50%;background:#c5c8cb}
+.cdots i.on{background:#0b0c0e}
 .reel::after{content:"";position:absolute;left:0;right:0;bottom:0;height:30%;background:linear-gradient(to top,rgba(0,0,0,.45),transparent);pointer-events:none}
 /* The lock. A silhouette on the same black the player uses, so a locked day reads as the
    shape of the feed with the clips taken out rather than as a broken one. */
@@ -965,7 +979,7 @@ button.rg{border:0;font:inherit}
 .m:has(.mrx) + .cseen{margin-top:14px}
 .post .head .more{margin-left:auto;background:none;color:var(--muted);line-height:0;padding:4px 6px}
 .post .head .more svg{width:20px;height:20px;display:block;fill:currentColor}
-.reel .badge{position:absolute;right:12px;top:12px;z-index:4;background:#2fd36f;color:#06230f;font-family:Oswald;font-weight:600;font-size:13px;padding:5px 10px;border-radius:var(--r-pill);text-transform:uppercase;letter-spacing:.02em}
+.reel .badge,.car>.badge{position:absolute;right:12px;top:12px;z-index:4;background:#2fd36f;color:#06230f;font-family:Oswald;font-weight:600;font-size:13px;padding:5px 10px;border-radius:var(--r-pill);text-transform:uppercase;letter-spacing:.02em}
 /* The player is the clip and one glyph. Tap plays and the pause bars show for a moment
    before getting out of the way; tap again and the triangle is straight back. */
 .reel .play{position:absolute;inset:0;display:grid;place-items:center;z-index:1;pointer-events:none}
@@ -1349,6 +1363,23 @@ button.helpbtn svg{width:21px;height:21px;fill:none;stroke:currentColor;stroke-w
 .campill{display:inline-flex;align-items:center;gap:6px}
 .campill .chev{width:12px;height:12px;stroke:currentColor;fill:none;stroke-width:2.6;stroke-linecap:round}
 .take{position:relative}
+/* Extra photos and videos on the Post screen (Compose A): the live take, ringed green when
+   it is the one in the big preview, then whatever was added, then a dashed + for more. */
+#xstrip{margin-top:10px}
+#xstrip .xrow{display:flex;gap:10px;align-items:center;overflow-x:auto;scrollbar-width:none;padding:7px 7px 2px 0}
+#xstrip .xrow::-webkit-scrollbar{display:none}
+#xstrip .xw{position:relative;flex:none}
+#xstrip .xt{display:block;position:relative;width:62px;height:62px;padding:0;border:0;border-radius:14px;overflow:hidden;background:#33415c}
+#xstrip .xt img{display:block;width:100%;height:100%;object-fit:cover}
+#xstrip .xt.on{outline:3px solid #12934f;outline-offset:-3px}
+#xstrip .xt .xv{position:absolute;left:6px;bottom:6px;width:0;height:0;border-left:9px solid #fff;border-top:6px solid transparent;border-bottom:6px solid transparent;filter:drop-shadow(0 1px 2px rgba(0,0,0,.5))}
+#xstrip .xx{position:absolute;top:-7px;right:-7px;z-index:1;width:22px;height:22px;padding:0;border-radius:50%;border:2px solid #fff;background:#0b0c0e;color:#fff;display:grid;place-items:center}
+#xstrip .xx::after{content:"";position:absolute;inset:-9px}
+#xstrip .xx svg{width:12px;height:12px;fill:none;stroke:#fff;stroke-width:3;stroke-linecap:round}
+#xstrip .xadd{flex:none;width:62px;height:62px;padding:0;border-radius:14px;border:2px dashed #b9bec2;background:none;display:grid;place-items:center}
+#xstrip .xadd svg{width:26px;height:26px;fill:none;stroke:#0b5a34;stroke-width:2.4;stroke-linecap:round}
+#xstrip .xaddl{flex:none;font-size:12px;line-height:16px;color:var(--muted);padding-left:2px}
+#xstrip .xhelp{margin:8px 0 0;font-size:12.5px}
 .take #takeprev{margin-top:4px}
 .take #recbtn.retake{display:block;margin:6px 0 0 auto;padding:4px 0;border:0;background:none;color:var(--mkt);font-weight:800;font-size:13.5px}
 .howmany{display:flex;align-items:stretch;gap:8px}
@@ -1474,6 +1505,8 @@ main.chatting{padding:0;min-height:0;height:calc(100vh - var(--kb,0px));height:c
    is capped: the reason and the two answers have to be reachable without hunting for them,
    and a 4:5 card plus a verdict is already more than a phone shows at once. */
 .fbar ~ .post .reel,.verdict + .post .reel{aspect-ratio:auto;height:min(42vh,340px)}
+.fbar ~ .post .car,.verdict + .post .car{aspect-ratio:auto;height:min(42vh,340px)}
+.fbar ~ .post .car .reel,.verdict + .post .car .reel{height:100%}
 .why{padding:14px}
 .why .head{display:flex;align-items:center;gap:9px;margin-bottom:8px}
 .why .head b{font-size:13.5px;font-weight:800}
@@ -1748,6 +1781,8 @@ dialog::backdrop{background:rgba(18,33,43,.5);backdrop-filter:blur(2px)}
 #ask .row{display:flex;gap:8px}
 #ask .row button{flex:1;min-height:46px}
 #ask .row button.bad{background:#d1344f;color:#fff}
+#ask .xpick{display:flex;flex-direction:column;gap:8px}
+#ask .xpick button{min-height:46px}
 @keyframes askin{from{opacity:0;transform:scale(.94)}}
 /* A password box and its eye: the eye is a whole fingertip, inside the box's right end. */
 .pw{position:relative;display:block}
@@ -2160,6 +2195,7 @@ button.tdgo{background:#d1344f;color:#fff}
 <div id="recap" hidden role="dialog" aria-label="Recap"></div>
 <div id="make" hidden role="dialog" aria-label="New story"></div>
 <input id="storyfile" type="file" accept="image/*,video/*" hidden onchange="storyFile(this)">
+<input id="xfile" type="file" accept="image/*,video/*" multiple hidden onchange="xPicked(this)">
 <div id="drop" hidden aria-live="polite"></div>
 <div id="sendbar" hidden role="status"></div>
 <div id="toast" hidden role="status"></div>
@@ -2235,7 +2271,7 @@ if (typeof supabase === 'undefined') {
 // Kept in step with VERSION in sw.js, and checked by test/static.test.mjs. It is what
 // answers "which build is this phone actually running", which is the first thing worth
 // knowing about a fault that only happens on somebody's own device.
-const BUILD = 'quota-v197';
+const BUILD = 'quota-v199';
 const SUPABASE_URL = 'https://txvjakpeyfnzigtsvmja.supabase.co';
 const SUPABASE_KEY = 'eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBhYmFzZSIsInJlZiI6InR4dmpha3BleWZuemlndHN2bWphIiwicm9sZSI6ImFub24iLCJpYXQiOjE3ODgyOTgzMDgsImV4cCI6MjEwMzg3NDMwOH0.W5YleWkxqjWFN-V9THtpO7Jcwy6LalqIYyAblXjkb9c';
 // Max video size. 50 MB is the hard cap on Supabase's free plan (verified: 50 MB uploads, 51 MB rejected).
@@ -2521,7 +2557,16 @@ const onR2 = x => x && x.store === 'r2';
 // One shape for a post, from whichever query it came out of.
 const asPost = p => ({id: p.id, groupId: p.group_id, userId: p.user_id, metric: p.metric, amount: p.amount,
   caption: p.caption, path: p.video_path, store: storeOf(p), day: p.day, ts: Date.parse(p.created_at), at: p.created_at,
-  challenge: p.challenge, spinId: p.spin_id, onProfile: !!p.on_profile, review: !!p.hidden_at});
+  challenge: p.challenge, spinId: p.spin_id, onProfile: !!p.on_profile, review: !!p.hidden_at, extras: asExtras(p.extras)});
+// Extra photos and videos (schema v69): up to four more after the live take. They prove
+// nothing and count for nothing; they are just more to look at. Each is a file on R2 in the
+// take's own folder. A row from before, or from a database without the column, has none.
+const MAX_EXTRAS = 4;
+const asExtras = x => (Array.isArray(x) ? x : [])
+  .filter(e => e && typeof e.key === 'string' && (e.kind === 'photo' || e.kind === 'video')).slice(0, MAX_EXTRAS)
+  .map(e => ({path: e.key, store: 'r2', kind: e.kind, w: +e.w || 0, h: +e.h || 0, dur: +e.dur || 0}));
+// Every file of a post's extras, a clip's still with it.
+const extraFiles = p => ((p && p.extras) || []).flatMap(e => e.kind === 'video' ? [e.path, POSTER(e.path)] : [e.path]);
 // R2 has no policies of its own, so the `media` function holds the bucket's rules and
 // hands out URLs. An error comes back the way a database one does, so q() and
 // friendlyError() say the same things about it.
@@ -2577,8 +2622,15 @@ async function signFiles(items) {
 // with its sound on.
 async function signProof(list) {
   const clips = list.filter(x => x.path && !isPhoto(x));
+  const xs = list.flatMap(x => x.extras || []);
   await signFiles([...list.filter(x => x.path).map(x => ({store: x.store, path: x.path})),
-    ...clips.map(x => ({store: x.store, path: POSTER(x.path)}))]);
+    ...clips.map(x => ({store: x.store, path: POSTER(x.path)})),
+    ...xs.map(e => ({store: e.store, path: e.path})),
+    ...xs.filter(e => e.kind === 'video').map(e => ({store: e.store, path: POSTER(e.path)}))]);
+  xs.forEach(e => {
+    const s = signedFor(e.store, e.path); e.url = s ? s.url : ''; e.until = s ? s.until : 0;
+    if (e.kind === 'video') { const ps = signedFor(e.store, POSTER(e.path)); e.poster = ps ? ps.url : ''; }
+  });
   list.forEach(x => { const s = x.path && signedFor(x.store, x.path); x.url = s ? s.url : ''; x.until = s ? s.until : 0; });
   clips.forEach(x => { const s = signedFor(x.store, POSTER(x.path)); if (s || !(x.poster || '').startsWith('blob:')) x.poster = s ? s.url : ''; });
 }
@@ -6666,7 +6718,7 @@ function feed(ps, showGroup, bare, scope) {
         ${showGroup && g.id ? `<button type="button" class="gtag" onclick="openGroup(${g.id})" aria-label="Open ${esc(g.name)}">${GROUP_ICON}<span>${esc(g.name)}</span></button>` : ''}
         <button type="button" class="more" onclick="postMenu(${p.id})" aria-label="More">${DOTS}</button></div>
       ${p.review ? `<p class="rvline">Someone reported this, so it's hidden from your group while we take a look. It still counts for your day.</p>` : ''}
-      ${locked(p) ? lockedReel(p) : `<div class="reel">
+      ${locked(p) ? lockedReel(p) : p.extras && p.extras.length ? carousel(p) : `<div class="reel">
       ${isPhoto(p)
         ? `<img class="proof" alt=""${p.url ? ` data-src="${esc(p.url)}"` : ''} onclick="likeTap(this,${p.id})" onerror="clipBust(this,${p.id})">`
         : `<video class="proof" playsinline preload="none"${lazyPoster(p)}${p.url ? ` data-src="${esc(p.url)}"` : ''} onclick="playClip(this,${p.id})" onerror="clipBust(this,${p.id})" onplay="clipState(this,'play')" onpause="clipState(this,'pause')" onended="clipState(this,'end')" ontimeupdate="clipTime(this)"></video>`}
@@ -6680,6 +6732,48 @@ function feed(ps, showGroup, bare, scope) {
   }).join('') + (older || (scope != null && !S.feedEnd[scope])
     ? `<div class="row older" style="margin:14px 18px"><button class="small grow" data-scope="${scope === 'all' ? '&quot;all&quot;' : +scope || 'null'}" onclick="showOlder(${scope === 'all' ? "'all'" : +scope || 'null'},true)">Show more</button></div>` : '');
 }
+// A post with extras: its live take and then each extra, a slide apiece in a row that swipes,
+// with the amount held over the whole row, a count in the corner and dots underneath. Every
+// slide is the same player a post with one file has (data-x says which extra it is, for a
+// fresh link), so playing, skimming, liking and Retry work on each just as they do there.
+function carousel(p) {
+  const all = [p, ...p.extras], n = all.length;
+  const slide = (m, i) => {
+    const pic = i ? m.kind === 'photo' : isPhoto(p), x = i ? ` data-x="${i - 1}"` : '';
+    return `<div class="reel">${pic
+      ? `<img class="proof" alt=""${x}${m.url ? ` data-src="${esc(m.url)}"` : ''} onclick="likeTap(this,${p.id})" onerror="clipBust(this,${p.id})">`
+      : `<video class="proof" playsinline preload="none"${x}${lazyPoster(m)}${m.url ? ` data-src="${esc(m.url)}"` : ''} onclick="playClip(this,${p.id})" onerror="clipBust(this,${p.id})" onplay="clipState(this,'play')" onpause="clipState(this,'pause')" onended="clipState(this,'end')" ontimeupdate="clipTime(this)"></video>`}
+      ${pic ? '' : clipControls()}
+      <div class="bust"><p></p><button type="button" onclick="retryClip(this,${p.id})">Retry</button></div>
+      ${i ? '' : reactBubbles(p.id)}</div>`;
+  };
+  return `<div class="car"><div class="track" onscroll="carScroll(this)">${all.map(slide).join('')}</div>
+      <div class="badge">+${effort(p)}</div><span class="carn">1/${n}</span></div>
+    <div class="cdots" aria-hidden="true">${all.map((_, i) => `<i${i ? '' : ' class="on"'}></i>`).join('')}</div>`;
+}
+// Which slide is in view: the nearest one to where the row has scrolled, and the last one
+// once it is as far as it goes (it is narrower than a step, so it never lines up).
+function carIndex(t) {
+  const n = t.children.length, max = t.scrollWidth - t.clientWidth;
+  if (n < 2 || max <= 0) return 0;
+  if (t.scrollLeft >= max - 2) return n - 1;
+  const step = t.children[1].offsetLeft - t.children[0].offsetLeft || t.clientWidth;
+  return Math.max(0, Math.min(n - 1, Math.round(t.scrollLeft / step)));
+}
+// The count and the dots follow the slide in view, and a clip only plays while its slide
+// is the one showing: swiping away from it pauses it, as scrolling past a clip in a
+// feed would leave it behind.
+function carPaint(t) {
+  const car = t.closest('.car'); if (!car) return;
+  const i = carIndex(t), n = t.children.length;
+  const c = car.querySelector('.carn'); if (c && c.textContent !== `${i + 1}/${n}`) c.textContent = `${i + 1}/${n}`;
+  const dots = car.nextElementSibling;
+  if (dots && dots.classList.contains('cdots')) [...dots.children].forEach((d, k) => d.classList.toggle('on', k === i));
+  [...t.children].forEach((s, k) => { if (k !== i) s.querySelectorAll('video.proof').forEach(v => { if (!v.paused) try { v.pause(); } catch (e) {} }); });
+}
+function carScroll(t) { cancelAnimationFrame(t._raf); t._raf = requestAnimationFrame(() => carPaint(t)); }
+// A redraw writes the markup's 1/n back; the row itself kept its place, so it is read again.
+const carSync = () => document.querySelectorAll('.car .track').forEach(carPaint);
 // Another page of them. Reset whenever the screen changes, so opening a group does not
 // inherit however far somebody had scrolled back through a different one. When the page
 // asked for is further back than anything fetched yet, it is fetched first.
@@ -6791,6 +6885,7 @@ function watchClips() {
   vs.forEach(v => clipObs.observe(v));
   sweepClips();
   watchOlder();
+  carSync();
 }
 // The feed fetches its next page as the end of this one comes up, rather than waiting to
 // be asked: a button is still there for anyone who gets to it first, or has no observer.
@@ -6875,21 +6970,23 @@ function bustMsg(v, msg) {
   reel.classList.add('bust');
   reel.classList.remove('playing');
 }
-async function freshUrl(postId) {
-  const p = postById(postId);
-  if (!p || !p.path || locked(p)) return '';   // a retry is not a way around the lock
-  SIGNED.delete(signKey(p.store, p.path));
-  if (!onR2(p)) {                          // still in the Supabase bucket: one URL, the way it always was
-    const {data, error} = await sb.storage.from('proof').createSignedUrl(p.path, 3600);
+// The file a slide shows: the post's own, or one of its extras (data-x).
+const slideFile = (p, xi) => !p ? null : xi == null || xi === '' ? p : (p.extras || [])[+xi] || null;
+async function freshUrl(postId, xi) {
+  const p = postById(postId), m = slideFile(p, xi);
+  if (!p || !m || !m.path || locked(p)) return '';   // a retry is not a way around the lock
+  SIGNED.delete(signKey(m.store, m.path));
+  if (!onR2(m)) {                          // still in the Supabase bucket: one URL, the way it always was
+    const {data, error} = await sb.storage.from('proof').createSignedUrl(m.path, 3600);
     if (error || !data || !data.signedUrl) return '';
-    SIGNED.set(signKey('sb', p.path), {url: data.signedUrl, until: Date.now() + 3600e3});
+    SIGNED.set(signKey('sb', m.path), {url: data.signedUrl, until: Date.now() + 3600e3});
   } else {
-    try { await signFiles([{store: p.store, path: p.path}]); } catch (e) { return ''; }
+    try { await signFiles([{store: m.store, path: m.path}]); } catch (e) { return ''; }
   }
-  const s = signedFor(p.store, p.path);
+  const s = signedFor(m.store, m.path);
   if (!s || !s.url) return '';
-  p.url = s.url; p.until = s.until;
-  return p.url;                            // the element's data-src is refreshed by whoever asked
+  m.url = s.url; m.until = s.until;
+  return m.url;                            // the element's data-src is refreshed by whoever asked
 }
 async function clipBust(v, postId, play) {
   if (v.dataset.idle) return;              // we took its source away on purpose
@@ -6902,7 +6999,7 @@ async function clipBust(v, postId, play) {
   // straight into this message. A link that has simply run out gets a fresh one; only a
   // fresh one failing as well is worth saying anything about.
   if (v.dataset.retried && v.dataset.retried === (v.getAttribute('src') || '')) return bustMsg(v, `This ${what} could not be loaded.`);
-  const url = await freshUrl(postId);
+  const url = await freshUrl(postId, v.dataset.x);
   if (!url) return bustMsg(v, `This ${what} could not be loaded.`);
   v.dataset.retried = url;
   v.dataset.src = url;
@@ -6933,7 +7030,7 @@ function playClip(v, postId) {
   v.dataset.go = '1';                      // asked for: from now on it may hold a source
   // A post drawn before its URL arrived has none on the element: the page may hold one by now.
   // One that has run out is clipBust()'s to replace, which it does when the player says so.
-  const p = postById(postId);
+  const p = slideFile(postById(postId), v.dataset.x);
   if (!v.getAttribute('src') && !v.dataset.src && p && urlFresh(p)) v.dataset.src = p.url;
   attachClip(v);
   if (!v.getAttribute('src')) return clipBust(v, postId, true);
@@ -6997,7 +7094,7 @@ async function rescueClip(v) {
     try { o.pause(); } catch (e) {}
     releaseClip(o);
   });
-  const url = (postId != null && await freshUrl(postId)) || v.dataset.src || v.getAttribute('src');
+  const url = (postId != null && await freshUrl(postId, v.dataset.x)) || v.dataset.src || v.getAttribute('src');
   if (!url) return bustMsg(v, 'This clip could not be loaded.');
   v.dataset.src = url; delete v.dataset.retried;
   v.removeAttribute('src'); try { v.load(); } catch (e) {}
@@ -8686,7 +8783,7 @@ function tile(p, own) {
 }
 // One post on its own, with everything a post has. A tile can be a post from a group this
 // account is not in, so sending you to the feed to find it would send you nowhere.
-function openPost(id) {
+function openPost(id, slide = 0) {
   const p = postById(id);
   if (!p) return;
   S.one = id;
@@ -8698,6 +8795,9 @@ function openPost(id) {
   // Opening one post is asking to watch it: its clip gets its source straight away, so the
   // tap on it plays at once. preload="none" still means nothing is fetched until it does.
   box.querySelectorAll('video.proof').forEach(v => { v.dataset.go = '1'; });
+  // Opened at one of its extras: the row starts there.
+  const t = slide && box.querySelector('.car .track');
+  if (t && t.children[slide]) t.scrollLeft = t.children[slide].offsetLeft;
   watchClips();
 }
 function closePost() { S.one = null; $('#one').hidden = true; $('#one').innerHTML = ''; watchClips(); }
@@ -10269,13 +10369,14 @@ function submitDlg(gid, keep) {
   const metric = g.quotas.length > 1
     ? `<label>Counting</label><select name="metric" onchange="metricTo(this)">${g.quotas.map(qq => `<option>${esc(qq.metric)}</option>`).join('')}</select>`
     : `<input type="hidden" name="metric" value="${esc(m0)}">`;
-  if (!keep) { postAlso = new Set(); postNone = false; }
+  if (!keep) { postAlso = new Set(); postNone = false; clearExtras(); }
   dlg(`<button type="button" class="dlgx" onclick="letGo()&&dlg()" aria-label="Close">✕</button>
     <h2>Post proof</h2>
     <form onsubmit="event.preventDefault();addPost(this,${g.id})" oninput="keepForm(this)" onchange="keepForm(this)">
     <div class="postfor">${gpickHTML(g, m0)}</div>
     <div class="take"><div id="takeprev" hidden></div>
-      <div class="row" id="takebtns"><button type="button" class="teal grow" id="recbtn" onclick="retake()">Record</button><button type="button" class="grow" id="photobtn" onclick="openCam('post',true)">Photo</button></div></div>
+      <div class="row" id="takebtns"><button type="button" class="teal grow" id="recbtn" onclick="retake()">Record</button><button type="button" class="grow" id="photobtn" onclick="openCam('post',true)">Photo</button></div>
+      <div id="xstrip" hidden></div></div>
     <p class="muted small" id="kept" hidden style="margin-top:6px">Your clip from before was kept. Post it, or retake it.</p>
     <p class="warn" id="vsize" hidden style="margin-top:6px"></p>
     <i class="prog" id="uprog" hidden></i>
@@ -10291,9 +10392,115 @@ function submitDlg(gid, keep) {
     <button class="primary postbtn">Post</button></form>`);
   if (keep && recorded) takeBack(recorded); else if (!keep) restoreTake();
 }
+// ---- extras on the Post screen
+// The live take is the proof and always comes first. After it, up to four more pictures or
+// clips, from the camera or the camera roll, that prove nothing and only go along with it.
+// They are kept in one plain list of {file, kind} (and a thumbnail URL for the strip), so the
+// whole set can be written to the phone with the take, and later with a draft.
+let composeExtras = [], composeSel = 0;    // composeSel: 0 is the live take, 1… an extra
+let takeThumb = {f: null, url: ''};
+function xItem(file, kind) {
+  const x = {file, kind, thumb: kind === 'photo' ? URL.createObjectURL(file) : ''};
+  if (kind === 'video') grabPoster(file).then(b => { if (b && composeExtras.includes(x)) { x.thumb = URL.createObjectURL(b); paintStrip(); } });
+  return x;
+}
+const xKeep = () => composeExtras.map(x => ({file: x.file, kind: x.kind}));
+function clearExtras() {
+  composeExtras.forEach(x => { if (x.thumb) try { URL.revokeObjectURL(x.thumb); } catch (e) {} });
+  composeExtras = []; composeSel = 0;
+}
+// A still of the live take for the first tile, made once per take.
+function liveThumb() {
+  const f = recorded;
+  if (!f || takeThumb.f === f) return takeThumb.url;
+  if (takeThumb.url) try { URL.revokeObjectURL(takeThumb.url); } catch (e) {}
+  takeThumb = {f, url: ''};
+  if (isPic(f)) takeThumb.url = URL.createObjectURL(f);
+  else grabPoster(f).then(b => { if (b && takeThumb.f === f) { takeThumb.url = URL.createObjectURL(b); paintStrip(); } });
+  return takeThumb.url;
+}
+const X_ICON = '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 6l12 12M18 6L6 18"/></svg>';
+function paintStrip() {
+  const box = $('#xstrip'); if (!box) return;
+  box.hidden = !recorded;
+  if (!recorded) { box.innerHTML = ''; return; }
+  if (composeSel > composeExtras.length) composeSel = 0;
+  const tile = (url, i, kind) => `<span class="xw"><button type="button" class="xt${composeSel === i ? ' on' : ''}" onclick="xSel(${i})"
+      aria-label="${i ? `Show extra ${i}` : 'Show your live take'}"${composeSel === i ? ' aria-current="true"' : ''}>${url ? `<img alt="" src="${url}" onerror="this.remove()">` : ''}${kind === 'video' ? '<i class="xv"></i>' : ''}</button>${
+      i ? `<button type="button" class="xx" onclick="xDrop(${i - 1})" aria-label="Remove extra ${i}">${X_ICON}</button>` : ''}</span>`;
+  box.innerHTML = `<div class="xrow">${tile(liveThumb(), 0, isPic(recorded) ? 'photo' : 'video')}${
+      composeExtras.map((x, i) => tile(x.thumb, i + 1, x.kind)).join('')}${composeExtras.length < MAX_EXTRAS
+      ? `<button type="button" class="xadd" onclick="xAdd()" aria-label="Add photo or video"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 5v14M5 12h14"/></svg></button>
+        <span class="xaddl">Add photo<br>or video</span>` : ''}</div>
+    <p class="muted xhelp">Your live take always comes first. Add up to ${MAX_EXTRAS} more from your camera roll or camera.</p>`;
+}
+// Tapping a tile puts it in the big preview. Only the live take is the proof, so only it
+// has the size line under it.
+function xSel(i) {
+  const f = i ? composeExtras[i - 1] && composeExtras[i - 1].file : recorded;
+  if (!f) return;
+  composeSel = i;
+  showTake(f);
+  paintStrip();
+}
+function xDrop(i) {
+  const x = composeExtras[i]; if (!x) return;
+  if (x.thumb) try { URL.revokeObjectURL(x.thumb); } catch (e) {}
+  composeExtras.splice(i, 1);
+  if (composeSel === i + 1) { composeSel = 0; if (recorded) showTake(recorded); }
+  else if (composeSel > i + 1) composeSel--;
+  paintStrip();
+  saveExtras();
+}
+// + asks which way, in the app's own small sheet. Each button does its thing inside its own
+// tap, because a phone only opens the camera roll for a tap, not for something after one.
+function xAdd() {
+  if (composeExtras.length >= MAX_EXTRAS) return;
+  const d = $('#ask');
+  if (!d || !d.showModal) return xRoll();
+  const msg = document.createElement('p'), col = document.createElement('div');
+  msg.id = 'askmsg'; msg.textContent = 'Add a photo or video'; col.className = 'xpick';
+  const b = (t, cls, go) => { const x = document.createElement('button'); x.type = 'button'; x.textContent = t; x.className = cls;
+    x.onclick = e => { e.stopPropagation(); d.close(); if (go) go(); }; return x; };
+  col.append(b('Take photo or video', 'primary', () => openCam('extra')), b('Choose from camera roll', 'teal', xRoll), b('Cancel', '', null));
+  d.onclick = null; d.onclose = null;
+  d.replaceChildren(msg, col);
+  d.showModal();
+}
+function xRoll() { const i = $('#xfile'); if (!i) return; i.value = ''; i.click(); }
+async function xPicked(input) {
+  const fs = [...(input.files || [])];
+  input.value = '';
+  const room = MAX_EXTRAS - composeExtras.length;
+  for (const f of fs.slice(0, Math.max(0, room))) await xTake(f, true);
+  if (fs.length > room) alert(`You can add up to ${MAX_EXTRAS} extra photos or videos, so ${fs.length - room === 1 ? 'one was' : `${fs.length - room} were`} left out.`);
+}
+// One extra, from the camera or the roll. The same limits as the live take: a clip is
+// shrunk to fit when it is posted, and only one that cannot be shrunk and is already over
+// the limit is turned away, now rather than at Post.
+async function xTake(f, quietFull) {
+  if (!f || !f.size) return;
+  if (composeExtras.length >= MAX_EXTRAS) return quietFull ? null : alert(`You can add up to ${MAX_EXTRAS} extra photos or videos.`);
+  const pic = isPic(f);
+  if (!pic && !/^video\//.test(f.type || '') && !/\.(mp4|mov|webm|m4v)$/i.test(f.name || '')) return alert("That one isn't a photo or a video.");
+  if (!pic && f.size > MAX_MB * 1048576 && typeof VideoEncoder === 'undefined') return alert(tooBig(f.size));
+  if (!$('#xstrip')) return;               // the Post screen went away while this was picked
+  composeExtras.push(xItem(f, pic ? 'photo' : 'video'));
+  paintStrip();
+  saveExtras();
+}
+// Written to the phone beside the kept take, so a form that is lost and comes back still
+// has them.
+async function saveExtras() {
+  const r = recorded; if (!r) return;
+  const t = await keptTake(); if (!t || recorded !== r) return;
+  t.extras = xKeep();
+  try { takeTx('readwrite', st => st.put(t, 'last')).catch(() => {}); } catch (e) {}
+}
 // With a take on the screen, the buttons that went to get one become one link to do it again.
 function paintTakeBtns() {
   const r = $('#recbtn'), ph = $('#photobtn');
+  paintStrip();
   if (!r) return;
   const have = !!recorded;
   r.textContent = have ? 'Retake' : 'Record';
@@ -10690,6 +10897,10 @@ async function signReports(rows, full = false) {
     r.thumb = still ? still.url : ''; if (clip) r.url = clip.url;
   }
   for (const r of old) r.thumb = r.thumb || (IMG_PATH.test(r.path) ? r.url : '');
+  // A post's extras, for whichever is open: every one of them is part of what was reported.
+  const xs = [];
+  if (full) for (const r of rows) if (r.what === 'post') { r.xs = asExtras(r.extras); xs.push(...r.xs); }
+  if (xs.length) try { await signProof([{extras: xs}]); } catch (e) {}
   if (S.reports || S.report) render();
 }
 const CHAT_ICON = '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M20.5 12a8 8 0 0 1-8.5 8 9 9 0 0 1-3.6-.7L4 20.5l1.3-4a8.2 8.2 0 0 1-.8-3.6 8 8 0 0 1 8-8 8 8 0 0 1 8 7.1z"/></svg>';
@@ -10759,12 +10970,16 @@ function reportView(id) {
     ? (IMG_PATH.test(r.path || '') ? `<img class="rmedia" alt=""${r.gone ? ' onerror="this.remove()"' : ''}${r.url ? ` src="${esc(r.url)}"` : ''}>`
       : `<video class="rmedia" controls playsinline preload="metadata"${r.gone ? ' onerror="this.remove()"' : ''}${r.thumb ? ` poster="${esc(r.thumb)}"` : ''}${r.url ? ` src="${esc(r.url)}"` : ''}></video>`)
     : r.what === 'user' ? '' : `<div class="rwords">${esc(r.caption || r.body || '')}</div>`;
+  // The extras that went with it, after the take, the way the post showed them.
+  const xmedia = (r.xs || []).map(e => e.kind === 'photo'
+    ? `<img class="rmedia" alt=""${e.url ? ` src="${esc(e.url)}"` : ''} onerror="this.remove()">`
+    : `<video class="rmedia" controls playsinline preload="metadata"${e.poster ? ` poster="${esc(e.poster)}"` : ''}${e.url ? ` src="${esc(e.url)}"` : ''}></video>`).join('');
   const reps = (r.reporters || []).map(x => `<div class="rrep"><div class="rline"><b>${reporterName(x)}</b><em>${esc(ago(Date.parse(x.at)))} ago</em>${reasonChip(x.reason)}</div>
       ${x.details ? `<p>${esc(x.details)}</p>` : ''}</div>`).join('');
   const strikes = `<span class="pill ${r.strikes ? 'bad' : ''}">${r.strikes ? `${r.strikes} of 3 strikes` : 'No strikes'}</span>`;
   return head + `${open && at >= 0 ? `<span class="muted">${at + 1} of ${R.open.length}</span>` : ''}</div>
     <div class="card rrev">
-      ${r.gone ? `<p class="rgone">The original was deleted. This is the copy saved when it was reported.</p>` : ''}${media}
+      ${r.gone ? `<p class="rgone">The original was deleted. This is the copy saved when it was reported.</p>` : ''}${media}${xmedia}
       ${open && r.hidden ? `<div class="ramber">Hidden from ${where} while you decide</div>` : ''}
       <div class="rwho">${av(u)}<div class="grow"><b>${esc(r.poster_name || 'Deleted account')}</b>
         <em>${r.poster_username ? `@${esc(r.poster_username)}` : ''}${r.group_name ? ` · ${esc(r.group_name)}` : ''}${r.posted_at ? ` · ${esc(stamp(r.posted_at))}` : ''}</em></div>
@@ -10955,6 +11170,8 @@ function navDown(e) {
   if (e.target.closest('.stories, input, textarea, [contenteditable]')) return;
   // Across a line in a conversation is a reply. Back is still there from the edge.
   if (e.target.closest('#msgs .m') && e.clientX > 24) return;
+  // Across a post's extras is the next one. Back is still there from the edge.
+  if (e.target.closest('.car .track') && e.clientX > 24) return;
   if (still() || !backAction()) return;
   document.documentElement.classList.add('grabbing');   // the layer exists before the first move
   nav = {x: e.clientX, y: e.clientY, last: e.clientX, lt: performance.now(), v: 0, live: false};
@@ -11036,6 +11253,7 @@ let oneNav = null, oneAnim = null, oneSwiped = false;
 function oneDown(e) {
   if (oneNav || still() || $('#one').hidden || $('#dlg').open) return;
   if (e.target.closest('input, textarea, [contenteditable]')) return;
+  if (e.target.closest('.car .track') && e.clientX > 24) return;
   document.documentElement.classList.add('grabbing');
   oneNav = {x: e.clientX, y: e.clientY, last: e.clientX, lt: performance.now(), v: 0, live: false};
 }
@@ -11679,7 +11897,7 @@ const takeTx = (mode, run) => new Promise((res, rej) => {
 });
 function keepTake(f) {
   const m = me(); if (!m || !self.indexedDB) return;
-  try { takeTx('readwrite', st => st.put({uid: m.id, gid: postFor, day: today(), at: Date.now(), file: f, form: {}}, 'last')).catch(() => {}); } catch (e) {}
+  try { takeTx('readwrite', st => st.put({uid: m.id, gid: postFor, day: today(), at: Date.now(), file: f, form: {}, extras: xKeep()}, 'last')).catch(() => {}); } catch (e) {}
 }
 function forgetTake() { try { if (self.indexedDB) takeTx('readwrite', st => st.delete('last')).catch(() => {}); } catch (e) {} }
 // A post has taken the take: it is let go of everywhere, on the phone, in memory and on the
@@ -11687,6 +11905,7 @@ function forgetTake() { try { if (self.indexedDB) takeTx('readwrite', st => st.d
 function handOff() {
   clearTimeout(formT); formT = null;
   recorded = null; camAt = 0;
+  clearExtras();
   dropTake();
   forgetTake();
 }
@@ -11709,12 +11928,14 @@ function keepForm(f) {
     const fd = new FormData(f);
     t.gid = postFor;
     t.form = {amount: fd.get('amount') ?? '', metric: fd.get('metric') || '', caption: fd.get('caption') || '', onprofile: !!fd.get('onprofile')};
+    t.extras = xKeep();
     try { takeTx('readwrite', st => st.put(t, 'last')).catch(() => {}); } catch (e) {}
   }, 300);
 }
 // A take back on the form, the way camPicked() puts a new one there.
 function takeBack(f) {
   recorded = f;
+  composeSel = 0;
   showTake(f);
   paintTakeBtns();
   sizeLine(f);
@@ -11737,6 +11958,14 @@ async function restoreTake() {
   if (v.onprofile && f.onprofile) f.onprofile.checked = true;
   takeBack(file);
   const kept = $('#kept'); if (kept) kept.hidden = false;
+  // Its extras with it, each a fresh copy for the same reason as the take.
+  if (Array.isArray(t.extras) && !composeExtras.length) {
+    for (const x of t.extras.slice(0, MAX_EXTRAS)) {
+      const b = x && (x.kind === 'photo' || x.kind === 'video') && await clipBytes(x.file);
+      if (b && recorded === file) composeExtras.push(xItem(new File([b], x.file.name || (x.kind === 'photo' ? 'extra.jpg' : 'extra.mp4'), {type: x.file.type || (x.kind === 'photo' ? 'image/jpeg' : 'video/mp4')}), x.kind));
+    }
+    paintStrip();
+  }
 }
 // After a reload, the form comes back by itself with the take on it, as long as nothing
 // else is in front.
@@ -11751,7 +11980,7 @@ async function offerTake() {
 function letGo() {
   if (!recorded || posting || !$('#dlg').open || !$('#takeprev')) return true;
   if (!confirm('Discard this clip? You would have to record it again.')) return false;
-  recorded = null; forgetTake();
+  recorded = null; forgetTake(); clearExtras();
   return true;
 }
 
@@ -12910,7 +13139,7 @@ function phoneCam(what = 'post', photo = false) {
   // button. Either way it opens facing you; the camera's flip button turns it around.
   // A phone that ignores the hint opens its camera anyway; a desktop ignores it entirely
   // and offers the files, which is why what comes back is checked rather than trusted.
-  i.accept = pic || photo ? 'image/*' : 'video/*';
+  i.accept = what === 'extra' ? 'image/*,video/*' : pic || photo ? 'image/*' : 'video/*';
   i.setAttribute('capture', 'user');
   i.click();
 }
@@ -12941,6 +13170,7 @@ async function camPicked(input) {
   if (!f) return;                          // backed out of the camera without taking one
   if (camFor === 'avatar') return openCrop(f, 'cam');
   if (camFor === 'story') { camFor = 'post'; return storyFrom(f); }
+  if (camFor === 'extra') { camFor = 'post'; return xTake(f); }
   // Proof is recorded now or it is not proof. A phone that honours `capture` never offers
   // the roll, but not all of them do and no desktop does, so the take is checked rather
   // than trusted: anything written before the camera was opened came from somewhere else.
@@ -12958,6 +13188,7 @@ async function camPicked(input) {
   // Proof has no time limit: it is as long as the thing being proved. A very long one is
   // brought down to fit when it is posted (convertClip), not turned away here.
   recorded = f;
+  composeSel = 0;
   keepTake(f);
   // Straight from the camera to the Post screen: + opened the camera with nothing behind it,
   // so this is where the screen is put up, take and all. A retake lands on the one already open.
@@ -13357,12 +13588,26 @@ async function flushOutbox() {
           row.store = 'r2';
           await outPut(row);
         }
+        // Its extras, each once. One whose bytes are gone is left off rather than holding
+        // up the take, which is the part that counts.
+        const ups = [];
+        for (const x of row.extras || []) {
+          if (!x.up && !noExtrasCol) {
+            const b = await clipBytes(x.file);
+            if (!b) continue;
+            const pb = x.kind === 'video' ? await clipBytes(x.poster) : null;
+            const blob = new Blob([b], {type: x.file.type || (x.kind === 'photo' ? 'image/jpeg' : 'video/mp4')});
+            x.up = extraRow(x, await putFile({group_id: row.post.group_id}, blob, () => {}, pb ? new Blob([pb], {type: 'image/jpeg'}) : null));
+            await outPut(row);
+          }
+          if (x.up) ups.push(x.up);
+        }
         // An insert can land while its answer is lost on the way back, and the next try
         // would post it twice. The file's path is unique to this clip, so ask first.
         const {data: already} = await sb.from('posts').select('id').eq('video_path', row.upPath).limit(1);
         if (!already || !already.length) {
-          const {error} = await sb.from('posts').insert({...row.post, video_path: row.upPath,
-            ...(row.store === 'r2' ? {video_store: 'r2'} : {})});
+          const {error} = await insertPost({...row.post, video_path: row.upPath,
+            ...(row.store === 'r2' ? {video_store: 'r2'} : {})}, ups);
           if (error) throw error;
         }
         await outDel(row.id);
@@ -13387,7 +13632,7 @@ async function flushOutbox() {
 // Put one by. The day it was recorded for is kept with it: a clip that finally goes up on
 // Tuesday was still Monday's proof, and posting it as Tuesday's would be a lie about both
 // days.
-async function queuePost(post, file, upPath = null, poster = null) {
+async function queuePost(post, file, upPath = null, poster = null, extras = []) {
   // The bytes, not the camera's file. On iOS what the camera hands back points at a file
   // the system is free to delete once the app is closed: the pointer survives in
   // IndexedDB, the clip behind it does not, and the outbox is left holding a name.
@@ -13396,7 +13641,15 @@ async function queuePost(post, file, upPath = null, poster = null) {
   // Its still too, for the same reason, so it goes up beside the clip when the clip does.
   let still = null;
   try { if (poster) still = new Blob([await poster.arrayBuffer()], {type: 'image/jpeg'}); } catch (e) {}
-  await outAdd({post, file: keep, at: Date.now(), ...(still ? {poster: still} : {}), ...(upPath ? {upPath, store: 'r2'} : {})});
+  // Its extras wait with it, each read into memory the same way. One already up is not sent again.
+  const xs = [];
+  for (const x of extras || []) {
+    let b = x.file, pb = x.poster || null;
+    try { b = new Blob([await x.file.arrayBuffer()], {type: x.file.type || (x.kind === 'photo' ? 'image/jpeg' : 'video/mp4')}); } catch (e) {}
+    try { if (pb) pb = new Blob([await pb.arrayBuffer()], {type: 'image/jpeg'}); } catch (e) {}
+    xs.push({file: b, kind: x.kind, poster: pb, w: x.w || 0, h: x.h || 0, dur: x.dur || 0, up: x.up || null});
+  }
+  await outAdd({post, file: keep, at: Date.now(), ...(still ? {poster: still} : {}), ...(upPath ? {upPath, store: 'r2'} : {}), ...(xs.length ? {extras: xs} : {})});
   await readOutbox();
   render();
 }
@@ -13567,12 +13820,51 @@ function sendStatus(text, pct) {
   el.hidden = false;
   el.innerHTML = `<span class="spin" aria-hidden="true"></span><b>${esc(text)}</b><i style="--w:${Math.max(2, Math.min(100, pct || 0))}%"></i>`;
 }
+// What a post says about one extra once it is up.
+const extraRow = (x, key) => ({key, kind: x.kind, ...(x.w && x.h ? {w: x.w, h: x.h} : {}), ...(x.dur ? {dur: x.dur} : {})});
+// How big a picture or a clip is, and how long a clip runs, read off the file itself.
+function mediaInfo(f) {
+  return new Promise(res => {
+    const pic = isPic(f), u = URL.createObjectURL(f), el = pic ? new Image() : document.createElement('video');
+    let t = null;
+    const done = o => { clearTimeout(t); if (!pic) unloadVideo(el); try { URL.revokeObjectURL(u); } catch (e) {} res(o); };
+    t = setTimeout(() => done({}), 8000);
+    el.onerror = () => done({});
+    if (pic) el.onload = () => done({w: el.naturalWidth, h: el.naturalHeight});
+    else {
+      el.muted = true; el.preload = 'metadata';
+      el.onloadedmetadata = () => done({w: el.videoWidth, h: el.videoHeight,
+        ...(isFinite(el.duration) && el.duration > 0 ? {dur: Math.round(el.duration * 10) / 10} : {})});
+    }
+    el.src = u;
+  });
+}
+// A post with extras, written so that a database that does not have them yet (schema v69)
+// still takes the post: the live take goes up alone, the extras' files are let go of, and
+// that is said once on this phone. Resolves to what an insert resolves to.
+let noExtrasCol = false;
+const missingExtras = e => !!e && (e.code === 'PGRST204' || e.code === '42703') && /extras/.test(`${e.message || ''} ${e.details || ''}`);
+async function insertPost(row, xs) {
+  if (xs && xs.length && !noExtrasCol) {
+    const r = await sb.from('posts').insert({...row, extras: xs});
+    if (!r.error || !missingExtras(r.error)) return r;
+    noExtrasCol = true;
+    extrasNote();
+  }
+  if (xs && xs.length) media('delete', {paths: xs.flatMap(x => x.kind === 'video' ? [x.key, POSTER(x.key)] : [x.key])}).catch(() => {});
+  return sb.from('posts').insert(row);
+}
+function extrasNote() {
+  try { if (localStorage.getItem('quota.extrasNote')) return; localStorage.setItem('quota.extrasNote', '1'); } catch (e) {}
+  setTimeout(() => alert('Your post went up with your live take. Extra photos and videos aren\'t switched on yet, so they were left off this time.'), 0);
+}
 async function sendPost(f, gid) {
   // Taken the moment Post is tapped. Compressing and uploading can run past midnight, and
   // a clip that finally lands at 00:04 was still done yesterday — reading the date after
   // the upload is how a finished day turns into a missed one.
   const day = today();
   const fd = new FormData(f), picked = recorded;
+  const extras = noExtrasCol ? [] : xKeep();   // taken now, like the take: the form lets go of both
   // There is no other way in any more: the form has no file input, so proof is whatever
   // the camera last handed back and nothing else.
   if (!picked || !picked.size) return alert('Record your proof first \u2014 tap Record.');
@@ -13607,6 +13899,7 @@ async function sendPost(f, gid) {
   handOff();
   sendStatus(`Posting ${what}`, 0);
   let key = null;                          // once the file is up, where it went
+  let ups = [];                            // and the extras that went up beside it
   let poster = null;                       // its still, kept for the outbox if the upload fails
 
   // Shrink first, then check the size. A clip the camera recorded too big for the bucket
@@ -13620,7 +13913,21 @@ async function sendPost(f, gid) {
   catch (e) { video = picked; }            // the original goes as it is rather than not at all
   // Still too big to send (a phone that cannot re-encode, or an extraordinarily long clip):
   // the take goes back on the phone rather than being lost, and opening the form brings it.
-  if (video.size > MAX_MB * 1048576) { posting = false; sendStatus(null); recorded = picked; keepTake(picked); return alert(tooBig(video.size)); }
+  if (video.size > MAX_MB * 1048576) { posting = false; sendStatus(null); recorded = picked; composeExtras = extras.map(x => xItem(x.file, x.kind)); keepTake(picked); return alert(tooBig(video.size)); }
+  // The extras get the same treatment, one at a time. One that still will not fit is left
+  // off rather than holding up the post: it was never the proof.
+  const ready = [];
+  let left = 0;
+  for (let i = 0; i < extras.length; i++) {
+    const of = `${i + 2} of ${extras.length + 1}`;
+    sendStatus(`Preparing ${of}…`, 50);
+    let xf;
+    try { xf = await shrink(extras[i].file, p => sendStatus(`Compressing ${of}… ${Math.round(p * 100)}%`, 50)); }
+    catch (e) { xf = extras[i].file; }
+    if (!xf || !xf.size || xf.size > MAX_MB * 1048576) { left++; continue; }
+    const poster = extras[i].kind === 'video' ? await grabPoster(xf) : null;
+    ready.push({file: xf, kind: extras[i].kind, poster, ...(await mediaInfo(xf))});
+  }
 
   sendStatus('Uploading…', 50);
   // The whole post is put together before anything is sent, so a clip that ends up in the
@@ -13654,13 +13961,19 @@ async function sendPost(f, gid) {
     for (; at < sends.length; at++) {
       const x = sends[at], span = 47 / sends.length, base = 50 + span * at;
       const to = sends.length > 1 ? ` to ${x.name}` : '';
-      key = null;
+      key = null; ups = [];
       key = await putFile({group_id: x.gid}, video, (sent, total, rate) => {
         const pct = Math.round(sent / total * 100);
         sendStatus(`Uploading${to}… ${pct}% · ${mb(sent)} of ${mb(total)} MB${rate ? ` · ${rate.toFixed(1)} MB/s` : ''}`, base + pct / 100 * span);
       }, poster);
+      // Each extra goes up beside the take, in the same group's folder, so the people who
+      // can watch the take can watch them and nobody else can.
+      for (let j = 0; j < ready.length; j++) {
+        sendStatus(`Uploading${to}… ${j + 2} of ${ready.length + 1}`, base + span);
+        ups.push(extraRow(ready[j], await putFile({group_id: x.gid}, ready[j].file, () => {}, ready[j].poster)));
+      }
       sendStatus(`Posting${to}…`, base + span);
-      await q(sb.from('posts').insert({...x.row, video_path: key, video_store: 'r2'}));
+      await q(insertPost({...x.row, video_path: key, video_store: 'r2'}, ups));
     }
   } catch (e) {
     posting = false; sendStatus(null);
@@ -13670,7 +13983,8 @@ async function sendPost(f, gid) {
     // than sending it again under a new name.
     // A file too big for the bucket will never go, and waiting would only hide that.
     if (e.status === 413 || /maximum allowed size|too big/i.test(String(e.message || ''))) { recorded = picked; return alert(friendlyError(e)); }
-    for (let i = at; i < sends.length; i++) await queuePost(sends[i].row, video, i === at ? key : null, poster);
+    for (let i = at; i < sends.length; i++) await queuePost(sends[i].row, video, i === at ? key : null, poster,
+      ready.map((r, j) => ({...r, up: i === at && ups[j] ? ups[j] : null})));
     render();
     if (e.offline || navigator.onLine === false) return alert('No connection, so that is saved on your phone and will go up on its own when you are back.');
     if (!e.shown) alert(`${friendlyError(e)} It is saved on your phone, under Waiting to send.`);
@@ -13678,6 +13992,7 @@ async function sendPost(f, gid) {
   }
   posting = false; sendStatus(null);
   buzz('success');
+  if (left) toast(left === 1 ? 'One extra was too big, so it was left off.' : `${left} extras were too big, so they were left off.`);
   await load(); if (S.open) openGroup(gid); else scrollTo(0, 0);
   flushOutbox();                           // the network is plainly up; take anything waiting with it
   // The post that finished the day is worth offering to say something about. The one after
@@ -13887,6 +14202,7 @@ async function delPost(id, ask = 'Delete this post?') {
   // review, keeps its file too: that is what the moderators look at.
   if (!(await delRow('posts', id))) { reviewStop({review: true}); return load(); }
   await dropFiles(p.store, 'proof', isPhoto(p) ? [p.path] : [p.path, POSTER(p.path)]);
+  if (p.extras && p.extras.length) await dropFiles('r2', 'proof', extraFiles(p));   // extras are always on R2
   load();
 }
 // A comment can be liked, the same gesture as liking the post it sits under, and whoever
