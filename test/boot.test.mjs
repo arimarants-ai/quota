@@ -3388,6 +3388,7 @@ await withPage(SIGNED_IN, async page => {
   check('  carrying everything the profile used to', /Edit profile/i.test(set) && /Profile groups/i.test(set)
     && /Dark mode/i.test(set) && /Notifications/i.test(set) && /Change password/i.test(set)
     && /Email/.test(set) && /ari@example\.com/.test(set) && /Log out/i.test(set), set);
+  check('  and no lock screen countdown switch on the web', !/Lock screen countdown/.test(set), set);
   // Follow Quota sits straight after Support and before Log out: three logos, each its own link
   // out of the app to the exact profile, and nothing behind the words themselves.
   const follow = await page.evaluate(() => {
@@ -7811,6 +7812,43 @@ await withNative({ ...SIGNED_IN, wheel: false }, async page => {
   await page.evaluate(() => { dlg(); __native.quota = []; return logout(); });
   await page.waitForTimeout(300);
   check('  logging out tells the widget nobody is signed in', (await q()).some(x => x.fn === 'setWidget' && x.a.signedIn === false));
+});
+
+// The lock screen countdown can be switched off, on this phone, from Settings. Off ends the
+// card at once with no celebration and drops the token even with no card known to this run;
+// on asks again straight away.
+await withNative({ ...SIGNED_IN, wheel: false, keepDeletes: ['live_activity_tokens'] }, async page => {
+  await page.waitForTimeout(1600);
+  await page.evaluate(() => { S.totals = S.totals.filter(t => !(t.u === 'u1' && t.d === today()));
+    S.posts = S.posts.filter(p => !(p.userId === 'u1' && p.day === today())); openSettings(); });
+  await page.waitForTimeout(400);
+  const row = page.locator('#app .li:has-text("Lock screen countdown")');
+  check('the native app has a lock screen countdown switch, on to begin with', await row.count() === 1
+    && await row.locator('.sw.on').count() === 1 && /On\. Counts down to midnight on your lock screen until you've posted\./.test(await row.innerText()));
+  check('  directly under Notifications', await page.evaluate(() => {
+    const rows = [...document.querySelectorAll('#app .li')].map(r => r.textContent);
+    const n = rows.findIndex(t => /Notifications/.test(t));
+    return n >= 0 && /Lock screen countdown/.test(rows[n + 1] || '');
+  }));
+  await page.evaluate(() => { __native.quota = []; self.__kept = []; });
+  await row.click();
+  await page.waitForTimeout(300);
+  const off = await page.evaluate(() => ({ saved: localStorage.getItem('quota.countdown'), quota: __native.quota, kept: self.__kept }));
+  check('  turning it off saves it on this phone and moves the switch', off.saved === 'off' && await row.locator('.sw.on').count() === 0
+    && /Off\. Nothing shows on your lock screen\. You'll still get your normal reminders\./.test(await row.innerText()), JSON.stringify(off));
+  check('  ends any card at once, without the done celebration', off.quota.some(x => x.fn === 'endCountdown' && x.a.done === false), JSON.stringify(off.quota));
+  check('  and drops the token on the server, even with no card known to this run',
+    off.kept.some(x => x.t === 'live_activity_tokens' && x.user_id === 'u1'), JSON.stringify(off.kept));
+  await page.evaluate(() => { __native.quota = []; const d = new Date(); d.setHours(22, 30, 0, 0); syncPhone(d); });
+  check('  while off, 10:30pm with a quota owed starts no card', !(await page.evaluate(() => __native.quota)).some(x => x.fn === 'startCountdown'));
+  // Back on, late with something owed: the card comes up now, not at some later tick.
+  await page.evaluate(() => { __native.quota = []; const real = syncPhone; self.__synced = 0;
+    syncPhone = (d) => { self.__synced++; const t = new Date(); t.setHours(22, 35, 0, 0); return real(d || t); }; });
+  await row.click();
+  await page.waitForTimeout(300);
+  const on = await page.evaluate(() => ({ saved: localStorage.getItem('quota.countdown'), synced: self.__synced, quota: __native.quota }));
+  check('  turning it on saves it, moves the switch and syncs at once', on.saved === 'on' && on.synced >= 1 && await row.locator('.sw.on').count() === 1, JSON.stringify(on));
+  check('    which starts the card when it is already late and something is owed', on.quota.some(x => x.fn === 'startCountdown'), JSON.stringify(on.quota));
 });
 
 await withNative(SIGNED_IN, async page => {

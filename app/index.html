@@ -2235,7 +2235,7 @@ if (typeof supabase === 'undefined') {
 // Kept in step with VERSION in sw.js, and checked by test/static.test.mjs. It is what
 // answers "which build is this phone actually running", which is the first thing worth
 // knowing about a fault that only happens on somebody's own device.
-const BUILD = 'quota-v196';
+const BUILD = 'quota-v197';
 const SUPABASE_URL = 'https://txvjakpeyfnzigtsvmja.supabase.co';
 const SUPABASE_KEY = 'eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBhYmFzZSIsInJlZiI6InR4dmpha3BleWZuemlndHN2bWphIiwicm9sZSI6ImFub24iLCJpYXQiOjE3ODgyOTgzMDgsImV4cCI6MjEwMzg3NDMwOH0.W5YleWkxqjWFN-V9THtpO7Jcwy6LalqIYyAblXjkb9c';
 // Max video size. 50 MB is the hard cap on Supabase's free plan (verified: 50 MB uploads, 51 MB rejected).
@@ -8157,6 +8157,7 @@ const SICON = {
   people: '<circle cx="9" cy="8" r="3.5"/><circle cx="17" cy="9" r="2.5"/><path d="M3 19c0-3.3 2.7-5 6-5s6 1.7 6 5M15 15c2.8 0 5 1.3 5 4"/>',
   moon: '<path d="M21 12.8A9 9 0 1 1 11.2 3a7 7 0 0 0 9.8 9.8z"/>',
   bell: '<path d="M18 8a6 6 0 1 0-12 0c0 7-3 8-3 8h18s-3-1-3-8M13.7 21a2 2 0 0 1-3.4 0"/>',
+  clock: '<circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/>',
   lock: '<rect x="4" y="10.5" width="16" height="10" rx="1.5"/><path d="M8 10.5V7a4 4 0 0 1 8 0v3.5"/>',
   shield: '<path d="M12 3l7 3v6c0 4.5-3 7.6-7 9-4-1.4-7-4.5-7-9V6z"/><path d="M9.5 12.2l1.8 1.8 3.4-3.6"/>',
   doc: '<path d="M14 3H7a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2V8z"/><path d="M14 3v5h5M9 13h6M9 17h4"/>',
@@ -8222,6 +8223,10 @@ function settingsView() {
         : 'People can see when you\u2019ve read their messages', sw(!m.hide_seen), 'toggleSeen()')}
       ${srow('bell', 'Notifications', PUSHSUB[S.push] || '', pushable ? sw(pushOn) : S.push === 'checking' ? '' : '<span class="go"></span>',
         pushable ? (pushOn ? 'disablePush()' : 'enablePush()') : '')}
+      ${plug('Quota') ? srow('clock', 'Lock screen countdown', !countdownOn()
+        ? "Off. Nothing shows on your lock screen. You'll still get your normal reminders."
+        : cardRefused === 'off' ? 'Turned off for Quota on this phone. Settings \u2192 Quota \u2192 Live Activities puts it back.'
+        : "On. Counts down to midnight on your lock screen until you've posted.", sw(countdownOn()), 'toggleCountdown()') : ''}
     </div>
     ${pushable ? `<div class="pushabout"><p class="muted">A switch covering five different things has to say which five. You will hear about:</p>
       <ul class="about">${PUSHABOUT.map(x => `<li>${esc(x)}</li>`).join('')}</ul>
@@ -11812,6 +11817,16 @@ if (NATIVE) { checkCam(); plug('App')?.addListener('resume', checkCam); }
 // own token (supabase/functions/liveactivity), which this hands on to the server.
 const LAST_CALL = 22 * 60 + 15;
 let phoneSaid = '', countdownSaid = '';
+// The countdown can be switched off in Settings, on this phone only: a card belongs to the
+// phone it is on. On unless switched off. Off covers the card and the louder alerts that
+// ride on it; the ordinary reminders are the Notifications switch's.
+const COUNTDOWN = 'quota.countdown';
+const countdownOn = () => { try { return localStorage.getItem(COUNTDOWN) !== 'off'; } catch (e) { return true; } };
+// Whether a card is wanted: something due today, not done, past 10:15, and not switched off.
+const wantCard = (due, done, late, on) => !!(on && due && !done && late);
+// What the phone answered the last time a card was asked for: 'off' is iOS itself refusing,
+// Live Activities turned off for Quota in the phone's own Settings.
+let cardRefused = '';
 const tonight = (now = new Date()) => { const d = new Date(now); d.setHours(24, 0, 0, 0); return d.getTime(); };
 // How loud the end of a day still owed is, from the minutes left to midnight: 1 from 20:00,
 // 2 from 22:15, 3 from 23:00, 4 from 23:30, 5 from 23:55, 0 otherwise. The same numbers as
@@ -11827,7 +11842,7 @@ function quotaStage(now = new Date()) {
 let card = null, cardSays = null;
 function saveCard() {
   const m = me();
-  if (!card || !cardSays || !m || !m.username) return;
+  if (!card || !cardSays || !m || !m.username || !countdownOn()) return;
   let tz = null; try { tz = Intl.DateTimeFormat().resolvedOptions().timeZone || null; } catch (e) {}
   sb.from('live_activity_tokens').upsert({activity_id: card.id, user_id: m.id, token: card.token,
     deadline: new Date(card.deadline * 1000).toISOString(), day: today(), tz, state: cardSays,
@@ -11899,7 +11914,7 @@ function syncPhone(now = new Date()) {
   // A goal done in any group today is the day done, for the card as for the widgets and the
   // streak: it never comes up after that, and goes the moment it happens.
   const doneToday = t.signedIn && t.done;
-  const want = t.signedIn && t.due && !doneToday && late;
+  const want = t.signedIn && wantCard(t.due, doneToday, late, countdownOn());
   // The stage is in what is compared, so an open app moves the card on at each one.
   const next = want ? `on ${said} ${quotaStage(now)}` : doneToday ? 'done' : 'off';
   if (next === countdownSaid) return;
@@ -11908,7 +11923,12 @@ function syncPhone(now = new Date()) {
   if (want) {
     cardSays = {streak: t.streak, unit: t.unit, left: t.left, crew: t.crew};
     Q.startCountdown({deadline: tonight(now) / 1000, ...cardSays})
-      .then(r => r && r.started === false && console.error('Countdown not started', r.reason)).catch(e => console.error('Countdown', e));
+      .then(r => {
+        const was = cardRefused;
+        cardRefused = r && r.started === false ? String(r.reason || '') : '';
+        if (r && r.started === false) console.error('Countdown not started', r.reason);
+        if (was !== cardRefused && S.settings) render();
+      }).catch(e => console.error('Countdown', e));
     saveCard();
   } else {
     Q.endCountdown({done: doneToday, streak: t.streak || 0}).catch(e => console.error('Countdown', e));
@@ -11917,6 +11937,21 @@ function syncPhone(now = new Date()) {
     // late in the evening, when a card started by an earlier run of the app may still be up.
     if (was.startsWith('on') || (doneToday && late)) dropCard();
   }
+}
+// The Settings switch. Off ends whatever card is up at once, with no celebration, and tells
+// the server to forget the token, even when this run of the app never started one: a card
+// from an earlier run may still be on the lock screen. On asks again straight away, so a
+// card turned on at 10:40 with something owed shows now.
+function toggleCountdown() {
+  const Q = plug('Quota'), on = !countdownOn();
+  try { localStorage.setItem(COUNTDOWN, on ? 'on' : 'off'); } catch (e) {}
+  if (on) syncPhone();
+  else {
+    if (Q) Q.endCountdown({done: false}).catch(e => console.error('Countdown', e));
+    card = null; cardSays = null; countdownSaid = 'off';
+    dropCard();
+  }
+  render();
 }
 // Tapping the countdown or the widget after 10:15 opens Quota on the form to record. The
 // link can arrive while the app is still coming back from the background or still loading,
@@ -14593,6 +14628,11 @@ if (location.hash === '#test') {
     S.totals = was;
   }
   console.assert(streak(g, 'zzz') === 0, 'no posts, no streak');
+  // The lock screen card: wanted only when due, not done, past 10:15, and switched on.
+  console.assert(wantCard(true, false, true, true) && !wantCard(false, false, true, true) && !wantCard(true, true, true, true)
+    && !wantCard(true, false, false, true), 'a card is wanted only when owed late in the day');
+  console.assert([true, false].every(due => [true, false].every(dn => [true, false].every(late => !wantCard(due, dn, late, false)))),
+    'switched off, a card is never wanted');
   // The invite text: the person first, what the group does, and nothing about who else is in it.
   console.assert(doesLine([{metric: 'pushups', target: 50}]) === '50 pushups a day', 'one quota reads as a day of it');
   console.assert(doesLine([{metric: 'pushups', target: 50}, {metric: 'situps', target: 20}]) === '50 pushups and 20 situps a day', 'two join with and');
