@@ -25,7 +25,7 @@ catch { console.log('SKIP: boot tests need playwright (npx playwright install --
 
 const STUB = await readFile(join(HERE, 'stub-supabase.js'), 'utf8');
 const LIB = '**/vendor/**/supabase.js';
-const TYPES = { '.html': 'text/html', '.js': 'text/javascript', '.json': 'application/json', '.png': 'image/png', '.svg': 'image/svg+xml', '.jpg': 'image/jpeg', '.mp4': 'video/mp4' };
+const TYPES = { '.html': 'text/html', '.js': 'text/javascript', '.json': 'application/json', '.png': 'image/png', '.svg': 'image/svg+xml', '.jpg': 'image/jpeg', '.mp4': 'video/mp4', '.webp': 'image/webp' };
 
 // Playwright's request interception suppresses xhr.upload.onprogress, so an upload
 // answered by route.fulfill() reports nothing and would prove nothing. Instead the stub's
@@ -7065,6 +7065,59 @@ await withPage({ ...NO_WHEEL, samToday: true }, async page => {
   check("  and Let's go leaves the proof sheet open", await page.locator('.tour').count() === 0 && /Post proof/.test(await page.locator('#dlg[open]').innerHTML().catch(() => '')));
 });
 
+// Back, and the box always whole: at an iPhone SE's height and a 15 Pro Max's, with their
+// status bar and home indicator stood in for (a desktop browser has no safe areas of its own).
+for (const [label, vp, sat, sab] of [['SE', {width: 375, height: 667}, 20, 0], ['Pro Max', {width: 430, height: 932}, 59, 34]]) {
+  await withPage({ ...NO_WHEEL, samToday: true }, async page => {
+    await page.setViewportSize(vp);
+    await page.addStyleTag({ content: `.tour .tsafe{padding:${sat}px 0 ${sab}px !important}` });
+    await settle(page);
+    await page.evaluate(() => startTour());
+    const state = () => page.evaluate(() => { const t = S.tour; if (!t) return null; const box = t.lay.querySelector('.tbox'), r = box.getBoundingClientRect();
+      const bar = $('#bar').getBoundingClientRect();
+      return {title: box.querySelector('b').textContent, top: r.top, bottom: r.bottom, h: innerHeight, bar: bar.top, back: !!box.querySelector('.tback'),
+        tab: S.tab, open: S.open, sheet: $('#dlg').open, layers: document.querySelectorAll('.tour').length, rings: document.querySelectorAll('.tour .ring').length,
+        inBody: t.lay.parentNode === document.body}; });
+    const whole = x => x && x.top >= sat + 12 - 0.5 && x.bottom <= x.h - sab - 12 + 0.5 && (x.title === 'Post proof' || x.sheet || x.bottom <= x.bar - 8 + 0.5);
+    const seen = [];
+    for (let i = 0; i < 6; i++) {
+      await page.waitForTimeout(i === 5 ? 900 : 350);
+      const x = await state();
+      seen.push(x);
+      check(`${label}: "${x && x.title}" is whole, below the status bar and clear of the bottom`, whole(x), JSON.stringify(x));
+      if (i < 5) await page.locator('.tour .next').click().catch(() => {});
+    }
+    check(`${label}:   no Back on the first step, Back on every one after`, !seen[0].back && seen.slice(1).every(x => x.back), seen.map(x => x.back).join());
+    // Back out of the sheet: it closes, and the walkthrough is on the step before, outside it.
+    await page.locator('.tour .tback').click();
+    await page.waitForTimeout(700);
+    let x = await state();
+    check(`${label}:   Back from Your turn shuts the sheet and goes back to Your crew`, x && x.title === 'Your crew' && !x.sheet && x.inBody && x.open && x.layers === 1, JSON.stringify(x));
+    check(`${label}:     still whole`, whole(x), JSON.stringify(x));
+    await page.locator('.tour .tback').click();
+    await page.waitForTimeout(500);
+    x = await state();
+    check(`${label}:   Back from Your crew goes back to the Friends tab`, x && x.title === 'Add friends' && x.tab === 'friends' && !x.open, JSON.stringify(x));
+    await page.locator('.tour .tback').click();
+    await page.waitForTimeout(500);
+    x = await state();
+    check(`${label}:   Back from Add friends goes back to the feed, to the post`, x && x.title === "Your crew's proof" && x.tab === 'feed' && whole(x), JSON.stringify(x));
+    await page.locator('.tour .tback').click();
+    await page.locator('.tour .tback').click();
+    await page.waitForTimeout(400);
+    x = await state();
+    check(`${label}:   and all the way to the start, with no Back there`, x && x.title === 'Your streak' && !x.back && x.layers === 1 && x.rings === 1, JSON.stringify(x));
+    // Forward again to the end: the sheet comes back up with the step inside it.
+    for (let i = 0; i < 5; i++) { await page.locator('.tour .next').click().catch(() => {}); await page.waitForTimeout(i === 4 ? 900 : 300); }
+    x = await state();
+    check(`${label}:   Next all the way again opens the sheet with the step in it`, x && x.title === 'Your turn' && x.sheet
+      && await page.evaluate(() => !!document.querySelector('#dlg .tour') && document.querySelectorAll('.tour').length === 1), JSON.stringify(x));
+    await page.locator('.tour .next').click();
+    await page.waitForTimeout(200);
+    check(`${label}:   and nothing of it is left behind at the end`, await page.locator('.tour').count() === 0 && !(await page.evaluate(() => S.tour)));
+  });
+}
+
 // Once v55 is run, the account says whether the walkthrough is owed, not the phone. An
 // account that has never seen it and is in a group gets it on load, with no invite sheet
 // having closed: the installed app, opened after joining from a link in Safari.
@@ -7757,12 +7810,25 @@ for (const [platform, theme] of [['ios', 'light'], ['android', 'dark']]) {
     check(`${platform}: then the last step of setup is the widgets`, /You're all set/.test(txt)
       && /Add our widgets to stay on track\. Your streak and what's left today, right on your home screen and lock screen\./.test(txt), txt);
     check(`${platform}:   with a check at the top`, await page.locator('#dlg .wsetup .tick svg').count() === 1);
-    const img = await page.evaluate(() => { const i = document.querySelector('#dlg .wprev img'); return i && {src: i.getAttribute('src'), w: i.naturalWidth}; });
-    await page.waitForFunction(() => { const i = document.querySelector('#dlg .wprev img'); return i && i.complete; }, null, { timeout: 4000 }).catch(() => {});
-    check(`${platform}:   a preview on the morning art for the ${theme} theme`, img && img.src === `widget/mascot-morning-${theme}.webp`
-      && await page.evaluate(() => document.querySelector('#dlg .wprev img').naturalWidth > 0), JSON.stringify(img));
-    check(`${platform}:   with a streak and the line of the day on it`, await page.evaluate(() =>
-      /\d+/.test(document.querySelector('#dlg .wprev b').textContent) && document.querySelector('#dlg .wprev em').textContent === lineOfDay().line));
+    // The widgets as they really are, every size, on the iPhone. Android's are laid out
+    // differently, so it gets the steps alone.
+    const figs = await page.locator('#dlg .wrow figcaption').allInnerTexts();
+    if (platform === 'ios') {
+      check(`${platform}:   a preview of every widget, each size its own`, figs.join('|')
+        === 'Streak · small|Streak · medium|Streak · large|Countdown · small|Countdown · medium|Motivation · small|Motivation · medium|Streak · lock screen', figs.join('|'));
+      await page.waitForFunction(() => [...document.querySelectorAll('#dlg .wrow img')].every(i => i.complete), null, { timeout: 4000 }).catch(() => {});
+      const w = await page.evaluate(() => { const f = [...document.querySelectorAll('#dlg .wrow figure')], t = i => f[i].querySelector('.w').innerText.replace(/\s+/g, ' ').trim();
+        const mo = f[5].querySelector('img');
+        return {small: t(0), medium: t(1), large: t(2), cd: t(3), mot: t(6), lock: t(7), src: mo.getAttribute('src'), want: `widget/mascot-motivation-${String(lineOfDay().n).padStart(2, '0')}.webp`,
+          line: lineOfDay().line, loaded: [...document.querySelectorAll('#dlg .wrow img')].every(i => i.naturalWidth > 0),
+          sizes: f.map(x => { const r = x.querySelector('.w').getBoundingClientRect(); return Math.round(r.width / r.height * 100); })}; });
+      check(`${platform}:   Streak says what the widget says`, w.small === '14 day streak 20 pushups left' && w.medium === '14 day streak 20 pushups left Sam and Maya are done'
+        && w.large === `14 day streak Keep going! 20 pushups left 9:58:00 left ${w.line}`, JSON.stringify(w));
+      check(`${platform}:   so do Countdown, Motivation and the lock screen`, w.cd === '20 left pushups · Mornings 9:58:00 left'
+        && w.mot === `${w.line} 14 day streak` && w.lock === '14 days 14 day streak Not posted yet', JSON.stringify(w));
+      check(`${platform}:   today's picture, the line's own, and every picture loads`, w.src === w.want && w.loaded, JSON.stringify(w));
+      check(`${platform}:   in the widgets' own proportions`, w.sizes.join() === '100,214,95,100,214,100,214,290', w.sizes.join());
+    } else check(`${platform}:   no preview of the iPhone's widgets`, !figs.length, figs.join('|'));
     const steps = await page.locator('#dlg .wsteps li').allInnerTexts();
     check(`${platform}:   and the steps for this phone`, platform === 'ios'
       ? steps.join('|') === 'Press and hold an empty spot on your home screen|Tap Edit, then Add Widget|Search \u201cQuota\u201d and pick one'
