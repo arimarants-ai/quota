@@ -1116,7 +1116,7 @@ button.rg{border:0;font:inherit}
 .pf .stats b{display:block;font-size:26px;line-height:1}
 .pf .stats div:first-child b{color:var(--mkt)}
 .pf .row.pad{margin:14px 0 0}   /* the full width of the boxes above, with room between */
-.pf .stats small{font-size:10px;font-weight:800;color:var(--muted);text-transform:uppercase;letter-spacing:.1em}
+.pf .stats small{display:block;margin-top:4px;font-size:10px;line-height:1.25;font-weight:800;color:var(--muted);text-transform:uppercase;letter-spacing:.06em;overflow-wrap:anywhere}
 .pf .bshelf{margin-top:16px}
 .muted.pad,p.pad{padding:18px 0;font-size:13.5px;line-height:1.5}
 /* The groups somebody is willing to say they are in, each with the run inside it. */
@@ -1494,6 +1494,12 @@ main.chatting{padding:0;min-height:0;height:calc(100vh - var(--kb,0px));height:c
   font-variant-numeric:tabular-nums;color:var(--g2)}
 .fbar-chip.mine{background:#8a1f30;color:#fff}
 .fbar-chip.mine em{color:#ffc9d2}
+/* A decided one can be put away: a small X at the chip's end. */
+.fbar-wrap{position:relative}
+.fbar-wrap .fbar-chip{padding-right:46px}
+.fbar-x{position:absolute;right:20px;top:calc(50% + 6px);transform:translateY(-50%);width:30px;height:30px;padding:0;
+  display:grid;place-items:center;background:transparent;color:var(--bg);border-radius:999px;opacity:.75}
+.fbar-x svg{width:15px;height:15px;fill:none;stroke:currentColor;stroke-width:2.4;stroke-linecap:round}
 /* The screen. A bar with the clock in it, because how long is left is the whole question. */
 /* The clock is the whole point of this screen, so the bar it is on stays put while the rest
    scrolls — the same as a conversation keeps its name and its way back. */
@@ -2275,7 +2281,7 @@ if (typeof supabase === 'undefined') {
 // Kept in step with VERSION in sw.js, and checked by test/static.test.mjs. It is what
 // answers "which build is this phone actually running", which is the first thing worth
 // knowing about a fault that only happens on somebody's own device.
-const BUILD = 'quota-v198';
+const BUILD = 'quota-v199';
 const SUPABASE_URL = 'https://txvjakpeyfnzigtsvmja.supabase.co';
 const SUPABASE_KEY = 'eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBhYmFzZSIsInJlZiI6InR4dmpha3BleWZuemlndHN2bWphIiwicm9sZSI6ImFub24iLCJpYXQiOjE3ODgyOTgzMDgsImV4cCI6MjEwMzg3NDMwOH0.W5YleWkxqjWFN-V9THtpO7Jcwy6LalqIYyAblXjkb9c';
 // Max video size. 50 MB is the hard cap on Supabase's free plan (verified: 50 MB uploads, 51 MB rejected).
@@ -4112,7 +4118,7 @@ function feedView() {
     return {g, sp, w, need: requiredDays(w, sp), d: challengeDays(g, sp).length};
   })).filter(c => c.need);
   return `<div class="hdr"><div class="top"><div class="logo">${LOGO(false)}Quota</div><span class="end">${helpBtn()}${chatIcon()}</span></div>
-    <div class="big"><b class="num">${cur}</b><div>${headLabel(gs)}<small>${bst ? `best ${bst}` : 'no streak yet'}${lines.length ? ` · ${doneN} of ${lines.length} quota${lines.length === 1 ? '' : 's'} done` : ''}</small></div></div>
+    <div class="big"><b class="num">${cur}</b><div>${headLabel(gs)}<small>${bst ? `Best streak ${bst}` : 'no streak yet'}${lines.length ? ` · ${doneN} of ${lines.length} quota${lines.length === 1 ? '' : 's'} done` : ''}</small></div></div>
     ${chips.length ? `<div class="schips">${chips.map(c => `<button type="button" onclick="openGroup(${c.g.id})"><b>${plural(c.n, unitOf(c.g))}</b> \u00b7 ${esc(c.g.name)}</button>`).join('')}</div>` : ''}
     ${lines.length || chals.length ? `<div class="mini">${lines.map(l => `<div><span>${esc(l.qq.metric)}${gs.length > 1 ? `<em>${esc(l.g.name)}</em>` : ''}</span><i class="${l.d >= l.qq.target ? 'done' : ''}" style="--w:${Math.min(100, l.d / l.qq.target * 100)}%"></i><b>${l.d}/${l.qq.target}${isTotal(l.g) ? ` ${esc(thisUnit(l.g))}` : ''}</b></div>`).join('')
       }${chals.map(c => `<div><span>${esc(effChallenge(c.sp))}${gs.length > 1 ? `<em>${esc(c.g.name)}</em>` : ''}</span><i class="${c.d >= c.need ? 'done' : ''}" style="--w:${Math.min(100, c.d / c.need * 100)}%"></i><b>${c.d}/${c.need} challenge ${c.need === 1 ? 'day' : 'days'}</b></div>`).join('')}</div>` : ''}</div>`
@@ -4132,9 +4138,17 @@ function feedView() {
 // The way to everything being questioned right now. It is in the feed rather than behind a
 // tab because it is a thing with a clock on it: something you have hours to answer, not a
 // place to browse. It is not there at all when nothing is running, which is most days.
+// A decided flag's bar can be put away with its X. Which ones were is kept on this phone, per
+// flag, so it stays gone after a reload; nothing changes on the server.
+const flagsGone = () => { try { return JSON.parse(localStorage.flagsGone || '[]'); } catch (e) { return []; } };
+function dismissFlags(ids) {
+  try { localStorage.flagsGone = JSON.stringify([...new Set([...flagsGone(), ...ids])].slice(-200)); } catch (e) {}
+  render();
+}
 function flagsBar() {
   if (S.noFlags) return '';
-  const list = flagList();
+  const gone = flagsGone();
+  const list = flagList().filter(f => !f.outcome || !gone.includes(f.id));
   if (!list.length) return '';
   const live = list.filter(f => !f.outcome);
   const mine = live.filter(f => { const p = postById(f.post); return p && p.userId === me().id; });
@@ -4144,11 +4158,13 @@ function flagsBar() {
     : live.length ? `${live.length === 1 ? 'One post is' : `${live.length} posts are`} still being decided`
     : 'A decision came in';
   const soon = live.length ? live.reduce((a, f) => Math.min(a, f.closes), Infinity) : 0;
-  return `<button type="button" class="fbar-chip${mine.length ? ' mine' : ''}"
+  const chip = `<button type="button" class="fbar-chip${mine.length ? ' mine' : ''}"
       onclick="openFlag(${live.length === 1 ? live[0].id : "'all'"})">
     <svg viewBox="0 0 24 24" aria-hidden="true">${FLAG_PATH}</svg>
     <span>${say}</span>
     ${soon ? `<em class="num" data-until="${soon}">${esc(leftOf(soon))}</em>` : '<em>Closed</em>'}</button>`;
+  return live.length ? chip : `<div class="fbar-wrap">${chip}<button type="button" class="fbar-x" aria-label="Dismiss"
+      onclick="dismissFlags(${esc(JSON.stringify(list.map(f => f.id)))})"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 6l12 12M18 6L6 18"/></svg></button></div>`;
 }
 
 // ---- stories
@@ -8268,7 +8284,7 @@ function settingsView() {
         : cardRefused === 'off' ? 'Turned off for Quota on this phone. Settings \u2192 Quota \u2192 Live Activities puts it back.'
         : "On. Counts down to midnight on your lock screen until you've posted.", sw(countdownOn()), 'toggleCountdown()') : ''}
     </div>
-    ${pushable ? `<div class="pushabout"><p class="muted">A switch covering five different things has to say which five. You will hear about:</p>
+    ${pushable ? `<div class="pushabout"><p class="muted">Notifications cover:</p>
       <ul class="about">${PUSHABOUT.map(x => `<li>${esc(x)}</li>`).join('')}</ul>
       <p class="muted">And anything left on your stories.</p></div>` : ''}
     <p class="sec">Help and safety</p>
@@ -8755,7 +8771,7 @@ function personView(uid) {
     ${u.bio ? `<p class="bio">${esc(u.bio)}</p>` : own ? `<p class="bio muted">No bio yet. Settings puts one here.</p>` : ''}
     ${own ? '' : profileMutuals(uid)}
     ${own || S.blocked.has(uid) ? '' : friendButton(uid)}
-    <div class="stats">${stat(cur, 'day streak')}${stat(bst, 'best')}${stat(own ? shown : grid.length, 'on show')}</div>
+    <div class="stats">${stat(cur, 'Current streak')}${stat(bst, 'Best streak')}${stat(own ? shown : grid.length, 'On profile')}</div>
     ${own ? `<div class="row pad"><button class="small grow" onclick="openSub('stats')">Stats</button></div>`
       : `<div class="row pad"><button class="small grow" onclick="reportDlg('user',0,${jsq(uid)})">Report</button>${S.blocked.has(uid)
         ? `<button class="small grow" onclick="unblockUser(${jsq(uid)})">Unblock</button>` : `<button class="small grow" onclick="blockAsk(${jsq(uid)})">Block</button>`}</div>`}
@@ -8763,8 +8779,8 @@ function personView(uid) {
       : own ? `<p class="muted pad">Badges start at a 10 day streak.</p>` : ''}
     ${chips.length ? `<div class="gchips">${chips.map(g => `<button type="button" class="gchip" onclick="${g.members.includes(me().id) ? `openGroup(${g.id})` : ''}"><b>${esc(g.name)}</b>${
       mine.includes(g) && streak(g, uid) ? `<em>${esc(streakText(g, streak(g, uid)))}</em>` : ''}</button>`).join('')}</div>` : ''}
-    <div class="ptabs"><span class="on">Proof${grid.length ? ` · ${grid.length}` : ''}</span></div>
-    ${own && grid.length ? `<p class="muted pad small">Everything you have posted is here. The ${shown === 1 ? 'one marked' : `${shown} marked`} ${MARKED} ${shown === 1 ? 'is' : 'are'} on show to anyone who can see you; the rest only you can see. The ⋯ on a post changes that.</p>` : ''}
+    <div class="ptabs"><span class="on">Proofs${grid.length ? ` · ${grid.length}` : ''}</span></div>
+    ${own && grid.length ? `<p class="muted pad small">All your posts are here. Marked ones show on your profile. Tap ⋯ on a post to change that.</p>` : ''}
     ${S.blocked.has(uid) ? `<p class="muted pad">You blocked @${esc(u.username || '')}, so nothing they post shows up for you.</p>`
       : pro.loading ? `<p class="muted pad">Loading…</p>`
       : pro.err ? `<div class="card empty"><b>This grid could not be loaded</b>
@@ -9623,7 +9639,7 @@ const LEGAL = {
 <li>No pretending to be someone you are not, in a username, a display name or anywhere else.</li>
 </ul>
 <h3>Forfeits and challenges</h3>
-<p>A forfeit is a small, friendly price for a missed day. Keep it that way.</p>
+<p>A forfeit is a small, friendly price for a missed day. Keep it that way: nothing dangerous, humiliating or costly, and never money.</p>
 <ul>
 <li>Cheap, safe and fun: buying the coffee, extra pushups, planning the next hangout.</li>
 <li>Nothing dangerous, nothing involving alcohol or drugs, nothing sexual, and nothing meant to humiliate somebody. A little friendly embarrassing is fine; cruelty is not.</li>
@@ -10437,7 +10453,7 @@ const FORFEITS = ['buys coffee', 'does 20 pushups on camera', 'plans the next ha
 const forfeitField = v => `<label>Forfeit <span class="muted">(optional)</span></label>
   <input name="forfeit" maxlength="60" autocomplete="off" value="${esc(v || '')}" placeholder="e.g. Buys the coffee">
   <div class="row wrap sugg">${FORFEITS.map(x => `<button type="button" class="chip" onclick="this.closest('form').forfeit.value=this.textContent">${esc(x)}</button>`).join('')}</div>
-  <p class="muted small" style="margin-top:6px">Keep it fun: nothing dangerous, humiliating or costly, and never money. Owed for a day someone misses that their monthly pass doesn't cover, or for a whole week, month or year missed in a group that counts those.</p>`;
+  <p class="muted small" style="margin-top:6px">Keep it fun: nothing dangerous, humiliating or costly, and never money. Owed when someone misses a day (or a week, month or year, depending on the group).</p>`;
 function forfeitDlg(gid) {
   const g = S.groups.find(x => x.id === gid);
   if (!g) return;
@@ -10495,7 +10511,7 @@ function groupDlg(g = {name: '', goal: '', quotas: [{metric: 'pushups', target: 
   // behind More — open already when the group being edited has either.
   const more = !!(g.id && (g.avatar_path || g.goal));
   dlg(`<h2>${g.id ? 'Edit' : 'New'} group</h2><form onsubmit="event.preventDefault();saveGroup(this,${g.id || 0})" onchange="if(event.target.name==='sched')paintSched(this)">
-    ${g.id ? '' : `<label>Start from</label><div class="presets mini">${PRESETS.map((x, i) => `<button type="button" onclick="fillPreset(this,${i})">${esc(x.label)}</button>`).join('')}</div>`}
+    ${g.id ? '' : `<label>Quick start</label><p class="muted small" style="margin:2px 0 6px">Tap one to fill it in, then edit anything.</p><div class="presets mini">${PRESETS.map((x, i) => `<button type="button" onclick="fillPreset(this,${i})">${esc(x.label)}</button>`).join('')}</div>`}
     <label>Name</label><input name="name" value="${esc(g.name)}" required maxlength="40" placeholder="Push crew">
     <label>How often</label>
     <div class="sched">${SCHED_TILES.map(([k, t, line]) => `<label class="stile"><input type="radio" name="sched" value="${k}"${k === sc ? ' checked' : ''}>
@@ -10510,14 +10526,14 @@ function groupDlg(g = {name: '', goal: '', quotas: [{metric: 'pushups', target: 
     <label id="qlabel">${quotaLabel(sc)}</label><div>${g.quotas.map(quotaRow).join('')}</div><button type="button" class="small" style="margin-top:8px" onclick="this.previousElementSibling.insertAdjacentHTML('beforeend',quotaRow())">+ add metric</button>
     <p class="muted small" id="qhelp" style="margin-top:8px">${esc(quotaHelp(sc, n))}</p>
     ${S.noForfeits || !canForfeit(g) ? '' : forfeitField(g.forfeit)}
-    <details class="pmore gmore"${more ? ' open' : ''}><summary>More${MORECHEV}</summary>
-      <div class="row" style="margin:12px 0 0"><span id="avprev">${gav(g, 'xl')}</span>
+    <details class="pmore gmore"${more ? ' open' : ''}><summary>Group profile${MORECHEV}</summary>
+      <label>Group photo</label><div class="row" style="margin:6px 0 0"><span id="avprev">${gav(g, 'xl')}</span>
         <div class="grow">
           <div class="row"><button type="button" class="teal grow" onclick="avatarCam()">Camera</button>
             <button type="button" class="grow" onclick="pickPhoto(this)">Library</button></div>
           <p class="muted" style="margin-top:6px;font-size:12px">A picture for the group. Anyone in it can change it.</p></div></div>
       <input name="photo" type="file" accept="image/*" hidden onchange="pickAvatar(this)">
-      <label>Group goal</label><textarea class="autogrow" rows="1" name="goal" maxlength="200" placeholder="e.g. 100 pushups a day for 30 days">${esc(g.goal || '')}</textarea>
+      <label>Group bio</label><textarea class="autogrow" rows="1" name="goal" maxlength="200" placeholder="e.g. 100 pushups a day for 30 days">${esc(g.goal || '')}</textarea>
     </details>
     ${g.id ? '' : `<p class="muted" style="margin-top:12px">You can invite friends once the group is created.</p>`}
     <div class="row" style="margin-top:18px"><button type="button" onclick="dlg()">Cancel</button><button class="primary grow">Save</button></div></form>`);
