@@ -263,14 +263,47 @@ label{display:block;font-size:13px;font-weight:700;color:var(--muted);margin:12p
 .wsetup .tick{width:56px;height:56px;border-radius:50%;background:var(--mktint);display:grid;place-items:center;margin:6px auto 12px}
 .wsetup .tick svg{width:28px;height:28px;fill:none;stroke:var(--mkt);stroke-width:2.4;stroke-linecap:round;stroke-linejoin:round}
 .wsetup > p{margin:6px auto 0;max-width:320px}
-.wprev{position:relative;width:168px;height:168px;margin:18px auto 4px;border-radius:28px;overflow:hidden;text-align:left;
-  display:flex;flex-direction:column;padding:14px;box-sizing:border-box;color:#0b0c0e;box-shadow:0 10px 30px rgba(0,0,0,.12)}
-.wprev.dark{color:#fff}
-.wprev img{position:absolute;inset:0;width:100%;height:100%;object-fit:cover;z-index:0}
-.wprev > :not(img){position:relative;z-index:1}
-.wprev b{font-size:40px;line-height:1;font-weight:800}
-.wprev span{font-size:12px;font-weight:600;opacity:.72}
-.wprev em{margin-top:auto;font-style:normal;font-weight:800;font-size:12.5px;line-height:1.25}
+.wrow{display:flex;align-items:flex-end;gap:14px;overflow-x:auto;scroll-snap-type:x mandatory;margin:18px -18px 2px;padding:0 18px 6px;scrollbar-width:none}
+.wrow::-webkit-scrollbar{display:none}
+.wrow figure{flex:none;margin:0;scroll-snap-align:center}
+.wrow figcaption{margin-top:7px;font-size:12px;font-weight:700;color:var(--muted);white-space:nowrap}
+/* The home screen widgets as StreakWidget.swift draws them, in points, scaled down whole. The
+   colours do not follow the phone's light or dark: the widgets' do not either. */
+.wbox{position:relative;width:calc(var(--w) * var(--k) * 1px);height:calc(var(--h) * var(--k) * 1px);--k:.56}
+.w{position:absolute;left:0;top:0;width:calc(var(--w) * 1px);height:calc(var(--h) * 1px);transform:scale(var(--k));transform-origin:0 0;
+  box-sizing:border-box;padding:16px;border-radius:22px;overflow:hidden;display:flex;gap:8px;text-align:left;line-height:1.15;
+  background:linear-gradient(135deg,var(--t1),var(--t2));color:var(--ink);box-shadow:0 6px 18px -10px rgba(0,0,0,.45);
+  font-family:ui-rounded,'SF Pro Rounded',Inter,system-ui,sans-serif;font-weight:800}
+.w.wcol{flex-direction:column}
+.w .wc{flex:1;min-width:0;display:flex;flex-direction:column;justify-content:center;gap:6px}
+.w .wst{display:flex;align-items:baseline;gap:4px;white-space:nowrap;line-height:1}
+.w .wst b{font-size:var(--z);font-weight:900}
+.w .wst i{font-style:normal;font-size:calc(var(--z) * .36);font-weight:800}
+.w .wpill{align-self:flex-start;display:inline-flex;align-items:center;gap:.25em;background:#fff;color:#0b0c0e;font-size:var(--z);font-weight:800;
+  padding:calc(var(--z) * .3) calc(var(--z) * .7);border-radius:999px;white-space:nowrap;line-height:1.2}
+.w .wpill svg{width:.9em;height:.9em;fill:currentColor}
+.w .wmas{position:relative;flex:1;min-height:0;display:flex;align-items:center;justify-content:center}
+.w .wmas img{width:100%;height:100%;object-fit:contain}
+.w.sticker .wmas img{filter:drop-shadow(2.5px 0 0 #fff) drop-shadow(-2.5px 0 0 #fff) drop-shadow(0 2.5px 0 #fff) drop-shadow(0 -2.5px 0 #fff)}
+.w .wmas svg{position:absolute;fill:#fff;transform:translate(-50%,-50%)}
+.w .wx{margin:0;font-size:13px;font-weight:700}
+.w .wbig{font-size:30px;font-weight:900;white-space:nowrap}
+.w .wun{font-size:12px;font-weight:700;white-space:nowrap}
+.w .wmeter{height:8px;margin-top:2px;border-radius:4px;background:color-mix(in srgb,var(--ink) 18%,transparent);overflow:hidden;flex:none}
+.w .wmeter i{display:block;height:100%;border-radius:4px;background:var(--ink)}
+.w .wcard{background:rgba(255,255,255,.92);color:#0b0c0e;border-radius:16px;padding:12px;display:flex;flex-direction:column;gap:6px}
+.w .wcard div{display:flex;align-items:center;gap:8px;font-size:17px;font-weight:800}
+.w .wcard svg{width:15px;height:15px;flex:none;margin:0 1.5px}
+.w .wcard p{margin:0;font-size:14px;opacity:.75}
+.w .wline{font-size:var(--z);font-weight:900;margin:0;line-height:1.15}
+/* The lock screen's, white on the picture behind it. */
+.w.wlock{background:linear-gradient(160deg,#3a4a5e,#16202c);color:#fff;align-items:center;gap:12px;padding:12px}
+.w .wcirc{width:76px;height:76px;flex:none;border-radius:50%;background:rgba(255,255,255,.18);display:flex;flex-direction:column;align-items:center;justify-content:center;line-height:1}
+.w .wcirc b{font-size:20px;font-weight:700}
+.w .wcirc span{font-size:10px;font-weight:500;font-family:system-ui,sans-serif}
+.w .wrect{display:flex;flex-direction:column;gap:1px;font-family:system-ui,-apple-system,sans-serif}
+.w .wrect b{font-size:15px;font-weight:700}
+.w .wrect span{font-size:13px;font-weight:500}
 .wsteps{list-style:none;counter-reset:w;margin:16px 0 4px;padding:6px 14px;background:var(--soft);border-radius:var(--r-card);text-align:left}
 .wsteps li{counter-increment:w;display:flex;align-items:center;gap:12px;padding:9px 0;font-size:14.5px;font-weight:600}
 .wsteps li::before{content:counter(w);flex:none;width:26px;height:26px;border-radius:50%;background:var(--card);display:grid;place-items:center;
@@ -1229,11 +1262,18 @@ button.helpbtn svg{width:21px;height:21px;fill:none;stroke:currentColor;stroke-w
 .tbox::before{content:"";position:absolute;left:var(--ax,50%);top:-6px;width:14px;height:14px;margin-left:-7px;
   background:#2b2e32;transform:rotate(45deg);border-radius:2px}
 .tbox.up::before{top:auto;bottom:-6px}
+.tbox.pin::before{display:none}
+/* Where the status bar and the home indicator are, for tourPlace to keep the box clear of. */
+.tour .tsafe{position:fixed;left:0;top:0;width:0;height:0;visibility:hidden;pointer-events:none;
+  padding:env(safe-area-inset-top) 0 env(safe-area-inset-bottom)}
 .tbox .th{display:flex;gap:12px;align-items:flex-start}
 .tbox .th svg{width:22px;height:22px;flex:none;fill:none;stroke:#2fd36f;stroke-width:1.8;stroke-linecap:round;stroke-linejoin:round}
 .tbox .th b{display:block;font-size:15px;font-weight:800}
 .tbox .th p{margin:3px 0 0;font-size:13.5px;line-height:1.4;font-weight:600;color:rgba(255,255,255,.8)}
-.tbox .tf{display:grid;grid-template-columns:1fr auto 1fr;align-items:center;margin-top:14px}
+.tbox .tf{display:grid;grid-template-columns:auto 1fr auto;gap:8px;align-items:center;margin-top:14px}
+.tbox .tf .dots{justify-self:center}
+.tbox .tgo{display:flex;gap:6px;justify-self:end}
+.tbox .tback{background:none;color:#fff;box-shadow:inset 0 0 0 1.5px rgba(255,255,255,.35);border-radius:var(--r-pill);padding:8px 14px;font-size:13.5px;font-weight:800}
 .tbox .skip{justify-self:start;background:none;color:rgba(255,255,255,.65);padding:6px 0;font-size:13px;font-weight:700}
 .tbox .dots{display:flex;gap:5px}
 .tbox .dots i{width:6px;height:6px;border-radius:50%;background:rgba(255,255,255,.28)}
@@ -2247,7 +2287,7 @@ if (typeof supabase === 'undefined') {
 // Kept in step with VERSION in sw.js, and checked by test/static.test.mjs. It is what
 // answers "which build is this phone actually running", which is the first thing worth
 // knowing about a fault that only happens on somebody's own device.
-const BUILD = 'quota-v199';
+const BUILD = 'quota-v200';
 const SUPABASE_URL = 'https://txvjakpeyfnzigtsvmja.supabase.co';
 const SUPABASE_KEY = 'eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBhYmFzZSIsInJlZiI6InR4dmpha3BleWZuemlndHN2bWphIiwicm9sZSI6ImFub24iLCJpYXQiOjE3ODgyOTgzMDgsImV4cCI6MjEwMzg3NDMwOH0.W5YleWkxqjWFN-V9THtpO7Jcwy6LalqIYyAblXjkb9c';
 // Max video size. 50 MB is the hard cap on Supabase's free plan (verified: 50 MB uploads, 51 MB rejected).
@@ -8441,37 +8481,60 @@ function startTour(gid, all) {
   }
   const lay = document.createElement('div');
   lay.className = 'tour';
-  lay.innerHTML = '<i class="ring"></i><div class="tbox" role="dialog" aria-live="polite"></div>';
+  lay.innerHTML = '<i class="ring"></i><i class="tsafe"></i><div class="tbox" role="dialog" aria-live="polite"></div>';
   document.body.append(lay);
-  S.tour = {gid, n: -1, lay, steps: tourSteps(all)};
+  S.tour = {gid, n: -1, lay, steps: tourSteps(all), hist: []};
   render();                                // the flag tip goes while this is on
   tourStep(0);
   requestAnimationFrame(tourPlace);
 }
-// k is the place in this run's steps; n is which of TOUR that is.
-function tourStep(k) {
+// k is the place in this run's steps; n is which of TOUR that is. Every step shown goes on
+// hist, so Back goes to the one shown before it, whatever was passed over on the way.
+function tourStep(k, back) {
   const t = S.tour;
   if (!t) return;
   for (; k < t.steps.length; k++) {
     const n = t.steps[k], s = TOUR[n];
     if (s.skip && s.skip(t.gid)) continue;
-    if (s.go) s.go(t.gid);
+    if (!s.sheet && t.lay.parentNode !== document.body) {
+      // Back out of the sheet: the layer out of it first, and this step made the current one
+      // before the sheet is shut, so tourPlace does not take the sheet going as the end.
+      document.body.append(t.lay);
+      t.n = n;
+      if ($('#dlg').open) dlg();
+    }
+    // Going back to a step that has nowhere of its own to go goes where the step it came
+    // after went: the feed, for the two that follow the first.
+    const at = s.go ? s : back ? TOUR.slice(0, n).reverse().find(x => x.go && !x.sheet) : null;
+    if (at) at.go(t.gid);
     const el = s.el();
-    if (!el) continue;
+    if (!el) {
+      if (!back) continue;
+      // Gone since it was shown. Back again, or from the start when there is nothing to go back to.
+      t.hist.pop();
+      return t.hist.length ? tourStep(t.hist[t.hist.length - 1], true) : tourStep(0);
+    }
     el.scrollIntoView({block: 'center'});
     t.n = n;
+    if (!back) t.hist.push(k);
     const last = k === t.steps.length - 1, box = t.lay.lastChild;
     box.innerHTML = `<div class="th"><svg viewBox="0 0 24 24" aria-hidden="true">${SICON[s.b.icon]}</svg>
         <div><b>${esc(s.b.title)}</b><p>${esc(s.b.tour)}</p></div></div>
       <div class="tf">${last ? '<span></span>' : '<button type="button" class="skip" onclick="endTour()">Skip</button>'}
         <span class="dots" aria-label="Step ${k + 1} of ${t.steps.length}">${t.steps.map((_, i) => `<i class="${i === k ? 'on' : ''}"></i>`).join('')}</span>
-        <button type="button" class="next" onclick="${last ? 'endTour()' : `tourStep(${k + 1})`}">${!last ? 'Next' : s.sheet ? "Let's go" : 'Done'}</button></div>`;
-    // Back out of the sheet, if the step before was in it.
-    if (!s.sheet && t.lay.parentNode !== document.body) document.body.append(t.lay);
+        <span class="tgo">${t.hist.length > 1 ? '<button type="button" class="tback" onclick="tourBack()">Back</button>' : ''}
+        <button type="button" class="next" onclick="${last ? 'endTour()' : `tourStep(${k + 1})`}">${!last ? 'Next' : s.sheet ? "Let's go" : 'Done'}</button></span></div>`;
     t.lay.hidden = !!s.sheet;              // until the sheet has finished coming up
     return;
   }
   endTour();
+}
+// The step shown before this one, set up again the way it was the first time.
+function tourBack() {
+  const t = S.tour;
+  if (!t || t.hist.length < 2) return;
+  t.hist.pop();
+  tourStep(t.hist[t.hist.length - 1], true);
 }
 function endTour() {
   const t = S.tour;
@@ -8503,18 +8566,54 @@ const MOTIVATION = ['Consistency is key.', 'Crush the day.', "Proof or it didn't
   "Your crew's watching.", 'Small reps, big streak.', 'Show up today.', 'Done beats perfect.', 'Future you says thanks.',
   'Easy day? Still counts.', 'Keep it rolling.', 'Breathe. Then go.', 'You vs. yesterday.'];
 const lineOfDay = (d = today()) => { const i = ((dayNo(d) % 14) + 14) % 14; return {n: i + 1, line: MOTIVATION[i]}; };
+// The widgets as they really look (StreakWidget.swift and Shared.swift), each size, on the day the
+// "Add Widget" gallery shows (StreakEntry.sample): a 14 day streak, 20 pushups left at 2pm, Sam
+// and Maya done. The colour, the picture and the line are today's, worked out the way the
+// widgets do. Only on the iPhone: Android's widgets are laid out differently.
+const WTONES = [['#FFA41B', '#FF7B00'], ['#FF5FA8', '#F0287F'], ['#5CCBFF', '#249BFF'], ['#8B4DFF', '#5B21B6', 1], ['#FFDF4A', '#FFBE0B'],
+  ['#188549', '#0B5A34', 1, 1], ['#FF8A7A', '#FF5A4E'], ['#3FE0F0', '#00AFD6']];
+function widgetPreviews() {
+  const n = dayNo(today()), [t1, t2, light, sticker] = WTONES[((n % 8) + 8) % 8], day = lineOfDay();
+  const spark = '<path d="M12 1c.7 5.3 2.7 9.3 11 11-8.3 1.7-10.3 5.7-11 11-.7-5.3-2.7-9.3-11-11 8.3-1.7 10.3-5.7 11-11z"/>';
+  const mas = (src, st = '') => `<span class="wmas" style="${st}"><img src="widget/${src}.webp" alt="">
+    <svg viewBox="0 0 24 24" style="left:12%;top:30%;width:14px;height:14px">${spark}</svg>
+    <svg viewBox="0 0 24 24" style="left:88%;top:24%;width:9px;height:9px;opacity:.9">${spark}</svg></span>`;
+  const streak = z => `<span class="wst" style="--z:${z}px"><b>14</b><i>day streak</i></span>`;
+  const pill = (z, t) => `<span class="wpill" style="--z:${z}px">${t}</span>`;
+  const flame = '<svg viewBox="0 0 24 24"><path d="M12 1c1 4 5.5 6.5 5.5 12.5a5.5 5.5 0 0 1-11 0c0-2.6 1.3-4.3 2.6-5.6.3 1.8 1.1 2.9 2.2 3.4C10.8 8 11.4 4.4 12 1z"/></svg>';
+  const left = '20 pushups left', clock = '9:58:00 left', under = 'pushups · Mornings', meter = '<span class="wmeter"><i style="width:60%"></i></span>';
+  const motion = `mascot-motivation-${String(day.n).padStart(2, '0')}`, line = esc(day.line);
+  const W = [
+    ['Streak', 'small', 170, 170, 'wcol', '', `${streak(38)}${pill(12, left)}${mas('mascot-partway', 'margin:0 -6px -8px 0')}`],
+    ['Streak', 'medium', 364, 170, '', '', `<div class="wc">${streak(46)}${pill(14, left)}<p class="wx">Sam and Maya are done</p></div>
+      ${mas('mascot-partway', 'flex:none;width:128px;margin:-6px -6px -6px 0')}`],
+    ['Streak', 'large', 364, 382, 'wcol', 'gap:10px', `<div style="display:flex;align-items:center;justify-content:space-between">${streak(54)}${pill(14, 'Keep going!')}</div>
+      ${mas('mascot-partway')}
+      <div class="wcard"><div><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.6"><circle cx="12" cy="12" r="10"/><circle cx="12" cy="12" r="5.5"/><circle cx="12" cy="12" r="1.4" fill="currentColor"/></svg>${left}</div>
+        <div><svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="11" fill="currentColor"/><path d="M12 6v6.5l4 2.5" fill="none" stroke="#fff" stroke-width="2.4" stroke-linecap="round"/></svg>${clock}</div>
+        <p>${line}</p></div>`],
+    ['Countdown', 'small', 170, 170, 'wcol', 'gap:5px', `<b class="wbig">20 left</b><span class="wun">${under}</span>${meter}${mas('mascot-partway', 'margin:2px 0')}${pill(15, clock)}`],
+    ['Countdown', 'medium', 364, 170, '', 'gap:10px', `<div class="wc" style="gap:5px;justify-content:flex-start"><b class="wbig">20 left</b><span class="wun">${under}</span>${meter}
+      <span style="flex:1"></span>${pill(15, clock)}</div>${mas('mascot-partway', 'flex:none;width:128px;margin:-6px -6px -6px 0')}`],
+    ['Motivation', 'small', 170, 170, 'wcol', 'gap:4px', `${mas(motion, 'margin-top:-6px')}<p class="wline" style="--z:16px">${line}</p>${pill(12, `${flame} 14 day streak`)}`],
+    ['Motivation', 'medium', 364, 170, '', 'gap:10px', `${mas(motion, 'flex:none;width:136px;margin:-6px 0 -6px -6px')}
+      <div class="wc" style="gap:8px"><p class="wline" style="--z:24px">${line}</p>${pill(12, `${flame} 14 day streak`)}</div>`],
+    ['Streak', 'lock screen', 290, 100, 'wlock', '', `<span class="wcirc"><b>14</b><span>days</span></span><span class="wrect"><b>14 day streak</b><span>Not posted yet</span></span>`],
+  ];
+  const tone = `--t1:${t1};--t2:${t2};--ink:${light ? '#fff' : '#0b0c0e'}`;
+  return `<div class="wrow">${W.map(([name, size, w, h, cls, st, body]) => `<figure role="img" aria-label="The ${name} widget, ${size}">
+    <div class="wbox" style="--w:${w};--h:${h}"><div class="w ${cls}${sticker ? ' sticker' : ''}" style="${tone};${st}" aria-hidden="true">${body}</div></div>
+    <figcaption>${name} · ${size}</figcaption></figure>`).join('')}</div>`;
+}
 function widgetsDlg() {
   const ios = window.Capacitor && Capacitor.getPlatform && Capacitor.getPlatform() === 'ios';
   const steps = ios ? ['Press and hold an empty spot on your home screen', 'Tap Edit, then Add Widget', 'Search \u201cQuota\u201d and pick one']
     : ['Press and hold an empty spot on your home screen', 'Tap Widgets', 'Find Quota and pick one'];
-  const dark = isDark();
   dlg(`<div class="wsetup">
     <div class="tick"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 12.5l4.5 4.5L19 7.5"/></svg></div>
     <h2>You're all set</h2>
     <p class="muted">Add our widgets to stay on track. Your streak and what's left today, right on your home screen and lock screen.</p>
-    <div class="wprev${dark ? ' dark' : ''}" role="img" aria-label="The Quota widget">
-      <img src="widget/mascot-morning-${dark ? 'dark' : 'light'}.webp" alt="" width="384" height="384">
-      <b class="num">12</b><span>day streak</span><em>${esc(lineOfDay().line)}</em></div>
+    ${ios ? widgetPreviews() : ''}
     <ol class="wsteps">${steps.map(t => `<li>${t}</li>`).join('')}</ol>
     <button type="button" class="gotit" onclick="dlg()">Got it</button>
     <button type="button" class="ghost notnow" onclick="dlg()">Not now</button></div>`);
@@ -8540,15 +8639,26 @@ function tourPlace() {
   const r = el.getBoundingClientRect(), pad = 4, gap = 14, ring = t.lay.firstChild, box = t.lay.lastChild;
   Object.assign(ring.style, {left: `${r.left - pad}px`, top: `${r.top - pad}px`, width: `${r.width + pad * 2}px`, height: `${r.height + pad * 2}px`});
   ring.classList.toggle('round', !!s.round);
-  const bw = box.offsetWidth, bh = box.offsetHeight;
-  // Below if it fits, above if not. The last one is always above: it is pointing at the
-  // top of a sheet, and below that is the sheet.
-  const up = s.sheet || r.bottom + pad + gap + bh > innerHeight - 8;
-  const top = up ? (s.sheet ? Math.min(r.top, $('#dlg').getBoundingClientRect().top) : r.top) - pad - gap - bh : r.bottom + pad + gap;
+  const bw = box.offsetWidth, bh = box.offsetHeight, safe = getComputedStyle(ring.nextSibling);
+  // Whole, always: clear of the clock and the Dynamic Island at the top, and at the bottom of
+  // the home indicator and the tab bar, unless the bar is what it is pointing at.
+  const bar = $('#bar'), barTop = !s.sheet && bar && bar.offsetHeight && !bar.contains(el) ? bar.getBoundingClientRect().top - 8 : innerHeight;
+  const minTop = (parseFloat(safe.paddingTop) || 0) + 12, maxBot = Math.min(barTop, innerHeight - (parseFloat(safe.paddingBottom) || 0) - 12);
+  // Below a thing in the top half, above one in the bottom half, and the last one above: it
+  // points at the top of a sheet, and below that is the sheet. A side it does not fit on is
+  // passed over for the other, and with room on neither it is pinned whole to the edge with
+  // more room, over the thing, with no arrow.
+  const above = (s.sheet ? Math.min(r.top, $('#dlg').getBoundingClientRect().top) : r.top) - pad - gap, below = r.bottom + pad + gap;
+  const fitsUp = above - bh >= minTop, fitsDown = below + bh <= maxBot;
+  const pin = !fitsUp && !fitsDown;
+  const up = pin ? above - minTop > maxBot - below : s.sheet || (r.top + r.bottom) / 2 > innerHeight / 2 ? fitsUp : !fitsDown;
+  let top = pin ? (up ? minTop : maxBot - bh) : up ? above - bh : below;
+  top = Math.max(minTop, Math.min(top, maxBot - bh));
   const left = Math.min(Math.max(16, r.left + r.width / 2 - bw / 2), innerWidth - 16 - bw);
   box.style.left = `${left}px`;
-  box.style.top = `${Math.max(8, top)}px`;
-  box.classList.toggle('up', up);
+  box.style.top = `${top}px`;
+  box.classList.toggle('up', up && !pin);
+  box.classList.toggle('pin', pin);
   box.style.setProperty('--ax', `${Math.min(Math.max(20, r.left + r.width / 2 - left), bw - 20)}px`);
 }
 $('#dlg').addEventListener('close', () => { maybePractice(); maybeTour(); setTimeout(maybeWidgets, 400); });
