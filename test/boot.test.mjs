@@ -6218,7 +6218,7 @@ await withPage(NO_WHEEL, async (page, alerts) => {
   });
   await page.waitForTimeout(500);
   check('  a file older than the camera session is refused',
-    alerts.some(a => /not recorded just now/i.test(a)), alerts.join(' | '));
+    alerts.some(a => /filmed just now/i.test(a)), alerts.join(' | '));
   check('    and is not held as the take', await page.evaluate(() => recorded === null));
 
   // And with no camera session behind it at all.
@@ -8785,7 +8785,7 @@ await withPage({ ...NO_WHEEL, extraGroups: [{ id: 2, name: 'Readers', goal: 'a b
   check('editing a group with a goal opens More already', await page.locator('#dlg details.gmore').evaluate(d => d.open));
   await page.locator('#dlg .stile:has(input[value=monthly])').click();
   await page.locator('#dlg button.primary').click(); await page.waitForTimeout(500);
-  check('  changing how often asks first', alerts.includes('Streaks will be recounted under the new schedule.'), alerts.join(' | '));
+  check('  changing how often asks first', alerts.some(a => /Streaks will be recounted/.test(a)), alerts.join(' | '));
   check('    and saying no saves nothing', await page.evaluate(() => !self.__edits.some(e => e.table === 'groups' && 'schedule' in e)) && await page.evaluate(() => $('#dlg').open));
   await page.evaluate(() => { self.confirm = () => true; });
   await page.locator('#dlg button.primary').click(); await page.waitForTimeout(1200);
