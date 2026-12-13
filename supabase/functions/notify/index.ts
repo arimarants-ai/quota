@@ -260,7 +260,7 @@ Deno.serve(async (req) => {
   // group hears either way, and the person it is about hears a different sentence: they are
   // being told, not asked, because they do not get a vote on their own.
   if (kind === 'flag' || kind === 'flag_closed') {
-    const { id, post_id, by_user, outcome } = record ?? {};
+    const { id, post_id, by_user, outcome, amount } = record ?? {};
     if (!post_id) return new Response('ignored', { status: 200 });
     const [[post], [raiser]] = await Promise.all([
       rest(`posts?id=eq.${post_id}&removed_at=is.null&select=user_id,group_id,metric,amount,challenge`),
@@ -270,13 +270,15 @@ Deno.serve(async (req) => {
     const members = await rest(`group_members?group_id=eq.${post.group_id}&muted=is.false&select=user_id`);
     const what = `${post.amount} ${post.challenge ? `${post.challenge} ` : ''}${post.metric}`;
     const url = id ? `${SITE_URL}/#flag-${id}` : atPost(post_id);
+    // Part of it rather than the whole post (schema v69). No amount is the whole post.
+    const cut = amount != null && amount < post.amount ? `${amount} of ${what}` : null;
     // The owner is told about their own; everyone else is asked. Two blasts rather than
     // one, because the same words cannot be right for both.
     const others = members.map((m: { user_id: string }) => m.user_id)
       .filter((u: string) => u !== post.user_id && (kind === 'flag_closed' || u !== by_user));
     const line = (mine: boolean) => kind === 'flag'
       ? flagFor(raiser?.username ? who(raiser) : 'Someone', what, mine)
-      : verdictFor(what, outcome === 'upheld', mine);
+      : verdictFor(what, outcome === 'upheld', mine, cut);
     const tag = `flag-${id ?? post_id}${kind === 'flag_closed' ? '-done' : ''}`;
     await blast([post.user_id], JSON.stringify({ ...line(true), url, tag }));
     return blast(others, JSON.stringify({ ...line(false), url, tag }));

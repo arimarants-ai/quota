@@ -139,6 +139,9 @@ ok(![said(forfeitFor('Sam', 'buys coffee')), said(forfeitPaidFor('Ari'))].some(t
   const lostThem = said(verdictFor('20 pushups', true, false));
   ok(!/your/i.test(lostThem) && /redo/.test(lostThem), 'and the group hears about it without being blamed for it', lostThem);
   ok(!/your/i.test(said(verdictFor('20 pushups', false, false))), '  either way');
+  eq(said(verdictFor('60 pushups', true, true, '20 of 60 pushups')), "🔁 20 of 60 pushups removed | The group took 20 of 60 pushups off. There's still time today to make it up 💪", 'a partial one says how much came off');
+  eq(said(verdictFor('60 pushups', true, false, '20 of 60 pushups')), '🗳️ The votes are in | The group removed 20 of 60 pushups.', '  and the group hears how much too');
+  eq(said(verdictFor('60 pushups', false, true, '20 of 60 pushups')), '✅ Your post stands | The group let your 60 pushups stand. Nice work 🙌', '  a dismissed one stands whatever it asked for');
 }
 
 // ---- reports

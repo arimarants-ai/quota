@@ -61,7 +61,13 @@ export function flagFor(name: string, what: string, mine: boolean): Lines {
   return mine ? { title: `🚩 ${name} questioned your post`, body: 'The group is voting on it now. Tap to see.' }
               : { title: '🗳️ Your vote counts', body: `${name} questioned ${what}. Have your say.` };
 }
-export function verdictFor(what: string, upheld: boolean, mine: boolean): Lines {
+// `cut` is how much of it an upheld flag took off, as "20 of 60 pushups", when that was not
+// the whole post. The rest of the post still counts.
+export function verdictFor(what: string, upheld: boolean, mine: boolean, cut?: string | null): Lines {
+  if (upheld && cut) {
+    return mine ? { title: `🔁 ${cut} removed`, body: `The group took ${cut} off. There's still time today to make it up 💪` }
+                : { title: '🗳️ The votes are in', body: `The group removed ${cut}.` };
+  }
   if (mine) {
     return upheld ? { title: '🔁 Redo needed', body: `The group says your ${what} needs a redo. There's still time today, you've got this 💪` }
                   : { title: '✅ Your post stands', body: `The group let your ${what} stand. Nice work 🙌` };

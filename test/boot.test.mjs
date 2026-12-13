@@ -4008,6 +4008,68 @@ await withPage(NO_WHEEL, async page => {
     await page.evaluate(() => !!tickTimer) === false);
 });
 
+// How much to take off (schema v69): the stepper starts at the whole post, minus lowers it,
+// plus is gray at the top, and a typed number is clamped. An upheld flag for part of a post
+// takes that part off the day and leaves the rest counting.
+await withPage(NO_WHEEL, async page => {
+  await settle(page);
+  const other = await page.evaluate(() => S.posts.find(p => p.userId !== S.me.id && p.amount >= 3));
+  await page.locator(`.post[data-post="${other.id}"] .acts .flg`).click();
+  await page.waitForTimeout(350);
+  const cut = page.locator('#dlg .fcut input');
+  const [minus, plus] = [page.locator('#dlg .fcut button').nth(0), page.locator('#dlg .fcut button').nth(1)];
+  check('the flag sheet asks how much to remove, starting at the whole post',
+    await cut.count() === 1 && +(await cut.inputValue()) === other.amount
+    && new RegExp(`${other.metric} of ${other.amount}`).test(await page.locator('#dlg .fcut').innerText()),
+    await page.locator('#dlg').innerText());
+  check('  with plus gray at the most there is', await plus.isDisabled()
+    && await plus.evaluate(b => getComputedStyle(b).backgroundColor) !== await minus.evaluate(b => getComputedStyle(b).backgroundColor));
+  await minus.click(); await minus.click();
+  check('  minus lowers it one at a time, and plus comes back', +(await cut.inputValue()) === other.amount - 2 && !(await plus.isDisabled()));
+  await cut.fill('0'); await cut.blur();
+  check('  a typed number under 1 is 1', +(await cut.inputValue()) === 1 && await minus.isDisabled());
+  await cut.fill('99999'); await cut.blur();
+  check('  and one over the post is the post', +(await cut.inputValue()) === other.amount && await plus.isDisabled());
+  await cut.fill('2'); await cut.blur();
+  await page.locator('#dlg textarea').fill('only two were real');
+  await page.locator('#dlg button.primary').click();
+  await page.waitForTimeout(1100);
+  const raised = await page.evaluate(() => self.__flags.at(-1));
+  check('  submitting sends how much', raised && raised.amount === 2 && raised.post_id === other.id, JSON.stringify(raised));
+  check('  and the screen it opens says what is being asked', /remove 2 of/i.test(await page.locator('#app .why').innerText()),
+    await page.locator('#app .why').innerText());
+
+  // Decided: only the 2 comes off.
+  const before = await page.evaluate(o => done(S.groups.find(g => g.id === o.groupId), o.userId, o.metric, o.day), other);
+  await page.evaluate(() => { const f = self.__flags.at(-1); f.outcome = 'upheld'; f.closed_at = new Date().toISOString(); return load(); });
+  await page.waitForTimeout(900);
+  const after = await page.evaluate(o => done(S.groups.find(g => g.id === o.groupId), o.userId, o.metric, o.day), other);
+  check('  an upheld flag for 2 takes 2 off the day, not the whole post', after === before - 2, `${before} -> ${after}`);
+  check('    and says so', /2 of \d+/i.test(await page.locator('#app .verdict').innerText()),
+    await page.locator('#app .verdict').innerText());
+});
+
+// A post of 1 has nothing to split: no stepper, and the flag is the whole post.
+await withPage(NO_WHEEL, async page => {
+  await settle(page);
+  check('a post with nothing to split gets no stepper', await page.evaluate(() => {
+    const p = S.posts.find(x => x.userId !== S.me.id);
+    return cutField({...p, amount: 1}) === '' && cutField({...p, amount: 0}) === '' && cutField(p) !== '';
+  }));
+  // Before the SQL has run there is no column, and the flag still goes up, whole.
+  const other = await page.evaluate(() => S.posts.find(p => p.userId !== S.me.id && p.amount >= 3).id);
+  await page.evaluate(() => { self.__noFlagAmount = true; });
+  await page.locator(`.post[data-post="${other}"] .acts .flg`).click();
+  await page.waitForTimeout(350);
+  await page.locator('#dlg .fcut button').nth(0).click();
+  await page.locator('#dlg textarea').fill('not all of them');
+  await page.locator('#dlg button.primary').click();
+  await page.waitForTimeout(1100);
+  const raised = await page.evaluate(() => self.__flags.at(-1));
+  check('  with no amount column yet, the flag goes up as the whole post', raised && raised.post_id === other && raised.amount === undefined,
+    JSON.stringify(raised));
+});
+
 // A flag against you: you are told, and you do not get a vote on your own.
 await withPage(NO_WHEEL, async page => {
   await settle(page);

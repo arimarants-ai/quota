@@ -156,8 +156,10 @@ open(f'{w}/v63.sql', 'w').write(s[s.index('-- v63 (how long since'):s.index("-- 
 # To the end of the file, so every block after it is run twice too; their schedules cut the
 # same way as above (v67's is the first after v64 to have one).
 open(f'{w}/v64.sql', 'w').write(uncron(s[s.index("-- v64 (the month's awards"):]))
+# And v69, a flag that says how much, which the v64 test's v63 run puts back the old way.
+open(f'{w}/v69.sql', 'w').write(uncron(s[s.index('-- v69 (a flag says how much'):]))
 EOF
 
 psql "$DATABASE_URL" -v ON_ERROR_STOP=1 -q -c "set client_min_messages = warning" -f "$WORK/shim.sql" -f "$WORK/base.sql" -f "$WORK/v6.sql" >/dev/null
 psql "$DATABASE_URL" -v ON_ERROR_STOP=1 -q -f test/policies.test.sql
-psql "$DATABASE_URL" -v ON_ERROR_STOP=1 -q -v v60="$WORK/v60.sql" -v v61="$WORK/v61.sql" -v v62="$WORK/v62.sql" -v v63="$WORK/v63.sql" -v v64="$WORK/v64.sql" -f test/schema.test.sql
+psql "$DATABASE_URL" -v ON_ERROR_STOP=1 -q -v v60="$WORK/v60.sql" -v v61="$WORK/v61.sql" -v v62="$WORK/v62.sql" -v v63="$WORK/v63.sql" -v v64="$WORK/v64.sql" -v v69="$WORK/v69.sql" -f test/schema.test.sql

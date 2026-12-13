@@ -1516,6 +1516,12 @@ main.chatting{padding:0;min-height:0;height:calc(100vh - var(--kb,0px));height:c
 .fchip{display:flex;align-items:center;gap:9px;margin:16px 0 14px;padding:9px 10px;background:var(--soft)}
 .fchip b{display:block;font-size:13px;font-weight:800}
 .fchip em{font-style:normal;font-size:12px;color:var(--muted)}
+/* How much of it to take off: the stepper, with the number typed or stepped. Plus is gray at the post's own amount. */
+.fcut{margin-top:14px}
+.fcut label{display:block;font-size:13px;font-weight:800}
+.fcut .stepper{margin-top:8px}
+.fcut input{width:76px;height:40px;padding:0 6px;text-align:center;font-size:22px;background:var(--soft);color:var(--text);border:0;border-radius:var(--r-box)}
+.fcut .stepper button:disabled{background:#e6e7e8;color:#9aa0a6;opacity:1}
 #dlg textarea{width:100%;padding:12px;background:var(--soft);color:var(--text);
   font:inherit;font-size:16px;resize:none;border-radius:var(--r-box)}
 #dlg textarea.autogrow{padding:12px 14px}
@@ -2235,7 +2241,7 @@ if (typeof supabase === 'undefined') {
 // Kept in step with VERSION in sw.js, and checked by test/static.test.mjs. It is what
 // answers "which build is this phone actually running", which is the first thing worth
 // knowing about a fault that only happens on somebody's own device.
-const BUILD = 'quota-v197';
+const BUILD = 'quota-v198';
 const SUPABASE_URL = 'https://txvjakpeyfnzigtsvmja.supabase.co';
 const SUPABASE_KEY = 'eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBhYmFzZSIsInJlZiI6InR4dmpha3BleWZuemlndHN2bWphIiwicm9sZSI6ImFub24iLCJpYXQiOjE3ODgyOTgzMDgsImV4cCI6MjEwMzg3NDMwOH0.W5YleWkxqjWFN-V9THtpO7Jcwy6LalqIYyAblXjkb9c';
 // Max video size. 50 MB is the hard cap on Supabase's free plan (verified: 50 MB uploads, 51 MB rejected).
@@ -2494,8 +2500,14 @@ const flagOf = postId => S.flags.find(f => f.post === postId);
 const votesOn = fid => S.fvotes.filter(v => v.f === fid);
 const myVote = fid => S.fvotes.find(v => v.f === fid && v.u === me().id);
 // Upheld is the only outcome that changes anything. The post is not deleted and nothing on
-// it is rewritten — the group can still watch what it decided about.
-const voidedPosts = () => new Set(S.flags.filter(f => f.outcome === 'upheld').map(f => f.post));
+// it is rewritten — the group can still watch what it decided about. A flag with an amount
+// (schema v69) takes off that much; one without, every flag from before, takes the whole post.
+const voidedPosts = () => new Set(S.flags.filter(f => f.outcome === 'upheld' && f.amount == null).map(f => f.post));
+// What upheld flags took off each post that only lost part of itself.
+const flagCuts = () => { const m = new Map(); for (const f of S.flags) if (f.outcome === 'upheld' && f.amount != null) m.set(f.post, (m.get(f.post) || 0) + f.amount); return m; };
+const cutDown = (cuts, id, n) => cuts.has(id) ? Math.max(0, (+n || 0) - cuts.get(id)) : n;
+// "20 of 60 pushups" when a flag is about part of a post, and null when it is the whole of it.
+const cutOf = (f, p) => f && p && f.amount != null && f.amount < +p.amount ? `${f.amount} of ${effort(p)}` : null;
 const openFlags = () => S.flags.filter(f => !f.outcome);
 // Proof is a clip or a picture. Which one is read off the file, so nothing new had to be
 // stored and every post that already exists is a clip, as it was.
@@ -3306,7 +3318,7 @@ async function fetchAll() {
     members: gm.filter(m => m.group_id === g.id).map(m => m.user_id),
     // Your own decision about this group, not anybody else's: the row that is yours.
     muted: !!(gm.find(m => m.group_id === g.id && m.user_id === uid) || {}).muted}));
-  S.flags = (flags || []).map(f => ({id: f.id, post: f.post_id, by: f.by_user, reason: f.reason,
+  S.flags = (flags || []).map(f => ({id: f.id, post: f.post_id, by: f.by_user, reason: f.reason, amount: f.amount ?? null,
     ts: Date.parse(f.created_at), closes: Date.parse(f.closes_at),
     outcome: f.outcome || null, closedAt: f.closed_at ? Date.parse(f.closed_at) : null}));
   S.fvotes = (fvotes || []).map(v => ({f: v.flag_id, u: v.user_id, yes: !!v.agree}));
@@ -3322,15 +3334,16 @@ async function fetchAll() {
   // it, and every rule already written on top of the totals — the chips, the streak, the
   // completion rate, whether a challenge is finished — follows on its own without knowing
   // flags exist at all.
-  const gone = voidedPosts();
+  // One the group cut down rather than out counts for what is left of it.
+  const gone = voidedPosts(), cuts = flagCuts();
   const have = new Set(totals.map(t => t.id));
-  S.totals = [...totals, ...(Array.isArray(held) ? held : []).filter(t => !have.has(t.id))].filter(t => !gone.has(t.id)).map(t => ({g: t.group_id, u: t.user_id, d: t.day, m: t.metric, n: t.amount, sp: t.spin_id, ch: t.challenge}));
+  S.totals = [...totals, ...(Array.isArray(held) ? held : []).filter(t => !have.has(t.id))].filter(t => !gone.has(t.id)).map(t => ({g: t.group_id, u: t.user_id, d: t.day, m: t.metric, n: cutDown(cuts, t.id, t.amount), sp: t.spin_id, ch: t.challenge}));
   // Every post as a name and a date, for looking back over months. Kept apart from S.posts,
   // which is what the feed has fetched in full, so paging the feed never skips anything.
   // Whatever the recaps already signed is kept, so a reload does not empty their cards.
   const was = new Map(S.hist.map(h => [h.id, h]));
   S.hist = totals.map(t => ({id: t.id, groupId: t.group_id, userId: t.user_id, day: t.day, ts: Date.parse(t.created_at),
-    metric: t.metric, amount: t.amount, path: t.video_path, store: storeOf(t), held: !!t.hidden_at}))
+    metric: t.metric, amount: cutDown(cuts, t.id, t.amount), path: t.video_path, store: storeOf(t), held: !!t.hidden_at}))
     .map(h => { const o = was.get(h.id); return o && o.path === h.path ? {...h, url: o.url, until: o.until, poster: o.poster} : h; });
   // How far back the whole feed runs without a gap: the newest FIRST_PAGE by time, which
   // are the first FIRST_PAGE of these. Yesterday's posts can reach further back than that
@@ -7750,7 +7763,9 @@ function flagStrip(p) {
   const f = S.noFlags ? null : flagOf(p.id);
   if (!f || S.flag === f.id) return '';    // not on the screen that is already about it
   const mine = p.userId === me().id;
-  const what = f.outcome === 'upheld' ? `<b>The group said this needs redoing.</b> It no longer counts towards ${mine ? 'your' : 'the'} day.`
+  const cut = cutOf(f, p);
+  const what = f.outcome === 'upheld' && cut ? `<b>The group removed ${cut}.</b> The rest still counts.`
+    : f.outcome === 'upheld' ? `<b>The group said this needs redoing.</b> It no longer counts towards ${mine ? 'your' : 'the'} day.`
     : f.outcome ? `<b>The group let this stand.</b> It counts as it always did.`
     : `<b>${esc(name(user(f.by)))} questioned this.</b> The group is deciding.`;
   return `<button type="button" class="fstrip${f.outcome === 'upheld' ? ' bad' : f.outcome ? ' good' : ''}" onclick="openFlag(${f.id})">
@@ -7809,6 +7824,7 @@ function flagDlg(postId) {
     <form onsubmit="event.preventDefault();submitFlag(this,${postId})">
       <textarea name="reason" maxlength="300" required rows="3" autocomplete="off"
         placeholder="What's wrong with it?"></textarea>
+      ${cutField(p)}
       <div class="row" style="margin-top:16px">
         <button type="button" class="grow" onclick="dlg()">Cancel</button>
         <button class="teal grow primary">Submit flag</button>
@@ -7817,13 +7833,43 @@ function flagDlg(postId) {
     <p class="muted fine">${esc(name(u))} is told straight away and does not get a vote. It closes three hours
       before their own midnight, wherever they are, so there is still time to redo it.</p>`);
 }
+// How much to take off: the whole post to start with, down to 1. A post of 0 or 1 has
+// nothing to split, so it is flagged whole and gets no stepper.
+function cutField(p) {
+  const max = +p.amount;
+  if (!Number.isInteger(max) || max < 2) return '';
+  return `<div class="fcut"><label for="fcutn">Amount to remove</label>
+    <div class="stepper">
+      <button type="button" onclick="cutBy(this,-1)" aria-label="One fewer">−</button>
+      <input id="fcutn" class="num" name="cut" type="number" inputmode="numeric" min="1" max="${max}" step="1" value="${max}"
+        data-max="${max}" onblur="cutSet(this)" onchange="cutSet(this)">
+      <button type="button" onclick="cutBy(this,1)" aria-label="One more" disabled>+</button>
+      <span class="muted">${esc(p.metric)} of ${max}</span></div></div>`;
+}
+function cutSet(i, v = i.value) {
+  const max = +i.dataset.max, n = Math.round(Number(v));
+  i.value = Number.isFinite(n) && String(v).trim() !== '' ? Math.min(max, Math.max(1, n)) : max;
+  const [minus, plus] = i.parentNode.querySelectorAll('button');
+  minus.disabled = +i.value <= 1; plus.disabled = +i.value >= max;
+}
+function cutBy(b, d) { const i = b.parentNode.querySelector('input'); cutSet(i, (+i.value || 0) + d); }
 // The word filter runs on a submit listener at the document, in the capture phase, so this
 // is never reached with a slur in it and nothing here has to remember to check.
 async function submitFlag(f, postId) {
   const reason = f.reason.value.trim();
   if (!reason) return;
+  if (f.cut) cutSet(f.cut);
+  const p = postById(postId), amount = f.cut ? +f.cut.value : null;
+  const row = {post_id: postId, by_user: me().id, reason};
   working(f, '…');
-  try { await q(sb.from('flags').insert({post_id: postId, by_user: me().id, reason})); }
+  try {
+    // The amount only goes up while it is part of the post. Until schema v69 has run there is
+    // no column for it, and the flag goes up as the whole post, the way it always did.
+    let r = amount && p && amount < +p.amount ? await sb.from('flags').insert({...row, amount}) : null;
+    if (r && r.error && /amount/i.test(r.error.message || '') && (['42703', 'PGRST204'].includes(r.error.code) || /column|schema cache/i.test(r.error.message || ''))) r = null;
+    if (!r) r = await sb.from('flags').insert(row);
+    if (r.error) throw r.error;
+  }
   catch (e) { dlg(); return showErr('That flag did not go up.', String(e && e.message || e)); }
   dlg();
   await load();
@@ -7861,8 +7907,8 @@ function flagsView() {
         <span class="th">${isPhoto(p) ? `<img alt=""${p.url ? ` src="${esc(p.url)}"` : ''}>`
           : `<video muted playsinline preload="none"${lazyPoster(p)}></video>`}</span>
         <span class="gr"><b>${esc(name(u))} · ${esc(effort(p))}</b>
-          <em>${f.outcome === 'upheld' ? 'Needs redoing' : f.outcome ? 'Stands' : `${yes} of ${v.length} say redo`}</em></span>
-        ${f.outcome ? `<span class="tag ${f.outcome === 'upheld' ? 'bad' : 'good'}">${f.outcome === 'upheld' ? 'Redo' : 'Stands'}</span>`
+          <em>${f.outcome === 'upheld' ? (cutOf(f, p) ? `${cutOf(f, p)} removed` : 'Needs redoing') : f.outcome ? 'Stands' : `${yes} of ${v.length} say redo`}</em></span>
+        ${f.outcome ? `<span class="tag ${f.outcome === 'upheld' ? 'bad' : 'good'}">${f.outcome === 'upheld' ? (cutOf(f, p) ? `−${f.amount}` : 'Redo') : 'Stands'}</span>`
           : `<span class="tag live num" data-until="${f.closes}">${esc(leftOf(f.closes))}</span>`}</button>`;
     }).join('')}</div>`}`;
 }
@@ -7876,7 +7922,7 @@ function flagView(id) {
   const yes = v.filter(x => x.yes).length, no = v.length - yes;
   const g = S.groups.find(x => x.id === p.groupId);
   const eligible = Math.max(0, (g ? g.members.length : v.length + 1) - 1);
-  const open = !f.outcome;
+  const open = !f.outcome, cut = cutOf(f, p);
   return `<div class="fbar">
       <button type="button" class="backx" onclick="closeFlag()" aria-label="Back">
         <svg viewBox="0 0 24 24"><path d="M15 5l-7 7 7 7"/></svg></button>
@@ -7887,14 +7933,17 @@ function flagView(id) {
     </div>
     ${f.outcome ? `<div class="verdict${f.outcome === 'upheld' ? ' bad' : ''}">
       <span class="sec">The group decided</span>
-      <b>${f.outcome === 'upheld' ? 'Needs redoing' : 'It stands'}</b>
-      <p>${f.outcome === 'upheld'
+      <b>${f.outcome === 'upheld' ? (cut ? `${f.amount} of ${p.amount} removed` : 'Needs redoing') : 'It stands'}</b>
+      <p>${f.outcome === 'upheld' && cut
+        ? `${esc(mine ? 'Your' : name(user(p.userId)) + '’s')} ${effort(p)} counts as ${+p.amount - f.amount} towards ${esc(dayLabel(p.day))}.${mine && p.day === today() ? ' Post again today to make up the rest.' : ''}`
+        : f.outcome === 'upheld'
         ? `${esc(mine ? 'Your' : name(user(p.userId)) + '’s')} ${esc(effort(p))} no longer counts towards ${esc(dayLabel(p.day))}.`
         : `${esc(effort(p))} counts, exactly as it did before.`}</p></div>` : ''}
     ${feed([p], true, true)}
     <div class="why">
       <div class="head">${av(user(f.by), 'sm')}<b>${esc(name(user(f.by)))} questioned this</b><span>${esc(ago(f.ts))}</span></div>
-      <p>${esc(f.reason)}</p>
+      <p>${esc(f.reason)}</p>${cut ? `
+      <p><b>Remove ${cut}</b></p>` : ''}
     </div>
     ${open ? (mine
       ? `<div class="card empty"><b>This one is about you</b>
@@ -14292,7 +14341,10 @@ function bannerFor({table, ev, row}) {
     if (ev === 'UPDATE') {
       if (!row.outcome) return null;
       const yours = mine(p);
-      return {...by(p.userId), text: row.outcome === 'upheld'
+      const cut = cutOf({amount: row.amount ?? null}, p);
+      return {...by(p.userId), text: row.outcome === 'upheld' && cut
+        ? `${cut} removed from ${yours ? 'your' : 'their'} post — the group decided`
+        : row.outcome === 'upheld'
         ? `${yours ? 'Your' : 'Their'} ${esc(effort(p))} needs redoing — the group decided`
         : `${yours ? 'Your' : 'Their'} ${esc(effort(p))} stands — the group decided`, go: `#flag-${row.id}`};
     }
