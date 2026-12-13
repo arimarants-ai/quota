@@ -138,7 +138,7 @@
       .map(p => ({ on_profile: false, ...p, ...(p.id in self.__onprofile ? { on_profile: self.__onprofile[p.id] } : {}) }))
       // Proof already on R2 (schema v50), for the cases about where a file is signed.
       .map(p => (M().r2 && !p.video_store ? { ...p, video_store: 'r2' } : p))
-      // Extra photos and videos on Ari's post (v69), when a case asks for them.
+      // Extra photos and videos on Ari's post (v70), when a case asks for them.
       .map(p => (M().extrasPost && p.id === 1 ? { ...p, extras: [{ key: '1/u1/a.jpg', kind: 'photo', w: 1080, h: 1350 }, { key: '1/u1/b.mp4', kind: 'video', dur: 3 }] } : p))
       // Under review, or taken down (v56), for the cases about who still sees what.
       .map(p => ((M().hidden || []).includes(p.id) ? { ...p, hidden_at: new Date().toISOString() } : p))
@@ -261,6 +261,9 @@
       // refused the way Postgres refuses it.
       if (st.op === 'insert' && t === 'badges' && self.__badgesBefore62 && [].concat(st.row || []).some(r => r.streak === 10))
         return { data: null, error: { code: '23514', message: 'new row for relation "badges" violates check constraint "badges_streak_check"' } };
+      // A project that has not run v69 yet: flags has no amount column, and PostgREST says so.
+      if (st.op === 'insert' && t === 'flags' && self.__noFlagAmount && st.row && 'amount' in st.row)
+        return { data: null, error: { code: 'PGRST204', message: "Could not find the 'amount' column of 'flags' in the schema cache" } };
       if (st.or != null) return { data: matches(rows(t), st.or), error: null };
       if (st.op) return { data: null, error: null };
       const out = result(t);
@@ -328,7 +331,7 @@
         for (const r of [].concat(row)) self.__badges.push({ earned_at: new Date().toISOString(), ...r });
       if (t === 'comments') self.__cmts.push({ id: 700 + self.__cmts.length, created_at: new Date().toISOString(), ...row });
       if (t === 'wheel_days') self.__ticks.push({ ...row });
-      // A project that has not run v69: the column for extra photos and videos is not there,
+      // A project that has not run v70: the column for extra photos and videos is not there,
       // and PostgREST says so the way it does for any column it has never heard of.
       if (t === 'posts' && row.extras && M().noExtrasCol) {
         self.__extrasRefused = (self.__extrasRefused || 0) + 1;
@@ -336,7 +339,7 @@
       }
       if (t === 'posts') self.__posts.push({ id: 500 + self.__posts.length, created_at: new Date().toISOString(), caption: '', ...row });
       if (t === 'stories') self.__stories.push({ id: 600 + self.__stories.length, created_at: new Date().toISOString(), body: null, media_path: null, style: {}, ...row });
-      if (t === 'flags') {
+      if (t === 'flags' && !(self.__noFlagAmount && 'amount' in row)) {
         const id = 800 + self.__flags.length;
         // Four hours off, standing in for three before the flagged person's midnight, and
         // ignoring whatever the page sent, the same as the trigger does.

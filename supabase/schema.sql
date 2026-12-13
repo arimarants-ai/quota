@@ -5335,7 +5335,116 @@ revoke all on table public.apple_tokens from public, anon, authenticated;
 grant select, insert, update, delete on table public.apple_tokens to service_role;
 
 -- ============================================================
--- v69 (extra photos and videos on a post): safe to run on an existing project, and safe
+-- v69 (a flag says how much): safe to run on an existing project, and safe to run twice.
+--
+-- A flag used to be all or nothing: upheld, and the whole post stopped counting. Now
+-- whoever raises one says how much of it to take off, and an upheld flag takes off that
+-- much and no more. flags.amount is null for the whole post, which is what every flag
+-- raised before this is, and what the app sends until this block has run.
+--
+-- The post is still left exactly as it was (see v27). What a post counts for is its amount
+-- less whatever upheld flags on it took off, never below nothing and never more than the
+-- post in total, however many there are. post_counted() is that one rule, and everything
+-- that adds up a day reads it instead of leaving an upheld post out.
+-- ============================================================
+alter table public.flags add column if not exists amount integer;
+do $$ begin
+  if not exists (select 1 from pg_constraint where conname = 'flags_amount_positive'
+                   and conrelid = 'public.flags'::regclass) then
+    alter table public.flags add constraint flags_amount_positive check (amount >= 1);
+  end if;
+end $$;
+
+create or replace function public.post_counted(p_post bigint, p_amount numeric)
+returns numeric language sql stable set search_path = public as $$
+  select greatest(0, p_amount - least(p_amount, coalesce((
+    select sum(coalesce(f.amount, p_amount)) from public.flags f
+     where f.post_id = p_post and f.outcome = 'upheld'), 0)));
+$$;
+revoke all on function public.post_counted(bigint, numeric) from public, anon, authenticated;
+
+-- As v27's, and one thing more: an amount the size of the post or bigger is the whole post,
+-- so it is stored as the whole post rather than as a number that would go stale.
+create or replace function public.flag_open_guard() returns trigger
+language plpgsql security definer set search_path = public as $$
+declare zone text; nine timestamptz; whole int;
+begin
+  select coalesce(nullif(pr.tz, ''), 'UTC'), p.amount into zone, whole
+    from public.posts p join public.profiles pr on pr.id = p.user_id where p.id = new.post_id;
+  begin
+    nine := ((now() at time zone zone)::date + time '21:00') at time zone zone;
+  exception when others then
+    nine := ((now() at time zone 'UTC')::date + time '21:00') at time zone 'UTC';
+  end;
+  new.by_user := auth.uid();
+  new.created_at := now();
+  new.outcome := null; new.closed_at := null;
+  if new.amount is not null and (whole is null or new.amount >= whole) then new.amount := null; end if;
+  new.closes_at := greatest(nine, now() + interval '30 minutes');
+  return new;
+end $$;
+
+-- What somebody has put in towards one metric between two days: as v63's, with an upheld
+-- flag taking off what it said rather than the whole post.
+create or replace function public.done_between(p_group bigint, p_user uuid, p_metric text, p_from date, p_to date)
+returns numeric language sql stable set search_path = public as $$
+  select coalesce(sum(public.post_counted(po.id, po.amount)), 0) from public.posts po
+   where po.group_id = p_group and po.user_id = p_user and po.metric = p_metric
+     and po.day between p_from and p_to and po.removed_at is null;
+$$;
+revoke all on function public.done_between(bigint, uuid, text, date, date) from public, anon, authenticated;
+
+-- The same for a challenge's days (as v63's otherwise).
+create or replace function public.challenge_day_count(p_spin bigint, p_today date)
+returns int language sql stable set search_path = public as $$
+  with s as (
+    select sp.id, sp.user_id, sp.cycle, w.every_days, w.starts_on, g.quotas, g.schedule
+      from public.spins sp
+      join public.wheels w on w.id = sp.wheel_id
+      join public.groups g on g.id = w.group_id
+     where sp.id = p_spin
+  ), span as (
+    select s.*, (s.starts_on + (s.cycle * s.every_days))::date as c0,
+                least((s.starts_on + ((s.cycle + 1) * s.every_days - 1))::date, p_today) as c1
+      from s
+  ), d as (
+    select span.*, gs::date as day
+      from span, lateral generate_series(span.c0, span.c1, interval '1 day') gs
+     where span.c1 >= span.c0
+  )
+  select count(*)::int from d
+   where jsonb_array_length(coalesce(d.quotas, '[]'::jsonb)) > 0
+     and not exists (
+       select 1 from jsonb_array_elements(d.quotas) q
+        where coalesce((
+                select sum(public.post_counted(po.id, po.amount)) from public.posts po
+                 where po.spin_id = d.id and po.user_id = d.user_id and po.day = d.day
+                   and po.metric = q->>'metric' and po.removed_at is null
+              ), 0) < case when d.schedule in ('monthly', 'yearly') then 1 else (q->>'target')::numeric end);
+$$;
+revoke all on function public.challenge_day_count(bigint, date) from public, anon, authenticated;
+
+-- Most in one video is what a post counts for, so one cut down by a flag is judged at what
+-- is left of it (as v64's otherwise).
+create or replace function public.award_top(p_group bigint, p_from date, p_to date)
+returns table (user_id uuid, amount int, metric text)
+language sql stable security definer set search_path = public as $$
+  with m as (
+    select g.quotas->0->>'metric' as metric from public.groups g where g.id = p_group
+  ), c as (
+    select po.user_id, public.post_counted(po.id, po.amount)::int as amount, po.metric
+      from public.posts po join m on po.metric = m.metric
+     where po.group_id = p_group and po.day between p_from and p_to
+       and po.removed_at is null
+       and exists (select 1 from public.group_members gm where gm.group_id = p_group and gm.user_id = po.user_id)
+  )
+  select distinct c.user_id, c.amount, c.metric from c
+   where c.amount > 0 and c.amount = (select max(c2.amount) from c c2);
+$$;
+revoke all on function public.award_top(bigint, date, date) from public, anon, authenticated;
+
+-- ============================================================
+-- v70 (extra photos and videos on a post): safe to run on an existing project, and safe
 -- to run twice. No redeploy: the media function already signs, and refuses to delete,
 -- whatever media_held() says, and the app works without this block (it posts the live take
 -- alone until the column is here).
