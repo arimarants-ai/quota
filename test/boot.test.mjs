@@ -189,7 +189,9 @@ async function withPage(mode, body, using = browser) {
     HTMLDialogElement.prototype.showModal = function () {
       show.call(this);
       if (this.id !== 'ask' || self.__realAsk) return;
-      const p = this.querySelector('p'), text = p ? p.textContent : '', asking = this.querySelectorAll('button').length > 1;
+      // What it says is its title and its text, as one line.
+      const text = [...this.querySelectorAll('h2, p')].map(x => x.textContent).join(' '), asking = this.querySelectorAll('button').length > 1;
+      if (self.__alerts) self.__alerts.push(text);
       self.__dialogShown(text);
       this.close(asking && self.confirm !== nativeConfirm && self.confirm(text) ? '1' : '');
     };
@@ -1035,7 +1037,7 @@ await withPage(SIGNED_IN, async (page, alerts) => {
   await page.locator('#dlg input[name=days]').fill('1, 9');
   await page.locator('#dlg button.primary').click();
   await page.waitForTimeout(300);
-  check('a day wheel longer than the cycle is refused', alerts.some(a => /cannot ask for more than 3/.test(a)), alerts.join(' | '));
+  check('a day wheel longer than the cycle is refused', alerts.some(a => /ask for 3 at most/.test(a)), alerts.join(' | '));
 });
 
 // breaks_streak: a cycle that closed with the challenge unfinished ends the streak on the
@@ -2524,7 +2526,7 @@ await withPage({ session: null }, async page => {
     JSON.stringify(again));
 
   // A wrong code is refused and leaves them where they are.
-  await page.evaluate(() => { self.__MODE.otpError = 'Token has expired or is invalid'; self.__alerts = []; window.alert = m => self.__alerts.push(m); });
+  await page.evaluate(() => { self.__MODE.otpError = 'Token has expired or is invalid'; self.__alerts = []; });
   await page.locator('#app input[name=code]').fill('000000');
   await page.locator('#app form button.primary').click();
   await page.waitForTimeout(400);
@@ -2640,7 +2642,7 @@ await withPage({ session: { user: { id: 'u1' } }, noUsername: true }, async page
     /log out/i.test(await page.innerText('#app')));
 
   // A name somebody already has is refused before it is sent.
-  await page.evaluate(() => { self.__alerts = []; window.alert = m => self.__alerts.push(m); });
+  await page.evaluate(() => { self.__alerts = []; });
   await page.locator('#app input[name=username]').fill('sam');
   await page.locator('#app input[name=display_name]').fill('Sam Two');
   await page.locator('#app input[name=birthday]').fill('1999-04-02');
@@ -2931,7 +2933,7 @@ await withPage(SIGNED_IN, async page => {
 // An address that already has an account is said to, and goes to logging in with it.
 await withPage({ session: null, emailTaken: true }, async page => {
   await settle(page);
-  await page.evaluate(() => { self.__alerts = []; window.alert = m => self.__alerts.push(m); S.auth = 'signup'; render(); });
+  await page.evaluate(() => { self.__alerts = []; S.auth = 'signup'; render(); });
   await page.waitForTimeout(200);
   await page.locator('#app input[name=id]').fill('ari@example.com');
   await page.locator('#app input[name=password]').fill('hunter22');
@@ -2954,7 +2956,7 @@ await withPage({ session: { user: { id: 'u1' } }, noUsername: true, meta: { full
   await page.locator('#app input[name=username]').fill('sam');
   await page.waitForTimeout(300);
   check('  one somebody has is said to be taken while it is typed', /taken/.test(await page.locator('#unick').innerText()));
-  await page.evaluate(() => { self.__alerts = []; window.alert = m => self.__alerts.push(m); });
+  await page.evaluate(() => { self.__alerts = []; });
   await page.locator('#app input[name=username]').fill('ari_m');
   const young = new Date(); young.setFullYear(young.getFullYear() - 12);
   await page.locator('#app input[name=birthday]').fill(young.toLocaleDateString('en-CA'));
@@ -3005,7 +3007,7 @@ await withPage({ session: null, providers: { google: true } }, async page => {
   check('  the log-in screen offers it too, above the password', await page.locator('#app .oauth.google').count() === 1
     && /or/i.test(await page.locator('#app .or').innerText()));
   // Coming back from Google with a refusal in the address says so in words.
-  await page.evaluate(() => { self.__alerts = []; window.alert = m => self.__alerts.push(m);
+  await page.evaluate(() => { self.__alerts = [];
     history.replaceState(null, '', '#error=access_denied&error_description=denied'); goToHash(); });
   check('  a cancelled Google sign-in says so', /cancelled/.test((await page.evaluate(() => self.__alerts)).join(' ')) && !(await page.evaluate(() => location.hash)));
 });
@@ -3167,7 +3169,7 @@ await withPage(SIGNED_IN, async page => {
     d.querySelector('button:not(.bad)').click();
     return { shown, yes: await yes, no: await no };
   });
-  check('the app asks in its own dialog', r.shown.text === 'Delete this?' && r.shown.btns.join() === 'Cancel,Delete', JSON.stringify(r));
+  check('the app asks in its own dialog', r.shown.text === 'Delete this?' && r.shown.btns.join() === 'Delete,Cancel', JSON.stringify(r));
   check('  and acts on yes and on no', r.yes === true && r.no === false, JSON.stringify(r));
 });
 // The iPhone app's keyboard: its height, from the Keyboard plugin, is what the page makes room
@@ -4480,7 +4482,7 @@ await withPage({ ...NO_WHEEL, friends: true }, async (page, alerts) => {
   await page.locator('.csend button.primary').click();
   await page.waitForTimeout(500);
   const said = alerts.join(' | ');
-  check('  language the filter turns away is refused', /cannot go on Quota/i.test(said), said);
+  check('  language the filter turns away is refused', /can(no|')t go on Quota/i.test(said), said);
   check('    without repeating the word back at you', !said.toLowerCase().includes(swear),
     said.replace(new RegExp(swear, 'ig'), '***'));
   check('      while still saying which kind it was', /swear word/i.test(said), said);
@@ -6229,7 +6231,7 @@ await withPage(NO_WHEEL, async (page, alerts) => {
   });
   await page.waitForTimeout(500);
   check('  a file older than the camera session is refused',
-    alerts.some(a => /not recorded just now/i.test(a)), alerts.join(' | '));
+    alerts.some(a => /filmed just now/i.test(a)), alerts.join(' | '));
   check('    and is not held as the take', await page.evaluate(() => recorded === null));
 
   // And with no camera session behind it at all.
@@ -8862,7 +8864,7 @@ await withPage({ ...NO_WHEEL, extraGroups: [{ id: 2, name: 'Readers', goal: 'a b
   check('editing a group with a goal opens More already', await page.locator('#dlg details.gmore').evaluate(d => d.open));
   await page.locator('#dlg .stile:has(input[value=monthly])').click();
   await page.locator('#dlg button.primary').click(); await page.waitForTimeout(500);
-  check('  changing how often asks first', alerts.includes('Streaks will be recounted under the new schedule.'), alerts.join(' | '));
+  check('  changing how often asks first', alerts.some(a => /Streaks will be recounted/.test(a)), alerts.join(' | '));
   check('    and saying no saves nothing', await page.evaluate(() => !self.__edits.some(e => e.table === 'groups' && 'schedule' in e)) && await page.evaluate(() => $('#dlg').open));
   await page.evaluate(() => { self.confirm = () => true; });
   await page.locator('#dlg button.primary').click(); await page.waitForTimeout(1200);

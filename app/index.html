@@ -103,6 +103,13 @@ button.small,button.more,button.lk,button.react,button.flg,button.chatbtn,button
 button.small::after,button.more::after,button.sound::after,button.lk::after,button.react::after,button.flg::after,button.chatbtn::after,
 button.gear::after,button.backx::after,button.emo::after,button.gback::after,button.back::after{content:"";position:absolute;left:50%;top:50%;
   width:max(100%,44px);height:max(100%,44px);transform:translate(-50%,-50%)}
+/* The rest of the small ones. ::before rather than ::after, which some of these draw with. */
+button:is(.ghost,.creply,.clk,.gtag,.tb),#dlg .dlgx,#story .who .x,#recap .who .x,#story .seenby .hd .x{position:relative}
+#dlg .dlgx{position:absolute}
+button:is(.ghost,.creply,.clk,.gtag,.tb)::before,#dlg .dlgx::before,#story .who .x::before,#recap .who .x::before,#story .seenby .hd .x::before{
+  content:"";position:absolute;left:50%;top:50%;width:max(100%,44px);height:max(100%,44px);transform:translate(-50%,-50%)}
+/* No waiting to see whether a tap is the first half of a double tap. */
+button,a,label,select,summary,[role=button],[onclick]{touch-action:manipulation}
 .reasons{margin-top:6px}
 .reasons .check{margin:0;padding:12px 0;border-bottom:1px solid var(--hair);color:var(--text)}
 .reasons .check:last-child{border-bottom:0}
@@ -1146,9 +1153,12 @@ button.rg{border:0;font:inherit}
 .post .head .who{background:none;padding:0;border-radius:0;font-weight:800;font-size:14.5px;line-height:1.2;color:var(--text);display:block;text-align:left;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .post .head .who:active{opacity:.5}
 /* One post on its own, because a tile can be from a group this account is not in. */
-#one{position:fixed;inset:0;z-index:65;background:var(--bg);overflow-y:auto;animation:slidein .28s cubic-bezier(.32,.72,0,1);will-change:transform}
+#one{position:fixed;inset:0;z-index:65;background:var(--bg);overflow-y:auto;overscroll-behavior:contain;animation:slidein .34s cubic-bezier(.32,.72,0,1);will-change:transform;
+  box-shadow:-10px 0 30px -12px rgba(0,0,0,.35)}
 #one[hidden]{display:none}
-@keyframes slidein{from{opacity:.4;transform:translateX(26px)}}
+/* Solid the whole way across: only the position moves, never the opacity, so what is
+   underneath cannot show through the screen arriving over it. */
+@keyframes slidein{from{transform:translateX(100%)}}
 .onebar{position:sticky;top:0;z-index:2;background:var(--bg);
   padding:calc(8px + env(safe-area-inset-top)) 8px 8px}
 .onebar .backx{margin:0 0 0 6px}           /* the bar already has the padding the screen version needs */
@@ -1731,6 +1741,10 @@ main.chatting{padding:0;min-height:0;height:calc(100vh - var(--kb,0px));height:c
    it, which is the hitch at the start of a drag: the browser deciding, mid-gesture, that a
    screen it was painting in place now needs compositing. */
 :root.moving #app{position:relative;will-change:transform}
+/* The screen arriving (or leaving) over the photograph of the last one is a solid sheet of
+   paper, edge to edge and top to bottom, so the feed never shows through a conversation. */
+:root.moving #app,:root.grabbing #app{background:var(--bg);min-height:100vh;min-height:100dvh;
+  box-shadow:0 0 0 max(0px, calc((100vw - 600px) / 2)) var(--bg),-10px 0 30px -12px rgba(0,0,0,.35)}
 :root.moving,:root.moving body{overflow-x:clip}
 /* And from the finger going down, before it has moved at all: a layer made on the first
    frame of a drag is a hitch on the first frame of a drag. Cleared when the finger lifts. */
@@ -1761,7 +1775,8 @@ main.chatting{padding:0;min-height:0;height:calc(100vh - var(--kb,0px));height:c
    the box being typed into. */
 :root.keys .bar{display:none}
 dialog{background:var(--sheet);color:var(--text);border:0;border-radius:24px 24px 0 0;width:100%;max-width:100%;
-  margin:auto 0 var(--kb, 0px);max-height:calc(100dvh - var(--kb, 0px) - 24px);overflow:auto;
+  margin:auto 0 var(--kb, 0px);max-height:calc(100dvh - var(--kb, 0px) - max(24px, env(safe-area-inset-top) + 12px));overflow:auto;
+  overscroll-behavior:contain;
   padding:20px 18px calc(18px + env(safe-area-inset-bottom));box-shadow:0 -10px 40px rgba(0,0,0,.2)}
 dialog::backdrop{background:rgba(18,33,43,.5);backdrop-filter:blur(2px)}
 /* A sheet comes up from the bottom and goes back the way it came; a grab handle says so,
@@ -1770,6 +1785,8 @@ dialog::backdrop{background:rgba(18,33,43,.5);backdrop-filter:blur(2px)}
    sheet's top edge, though the line drawn in it is four pixels. touch-action:none so the
    drag is the sheet's and not a scroll of what is in it. */
 #dlg .grab{position:relative;height:34px;margin:-20px -18px 6px;touch-action:none;cursor:grab}
+/* While anything is up over the page, the page holds still under it. */
+:root.locked,:root.locked body{overflow:hidden}
 #dlg .grab::after{content:"";position:absolute;left:50%;top:14px;width:36px;height:4px;margin-left:-18px;border-radius:2px;background:var(--line)}
 #dlg[open]{animation:sheet .42s cubic-bezier(.32,.72,0,1)}
 #dlg[open]::backdrop{animation:fade .3s}
@@ -1784,17 +1801,36 @@ dialog::backdrop{background:rgba(18,33,43,.5);backdrop-filter:blur(2px)}
 }
 @keyframes popout{to{opacity:0;transform:scale(.96)}}
 @keyframes fade{from{opacity:0}}
-/* The app's own alert and confirm, in place of the browser's: a card in the middle, over
+/* The app's own questions and notices, in place of the browser's: a card in the middle, over
    whatever else is up (a sheet, the camera), in the app's colours and type. */
-#ask{margin:auto;width:min(320px,calc(100vw - 48px));max-height:none;border-radius:22px;padding:22px 18px 14px;text-align:center;
-  box-shadow:0 20px 60px -20px rgba(0,0,0,.45)}
+#ask{margin:auto;width:min(318px,calc(100vw - 40px));max-height:calc(100dvh - 40px);border-radius:24px;padding:24px 18px 16px;text-align:center;
+  background:var(--sheet);font-family:Inter,"Plus Jakarta Sans",system-ui,sans-serif;box-shadow:0 20px 60px -20px rgba(0,0,0,.45)}
 #ask[open]{animation:askin .2s cubic-bezier(.2,.8,.2,1)}
 #ask[open]::backdrop{animation:fade .2s}
-#ask p{margin:0 4px 18px;font-size:15px;line-height:1.45;white-space:pre-line;font-weight:600}
-#ask .row{display:flex;gap:8px}
-#ask .row button{flex:1;min-height:46px}
-#ask .row button.bad{background:#d1344f;color:#fff}
+#ask h2{margin:0 4px 8px;font-size:19px;font-weight:800;line-height:1.25}
+#ask p{margin:0 4px 20px;font-size:15px;line-height:1.45;white-space:pre-line;color:var(--muted);font-weight:500}
+#ask .col{display:flex;flex-direction:column;gap:8px}
+#ask .col button{width:100%;min-height:48px;white-space:normal}
+#ask .col button.primary{background:var(--text);color:var(--bg)}
+#ask .col button.go{background:var(--mk);color:var(--onmk)}
+#ask .col button.soft{background:var(--soft);color:var(--text)}
+#ask .col button.ghost{background:none;color:var(--muted);min-height:40px}
+#ask .col button.bad{background:#d1344f;color:#fff}
 @keyframes askin{from{opacity:0;transform:scale(.94)}}
+/* The strip under the clock and battery. Whatever scrolls up under it is frosted, so the
+   time never sits on top of a photo or a line of text. Over the page, under every sheet. */
+#sbar{position:fixed;left:0;right:0;top:0;height:env(safe-area-inset-top);z-index:68;pointer-events:none;
+  background:rgba(255,255,255,.72);-webkit-backdrop-filter:blur(14px) saturate(1.6);backdrop-filter:blur(14px) saturate(1.6)}
+:root[data-theme=dark] #sbar{background:rgba(10,11,12,.72)}
+/* Pull to refresh: a small pill that comes down from under the strip with the finger. */
+#ptr{position:fixed;left:50%;top:calc(env(safe-area-inset-top) + 6px);z-index:67;pointer-events:none;
+  width:36px;height:36px;margin-left:-18px;border-radius:50%;background:var(--card);box-shadow:0 6px 18px -6px rgba(0,0,0,.35);
+  display:grid;place-items:center;opacity:0;transform:translateY(-48px)}
+#ptr[hidden]{display:none}
+#ptr i{width:18px;height:18px;border-radius:50%;border:2.5px solid var(--line);border-top-color:var(--mk);transform:rotate(var(--r,0deg))}
+#ptr.ready i{border-color:var(--mk);border-top-color:var(--mk);border-right-color:var(--line)}
+#ptr.spin i{animation:spin .8s linear infinite}
+#ptr.back{transition:transform .25s cubic-bezier(.32,.72,0,1),opacity .2s}
 /* A password box and its eye: the eye is a whole fingertip, inside the box's right end. */
 .pw{position:relative;display:block}
 .pw input{padding-right:52px}
@@ -2189,6 +2225,8 @@ button.tdgo{background:#d1344f;color:#fff}
 <div id="ghost" hidden inert aria-hidden="true"></div>
 <div id="dim" hidden aria-hidden="true"></div>
 <nav class="bar" id="bar" hidden></nav>
+<div id="sbar" aria-hidden="true"></div>
+<div id="ptr" hidden aria-hidden="true"><i></i></div>
 <dialog id="dlg"></dialog>
 <dialog id="ask" role="alertdialog" aria-describedby="askmsg"></dialog>
 <div id="one" hidden role="dialog" aria-label="One post"></div>
@@ -2281,7 +2319,7 @@ if (typeof supabase === 'undefined') {
 // Kept in step with VERSION in sw.js, and checked by test/static.test.mjs. It is what
 // answers "which build is this phone actually running", which is the first thing worth
 // knowing about a fault that only happens on somebody's own device.
-const BUILD = 'quota-v199';
+const BUILD = 'quota-v200';
 const SUPABASE_URL = 'https://txvjakpeyfnzigtsvmja.supabase.co';
 const SUPABASE_KEY = 'eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBhYmFzZSIsInJlZiI6InR4dmpha3BleWZuemlndHN2bWphIiwicm9sZSI6ImFub24iLCJpYXQiOjE3ODgyOTgzMDgsImV4cCI6MjEwMzg3NDMwOH0.W5YleWkxqjWFN-V9THtpO7Jcwy6LalqIYyAblXjkb9c';
 // Max video size. 50 MB is the hard cap on Supabase's free plan (verified: 50 MB uploads, 51 MB rejected).
@@ -2310,29 +2348,54 @@ const sb = supabase.createClient(SUPABASE_URL, SUPABASE_KEY, {global: {fetch: ti
 // undefined, so every native branch falls straight through to what the page always did.
 const NATIVE = !!(window.Capacitor && Capacitor.isNativePlatform && Capacitor.isNativePlatform());
 const plug = n => NATIVE ? (Capacitor.Plugins || {})[n] : undefined;
-// The app's own alert and confirm. The browser's put the web address over the question in
-// a box drawn by Safari, which is the clearest sign there is that this is a web page.
-// ask() is a promise of yes or no; alert() is replaced outright and no longer stops the
-// page while it is up, which nothing here relied on. One at a time, in the order asked.
+// The app's own questions and notices, in place of the browser's: those put the web address
+// over the question in a box drawn by Safari, the clearest sign there is of a web page.
+//   ask({title, text, buttons: [{label, kind: 'primary'|'go'|'soft'|'ghost'|'danger', value}]})
+// resolves with the value of the button pressed, or undefined for Escape or a tap outside.
+//   ask({title, text, ok, cancel, danger}) and ask(text, ok, cancel) are the yes/no form of
+// it and resolve true or false. tell(text, title) is a notice with one OK. One at a time,
+// in the order asked; nothing waits on a notice unless it awaits it.
 let asking = Promise.resolve();
-function ask(msg, ok = 'OK', cancel = 'Cancel') {
-  return asking = asking.then(() => new Promise(done => {
+function ask(o, ok, cancel) {
+  if (typeof o !== 'object' || !o) o = {text: o, ok, cancel};
+  let buttons = o.buttons, yesNo = false;
+  if (!buttons) {
+    yesNo = true;
+    const okLabel = o.ok || 'OK', danger = o.danger != null ? o.danger : /^(Delete|Remove|Leave|Discard|Take|Sign out|Unfriend)/.test(okLabel);
+    buttons = [{label: okLabel, kind: danger ? 'danger' : 'primary', value: true}];
+    if (o.cancel !== '' && o.cancel !== false) buttons.push({label: o.cancel || 'Cancel', kind: 'soft', value: false});
+  }
+  const p = asking.then(() => new Promise(done => {
     const d = document.getElementById('ask');
-    if (!d || !d.showModal) return done(cancel ? window.confirm(msg) : true);
-    const b = (v, t, c = '') => { const x = document.createElement('button'); x.type = 'button'; x.value = v; x.textContent = t; x.className = c; return x; };
-    const p = document.createElement('p'), row = document.createElement('div');
-    p.id = 'askmsg'; p.textContent = String(msg); row.className = 'row';
-    if (cancel) row.append(b('', cancel));
-    row.append(b('1', ok, /^(Delete|Remove|Leave|Discard|Take)/.test(ok) ? 'bad' : 'primary'));
-    d.replaceChildren(p, row);
+    const none = yesNo ? false : undefined;
+    if (!d || !d.showModal) return done(yesNo && buttons.length === 1 ? true : none);
+    const col = document.createElement('div'), body = [];
+    if (o.title) { const h = document.createElement('h2'); h.textContent = String(o.title); body.push(h); }
+    if (o.text != null && o.text !== '') { const t = document.createElement('p'); t.id = 'askmsg'; t.textContent = String(o.text); body.push(t); }
+    col.className = 'col';
+    const KIND = {primary: 'primary', go: 'go', soft: 'soft', ghost: 'ghost', danger: 'bad'};
+    buttons.forEach((b, i) => { const x = document.createElement('button'); x.type = 'button'; x.dataset.i = i;
+      x.textContent = b.label; x.className = KIND[b.kind] || 'soft'; col.append(x); });
+    d.replaceChildren(...body, col);
+    let picked = null;
+    d.onclick = e => {
+      const x = e.target.closest('button');
+      if (x) { picked = buttons[+x.dataset.i]; return d.close(); }
+      // A tap on the dimmed part around the card is "never mind".
+      const r = d.getBoundingClientRect();
+      if (e.target === d && (e.clientX < r.left || e.clientX > r.right || e.clientY < r.top || e.clientY > r.bottom)) d.close();
+    };
+    // close('1') with no button pressed is the first button: how a script answers for a person.
+    d.onclose = () => { if (!picked && d.returnValue === '1') picked = buttons[0];
+      done(picked ? picked.value : (yesNo && buttons.length === 1 ? true : none)); };
     d.returnValue = '';
-    d.onclick = e => { const x = e.target.closest('button'); if (x) d.close(x.value); };
-    d.onclose = () => done(d.returnValue === '1');
     d.showModal();
-    row.lastChild.focus();
+    (col.querySelector('.primary,.go,.bad') || col.firstChild).focus();
   }));
+  asking = p.catch(() => {});
+  return p;
 }
-window.alert = msg => { ask(msg, 'OK', ''); };
+const tell = (text, title) => ask({title, text, ok: 'OK', cancel: '', danger: false});
 // A page on the web opens over the app, in the phone's own in-app browser with a Done
 // button back, rather than throwing the app into Safari. Mail and the like still go to
 // their own apps. In a browser it is a new tab, as before.
@@ -2354,7 +2417,7 @@ const buzz = (kind = 'tap') => { const h = plug('Haptics'); if (!h) return;
 let quiet = 0;
 // A request that never reached the server, as opposed to one the server said no to.
 const netErr = e => /failed to fetch|load failed|networkerror|network request failed|fetch failed|aborted|abort/i.test(String((e && (e.message || e.name)) || e || ''));
-const q = async p => { const {data, error} = await p; if (error) { if (!quiet) { alert(friendlyError(error)); error.shown = true; } throw error; } return unhide(data); };
+const q = async p => { const {data, error} = await p; if (error) { if (!quiet) { tell(friendlyError(error)); error.shown = true; } throw error; } return unhide(data); };
 // ---- what a report took out of sight (schema v56)
 // A reported post, story, comment or message is hidden at once from everybody but whoever
 // made it, and one taken down is gone for good. The database already does this for
@@ -2382,7 +2445,7 @@ function reviewStop(x) {
 // review; an error is an error, said the way q() says them.
 async function delRow(table, id) {
   const {error, count} = await sb.from(table).delete({count: 'exact'}).eq('id', id);
-  if (error) { if (!quiet) { alert(friendlyError(error)); error.shown = true; } throw error; }
+  if (error) { if (!quiet) { tell(friendlyError(error)); error.shown = true; } throw error; }
   return count !== 0;
 }
 function suspendedStop() {
@@ -3424,7 +3487,7 @@ async function fetchAll() {
   if (own.error) own = await sb.from('profiles').select('*').eq('id', uid).maybeSingle();
   if (own.data && own.data.id) S.profiles[uid] = {...S.profiles[uid], ...own.data};
   S.me = S.profiles[uid];
-  if (!S.me) { console.error('Quota: no profile row for', uid); alert("Something went wrong setting up your account. Try again, and if it keeps happening, reopen the app."); await sb.auth.signOut(); }
+  if (!S.me) { console.error('Quota: no profile row for', uid); tell("Something went wrong setting up your account. Try again, and if it keeps happening, reopen the app."); await sb.auth.signOut(); }
   else keepTz();
 }
 
@@ -3972,7 +4035,7 @@ function refuse(hits, el) {
   const {why} = hits[0];
   if (el) { el.focus(); try { el.setSelectionRange(0, el.value.length); } catch (e) {} }
   const many = hits.length > 1;
-  alert(`Some of the language here cannot go on Quota.\n\n${BADWHY[why]}\n\nTake ${many ? 'those words' : 'that word'} out and the rest goes through.`);
+  tell(`${BADWHY[why]}\n\nTake ${many ? 'those words' : 'that word'} out and the rest goes through.`, "That can't go on Quota");
   return false;
 }
 function clean(f) {
@@ -5014,7 +5077,7 @@ function editStory(id) {
 async function delStory(id) {
   const st = S.stories.find(x => x.id === id);
   if (reviewStop(st)) return;
-  if (!await ask('Take this story down?', 'Take down')) return;
+  if (!await ask({title: 'Take this story down?', text: 'Nobody will be able to see it anymore.', ok: 'Take down'})) return;
   closeStory();
   S.stories = S.stories.filter(x => x.id !== id); render();
   try {
@@ -5064,7 +5127,7 @@ async function storyFrom(f) {
   // length in the file at all (a WebM from Android), so that is not asked of them.
   if (!photo) {
     const secs = f.ownCam != null ? f.ownCam : await clipSecs(f);
-    if (secs > STORY_SECS + 0.6) return alert(`That clip runs ${Math.round(secs)} seconds. A story can be ${STORY_SECS}.`);
+    if (secs > STORY_SECS + 0.6) return tell(`That clip runs ${Math.round(secs)} seconds. A story can be ${STORY_SECS}.`);
   }
   const small = await shrink(f, () => {});
   newStory({kind: photo ? 'photo' : 'video', file: small, body: ''});
@@ -5596,7 +5659,7 @@ async function takePendingJoin(ask) {
     }
   } catch (e) {
     setPending('');                        // a dead link is not something to carry around
-    alert(friendlyError(e, "Couldn't join that group. Try again in a moment."));
+    tell(friendlyError(e, "Couldn't join that group. Try again in a moment."));
   } finally { joining = false; S.tourHold = 0; render(); }
 }
 // The name behind a code, so the welcome screen can say what you were invited to rather
@@ -5671,7 +5734,7 @@ function joinDlg() {
 }
 async function joinFromBox(f) {
   const code = codeFrom(f.code.value);
-  if (!code) return alert('That does not look like a Quota invite link.');
+  if (!code) return tell("That doesn't look like a Quota invite link.");
   working(f, 'Joining…');
   setPending(code);
   dlg();
@@ -5748,8 +5811,8 @@ async function shareInvite(gid) {
 // Plain text to whatever the phone shares with, or copied where nothing can.
 async function shareText(text) {
   try { if (navigator.share) return await navigator.share({title: 'Quota', text}); } catch (e) { if (e && e.name === 'AbortError') return; }
-  try { await navigator.clipboard.writeText(text); alert(`Copied:\n\n${text}`); }
-  catch (e) { alert(text); }
+  try { await navigator.clipboard.writeText(text); tell(text, 'Copied'); }
+  catch (e) { tell(text); }
 }
 
 // ---- looking back: the month, your own numbers, and the recaps
@@ -6291,7 +6354,7 @@ async function shareRecap(gid, key) {
     const file = new File([blob], `${g.name.replace(/[^\w]+/g, '-').toLowerCase()}-recap.mp4`, {type: blob.type});
     if (await shareFile(file, `${r.name} — ${g.name} on Quota`)) await unlockedBy(gid);
   } catch (e) {
-    alert(friendlyError(e, "That didn't work. Try again in a moment."));
+    tell(friendlyError(e, "That didn't work. Try again in a moment."));
   } finally { box.querySelector('.rendering')?.remove(); }
 }
 
@@ -6299,7 +6362,7 @@ async function shareStreak(gid) {
   const g = S.groups.find(x => x.id === gid);
   if (!g) return;
   const blob = await streakCard(g, streak(g, me().id));
-  if (!blob) return alert('That card could not be drawn.');
+  if (!blob) return tell("That card couldn't be drawn. Try again.");
   const file = new File([blob], `${g.name.replace(/[^\w]+/g, '-').toLowerCase()}-streak.png`, {type: 'image/png'});
   if (await shareFile(file, `${g.name} on Quota`)) await unlockedBy(gid);
 }
@@ -7713,7 +7776,7 @@ async function toggleMsgReact(id, emoji) {
 }
 async function delMessage(id) {
   if (reviewStop(S.msgs.find(x => x.id === id))) return;
-  if (!await ask('Delete this message?', 'Delete')) return;
+  if (!await ask({title: 'Delete this message?', text: 'It goes for everyone in the conversation.', ok: 'Delete'})) return;
   const before = S.msgs;
   S.msgs = S.msgs.filter(x => x.id !== id); render();
   try { if (!(await delRow('messages', id))) { S.msgs = before; render(); reviewStop({review: true}); return; } }
@@ -8665,7 +8728,7 @@ async function deleteAccount(f) {
   } catch (e) {
     f.querySelectorAll('button').forEach(b => b.disabled = false);
     f.querySelector('button.primary').textContent = 'Delete everything';
-    alert(friendlyError(e, "Your account wasn't deleted. Check your connection and try again."));
+    tell(friendlyError(e, "Your account wasn't deleted. Check your connection and try again."));
     return;
   }
   // And nothing of it left on this phone: no notifications, no queued posts, no settings.
@@ -8677,7 +8740,7 @@ async function deleteAccount(f) {
   try { localStorage.clear(); } catch (e) {}
   dlg();
   await logout();
-  alert('Your account and everything in it has been deleted.');
+  tell('Everything in it is gone.', 'Account deleted');
 }
 function groupsShownDlg() {
   const m = me(), gs = myGroups(), want = m.shown_groups || [];
@@ -8702,12 +8765,12 @@ function passwordDlg() {
       <div class="row" style="margin-top:18px"><button type="button" onclick="dlg()">Cancel</button><button class="primary grow">Save</button></div></form>`);
 }
 async function savePassword(f) {
-  if (f.password.value !== f.again.value) return alert('Those two do not match.');
+  if (f.password.value !== f.again.value) return tell("The two passwords don't match.");
   working(f, 'Changing\u2026');
   const {error} = await sb.auth.updateUser({password: f.password.value});
-  if (error) return working(f, 'Save'), alert(friendlyError(error, "Couldn't change your password. Try again in a moment."));
+  if (error) return working(f, 'Save'), tell(friendlyError(error, "Couldn't change your password. Try again in a moment."));
   dlg();
-  alert('Password changed.');
+  tell('Use the new one next time you log in.', 'Password changed');
 }
 // ---- a profile, which is the same screen whoever is looking
 // Your own adds the gear and the grid's own count; somebody else's adds the way back. One
@@ -8905,7 +8968,7 @@ async function nativeSignIn(provider) {
   } catch (e) {
     // Closing the sheet is a change of mind, not something that went wrong.
     if (/cancel|1001/i.test(String(e?.message || e))) return;
-    return alert(friendlyError(e, `Couldn't sign in with ${who}. Try again.`));
+    return tell(friendlyError(e, `Couldn't sign in with ${who}. Try again.`));
   }
   // So the Apple connection can be cut when the account is deleted, which Apple requires.
   // Nothing waits on it: a sign-in that worked is not undone by this failing.
@@ -8935,7 +8998,7 @@ const oauthButtons = () => offers().map(p => `<button type="button" class="oauth
 async function oauth(provider) {
   if (NATIVE) return nativeSignIn(provider);
   const {error} = await sb.auth.signInWithOAuth({provider, options: {redirectTo: location.origin + '/'}});
-  if (error) alert(friendlyError(error, `Couldn't reach ${provider === 'apple' ? 'Apple' : 'Google'}. Try again.`));
+  if (error) tell(friendlyError(error, `Couldn't reach ${provider === 'apple' ? 'Apple' : 'Google'}. Try again.`));
 }
 // Straight after an invite is taken in a browser. The only screen here that changes when
 // there is a native app: these steps become a button to the App Store.
@@ -9970,7 +10033,7 @@ async function goSpin(wid, gid) {
     const first = await ask();
     sp = first.error && netErr(first.error) ? (await wait(1500), await q(ask())) : await q(Promise.resolve(first));
   }
-  catch (e) { if (!e.shown) alert(friendlyError(e)); const b = stage.querySelector('button'); if (b) { b.disabled = false; b.textContent = 'Spin'; } return; }
+  catch (e) { if (!e.shown) tell(friendlyError(e)); const b = stage.querySelector('button'); if (b) { b.disabled = false; b.textContent = 'Spin'; } return; }
   S.spins = [...S.spins.filter(x => x.id !== sp.id), sp];
   await reveal(sp, gid);
 }
@@ -9979,7 +10042,7 @@ async function goSpin(wid, gid) {
 // walk away from a result you did not like, and the database refuses it anyway.
 async function sitOut(wid, gid) {
   const w = S.wheels.find(x => x.id === wid);
-  if (!await ask(`Sit out ${w.name} until ${dayLabel(cycleStart(w, cycleOf(w) + 1))}?\n\nYou can post without spinning it, and nothing counts against you this time. Change your mind and you can still spin it before the cycle is up.`, 'Sit out')) return;
+  if (!await ask({title: `Sit out ${w.name}?`, text: `Until ${dayLabel(cycleStart(w, cycleOf(w) + 1))}. You can post without spinning, and nothing counts against you. Change your mind and you can still spin before the cycle ends.`, ok: 'Sit out'})) return;
   const stage = $('#spinstage');
   if (stage) stage.querySelectorAll('button').forEach(b => b.disabled = true);
   try { await q(sb.rpc('sit_out', {p_wheel: wid, p_day: today()})); }
@@ -10052,7 +10115,7 @@ $('#dlg').addEventListener('click', e => {
 // back. Closing animates from wherever the finger left it, because .out only names an end.
 $('#dlg').addEventListener('pointerdown', e => {
   const d = $('#dlg'), grab = e.target.closest && e.target.closest('#dlg .grab');
-  if (!grab || e.button || dlgBusy()) return;
+  if (!grab || e.button || dlgBusy() || e.pointerType === 'touch') return;   // a finger is sheetTouch's, below
   e.preventDefault();
   try { grab.setPointerCapture(e.pointerId); } catch (x) {}
   const y0 = e.clientY, t0 = performance.now();
@@ -10065,13 +10128,57 @@ $('#dlg').addEventListener('pointerdown', e => {
   };
   const up = () => {
     grab.removeEventListener('pointermove', move); grab.removeEventListener('pointerup', up); grab.removeEventListener('pointercancel', up);
-    d.style.transition = '';
-    if ((dy > Math.min(120, d.offsetHeight * .3) || (dy > 24 && v > .5)) && letGo()) return dlg();
-    d.style.transition = 'transform .28s cubic-bezier(.32,.72,0,1)'; d.style.transform = '';
-    setTimeout(() => { d.style.transition = ''; }, 300);
+    sheetLetGo(d, dy, v);
   };
   grab.addEventListener('pointermove', move); grab.addEventListener('pointerup', up); grab.addEventListener('pointercancel', up);
 });
+// With a finger the sheet can be pulled down by more than the handle: anywhere along its top
+// (the handle and the title under it), or anywhere at all once what is in it is scrolled to
+// the top — the way a phone's own sheets go. A drag that starts by going up, or sideways, or
+// on something scrolled partway, is a scroll and is left alone. Touch events rather than
+// pointer ones, because only a touchmove can stop the browser from scrolling.
+let sheetT = null;
+const sheetHead = d => {
+  const r = d.getBoundingClientRect(), h = d.querySelector(':scope > h2, :scope > form > h2, :scope > div > h2');
+  const b = h ? h.getBoundingClientRect().bottom - r.top + 10 : 0;
+  return Math.min(120, Math.max(60, b));
+};
+function sheetLetGo(d, dy, v) {
+  d.style.transition = '';
+  if ((dy > Math.min(120, d.offsetHeight * .3) || (dy > 24 && v > .5)) && letGo()) return dlg();
+  d.style.transition = 'transform .28s cubic-bezier(.32,.72,0,1)'; d.style.transform = '';
+  setTimeout(() => { d.style.transition = ''; }, 300);
+}
+$('#dlg').addEventListener('touchstart', e => {
+  const d = $('#dlg');
+  sheetT = null;
+  if (e.touches.length !== 1 || dlgBusy() || matchMedia('(min-width:640px)').matches) return;
+  const t = e.touches[0], x = e.target, r = d.getBoundingClientRect();
+  if (t.clientY < r.top || (x.closest && x.closest('textarea, select, input[type=range], [contenteditable], .stories'))) return;
+  let inner = false;
+  for (let el = x; el && el !== d; el = el.parentElement) if (el.scrollTop > 0) { inner = true; break; }
+  const head = t.clientY - r.top < sheetHead(d);
+  if (!head && (d.scrollTop > 0 || inner)) return;
+  sheetT = {x: t.clientX, y: t.clientY, last: t.clientY, lt: performance.now(), v: 0, dy: 0, live: false};
+}, {passive: true});
+$('#dlg').addEventListener('touchmove', e => {
+  if (!sheetT) return;
+  const d = $('#dlg'), t = e.touches[0], dx = t.clientX - sheetT.x, dy = t.clientY - sheetT.y;
+  if (!sheetT.live) {
+    if (!dx && !dy) return;
+    // Up, or more across than down: a scroll, or something sideways inside the sheet.
+    if (dy <= 0 || Math.abs(dx) > dy || !e.cancelable) { sheetT = null; return; }
+    sheetT.live = true; d.style.transition = 'none';
+  }
+  e.preventDefault();
+  const now = performance.now();
+  sheetT.v = (t.clientY - sheetT.last) / Math.max(1, now - sheetT.lt); sheetT.last = t.clientY; sheetT.lt = now;
+  sheetT.dy = Math.max(0, dy);
+  d.style.transform = `translateY(${sheetT.dy}px)`;
+}, {passive: false});
+const sheetEnd = () => { const st = sheetT; sheetT = null; if (st && st.live) sheetLetGo($('#dlg'), st.dy, st.v); };
+$('#dlg').addEventListener('touchend', sheetEnd);
+$('#dlg').addEventListener('touchcancel', sheetEnd);
 // Escape, or anything else the browser counts as "close this", asks the same as Cancel.
 $('#dlg').addEventListener('cancel', e => { e.preventDefault(); if (!dlgBusy() && letGo()) dlg(); });
 let dlgT = null;
@@ -10153,17 +10260,17 @@ async function saveWheel(f, gid, id) {
   const fd = new FormData(f), w = id && S.wheels.find(x => x.id === id);
   const segments = fd.get('segments').split('\n').map(x => x.trim()).filter(Boolean).filter(x => x !== BORROW);
   if (fd.get('borrow')) segments.push(BORROW);
-  if (segments.length < 2) return alert('Put at least two things on the wheel.');
-  if (segments.length > 24) return alert('That is more than 24 slices — the labels stop being readable.');
+  if (segments.length < 2) return tell('Put at least two things on the wheel.');
+  if (segments.length > 24) return tell('24 slices at most, or the labels stop being readable.');
   // A disabled input sends nothing, so a wheel that has been spun keeps what it had.
   const every = w && !fd.get('every') ? w.every_days : +fd.get('every');
   const starts = w && !fd.get('starts') ? w.starts_on : fd.get('starts');
   const stages = [{kind: 'challenge', label: 'Your challenge', segments}];
   if (fd.get('usedays')) {
     const days = fd.get('days').split(',').map(x => x.trim()).filter(Boolean);
-    if (days.some(d => !/^\d+$/.test(d))) return alert('The day wheel takes whole numbers only.');
-    if (days.length < 2) return alert('Put at least two numbers on the day wheel.');
-    if (days.some(d => +d > every)) return alert(`A wheel spun every ${plural(every, 'day')} cannot ask for more than ${every}.`);
+    if (days.some(d => !/^\d+$/.test(d))) return tell('The day wheel takes whole numbers only.');
+    if (days.length < 2) return tell('Put at least two numbers on the day wheel.');
+    if (days.some(d => +d > every)) return tell(`A wheel spun every ${plural(every, 'day')} can ask for ${every} at most.`);
     stages.push({kind: 'days', label: 'On how many days', segments: days});
   }
   working(f, 'Saving…');
@@ -10176,7 +10283,7 @@ async function saveWheel(f, gid, id) {
 
 async function delWheel(id) {
   const w = S.wheels.find(x => x.id === id);
-  if (!await ask(`Delete ${w.name}? Everyone's results for it go too, and that cannot be undone.`, 'Delete')) return;
+  if (!await ask({title: `Delete ${w.name}?`, text: "Everyone's results for it go too. This can't be undone.", ok: 'Delete'})) return;
   await q(sb.from('wheels').delete().eq('id', id));
   dlg(); await load();
 }
@@ -10465,10 +10572,10 @@ function forfeitDlg(gid) {
 async function saveForfeit(f, gid) {
   const g = S.groups.find(x => x.id === gid); if (!g) return;
   const v = f ? String(f.forfeit.value || '').trim().slice(0, 60) : '';
-  if (!f && !await ask(`Remove the forfeit from ${g.name}?`, 'Remove')) return;
+  if (!f && !await ask({title: 'Remove the forfeit?', text: `${g.name} will have no forfeit until someone sets a new one.`, ok: 'Remove'})) return;
   if (f) working(f, 'Saving…');
   const {error} = await sb.from('groups').update({forfeit: v || null}).eq('id', gid);
-  if (error) { if (f) working(f, 'Save'); f && f.querySelectorAll('button').forEach(b => b.disabled = false); return alert(friendlyError(error, "Couldn't save the forfeit. Try again in a moment.")); }
+  if (error) { if (f) working(f, 'Save'); f && f.querySelectorAll('button').forEach(b => b.disabled = false); return tell(friendlyError(error, "Couldn't save the forfeit. Try again in a moment.")); }
   dlg(); await load();
 }
 // ---- how often, on the form
@@ -10918,7 +11025,7 @@ function afterDecision(id) {
 async function keepIt(btn, id) {
   btn.disabled = true; btn.querySelector('b').textContent = 'Keeping…';
   try { await modCall('decide', {report_id: id, decision: 'kept'}); }
-  catch (e) { btn.disabled = false; btn.querySelector('b').textContent = 'Keep it up'; return alert(friendlyError(e, String(e.message || e))); }
+  catch (e) { btn.disabled = false; btn.querySelector('b').textContent = 'Keep it up'; return tell(friendlyError(e, String(e.message || e))); }
   buzz(); toast('Kept up. It’s back for everyone.');
   afterDecision(id);
 }
@@ -10999,7 +11106,7 @@ async function takeDown(f) {
   clearTimeout(TD.timer);
   const raw = ($('#tdraw').value || '').trim();
   const polished = String(TD.editing ? $('#tdout').value : TD.polished || tidyReason(raw)).trim();
-  if (!TD.selfHarm && !polished) { $('#tdraw').focus(); return alert(`Say why, so ${TD.first} knows what was wrong.`); }
+  if (!TD.selfHarm && !polished) { $('#tdraw').focus(); return tell(`Say why, so ${TD.first} knows what was wrong.`); }
   const id = TD.id, serious = !!TD.serious;
   working(f, 'Taking it down…');
   let res;
@@ -11007,7 +11114,7 @@ async function takeDown(f) {
   catch (e) {
     f.querySelectorAll('button').forEach(b => b.disabled = false);
     f.querySelector('button.primary').textContent = `Take down & email ${TD.first}`;
-    return alert(friendlyError(e, String(e.message || e)));
+    return tell(friendlyError(e, String(e.message || e)));
   }
   TD = null; dlg(); buzz();
   toast(res && res.email && res.email.sent ? 'Taken down. Email sent.' : 'Taken down. The email didn’t go out: retry it from Done.');
@@ -11030,7 +11137,7 @@ function liftAsk(uid) {
 async function liftIt(btn, uid) {
   btn.disabled = true;
   const {error} = await sb.rpc('lift_suspension', {p_user: uid});
-  if (error) { btn.disabled = false; return alert(friendlyError(error)); }
+  if (error) { btn.disabled = false; return tell(friendlyError(error)); }
   dlg(); toast('Suspension lifted.');
   loadReports();
 }
@@ -11047,6 +11154,83 @@ function pingOpen() {
 }
 setInterval(pingOpen, 120e3);
 document.addEventListener('visibilitychange', () => { if (!document.hidden) pingOpen(); });
+
+// ---- holding the page still under a sheet
+// While any sheet, card or the camera is up, the page behind it does not move: :root.locked
+// stops it scrolling, and a finger that would drag it (or chain a scroll out of the sheet into
+// it) is stopped here unless it is on something inside the sheet that scrolls by itself.
+// Counted from the dialogs themselves, so two stacked sheets need both gone before the page
+// is let go, and nothing has to remember to unlock. overflow:hidden leaves the page where it
+// was, so there is no position to put back.
+const lockSync = () => document.documentElement.classList.toggle('locked', !!document.querySelector('dialog[open]'));
+new MutationObserver(lockSync).observe(document.body, {subtree: true, attributes: true, attributeFilter: ['open']});
+const scrollsItself = el => { if (el.scrollHeight <= el.clientHeight + 1 && el.scrollWidth <= el.clientWidth + 1) return false;
+  const cs = getComputedStyle(el); return /auto|scroll/.test(cs.overflowY + cs.overflowX); };
+document.addEventListener('touchmove', e => {
+  if (!e.cancelable || e.touches.length > 1 || !document.documentElement.classList.contains('locked')) return;
+  const x = e.target, d = x.closest && x.closest('dialog[open]');
+  if (d && (d.id === 'cam' || d.id === 'crop')) return;     // they own every touch already
+  if (d && x.closest('input, textarea, select')) return;
+  if (d) for (let el = x; el && el !== d.parentElement; el = el.parentElement) if (scrollsItself(el)) return;
+  e.preventDefault();
+}, {passive: false});
+
+// ---- pull to refresh
+// The rubber band is off for the whole app, so on the three home tabs pulling down from the
+// very top brings a small spinner out from under the clock instead; let go past the line and
+// it does what coming back to the app does. Only from the top, only straight down, and never
+// with anything open over the page.
+const PTR_AT = 64;
+let ptr = null, ptrBusy = false;
+const ptrHere = () => me() && ['feed', 'groups', 'friends'].includes(S.tab) && !backY.length && !S.chat && !S.who && !S.open
+  && !S.settings && !S.tour && !document.querySelector('dialog[open]') && $('#one').hidden && $('#story').hidden && $('#make').hidden
+  && !$('#app').classList.contains('out') && !document.documentElement.classList.contains('moving');
+function ptrShow(pull, how) {
+  const el = $('#ptr'); el.hidden = false; el.className = how || '';
+  el.style.transform = `translateY(${pull - 48}px)`; el.style.opacity = String(Math.min(1, pull / 40));
+  el.style.setProperty('--r', `${pull * 4}deg`);
+}
+function ptrHide() {
+  const el = $('#ptr'); el.className = 'back'; el.style.transform = 'translateY(-48px)'; el.style.opacity = '0';
+  setTimeout(() => { if (!ptr) { el.hidden = true; el.className = ''; } }, 260);
+}
+document.addEventListener('touchstart', e => {
+  if (ptrBusy) return;
+  ptr = null;
+  if (e.touches.length !== 1 || scrollY > 0 || !ptrHere()) return;
+  if (e.target.closest && e.target.closest('.stories, input, textarea, select, [contenteditable], .reel, .dview')) return;
+  ptr = {x: e.touches[0].clientX, y: e.touches[0].clientY, pull: 0, live: false, ready: false};
+}, {passive: true});
+document.addEventListener('touchmove', e => {
+  if (!ptr || ptrBusy) return;
+  const t = e.touches[0], dx = t.clientX - ptr.x, dy = t.clientY - ptr.y;
+  if (!ptr.live) {
+    if (Math.abs(dx) < 6 && Math.abs(dy) < 6) return;
+    if (dy <= 0 || Math.abs(dx) > dy || scrollY > 0 || !e.cancelable) { ptr = null; return; }
+    ptr.live = true;
+  }
+  if (e.cancelable) e.preventDefault();
+  ptr.pull = Math.min(110, Math.max(0, dy) * .5);
+  const ready = ptr.pull >= PTR_AT;
+  if (ready && !ptr.ready) buzz();
+  ptr.ready = ready;
+  ptrShow(ptr.pull, ready ? 'ready' : '');
+}, {passive: false});
+async function ptrEnd() {
+  const p = ptr;
+  if (ptrBusy) return;
+  if (!p || !p.live) { ptr = null; return; }
+  if (!p.ready) { ptr = null; return ptrHide(); }
+  ptrBusy = true;
+  const el = $('#ptr'); el.className = 'back spin'; el.style.transform = 'translateY(12px)'; el.style.opacity = '1';
+  const t0 = Date.now();
+  try { flushOutbox(); await load(); } catch (e) {}
+  // Long enough to be seen to have happened, however fast the answer was.
+  await wait(Math.max(0, 600 - (Date.now() - t0)));
+  ptr = null; ptrBusy = false; ptrHide();
+}
+document.addEventListener('touchend', ptrEnd);
+document.addEventListener('touchcancel', () => { if (ptr && !ptrBusy) { ptr = null; ptrHide(); } });
 
 // ---- dragging back
 // What a swipe means is whatever is on top, in the order render() draws them, so the two
@@ -11304,7 +11488,7 @@ async function auth(f, mode) {
     // Focused before the message goes up, so closing the message hands the cursor back to it.
     const pw = document.querySelector('.auth form [name=password]');
     if (pw && say) pw.focus();
-    if (say) alert(say);
+    if (say) tell(say);
   }
 }
 // The username-to-email swap happens on the server so the address never comes back here.
@@ -11338,31 +11522,31 @@ async function sendLoginCode(email, btn) {
   // shouldCreateUser off: this is a way in, not a way to make an account without a password.
   const {error} = await sb.auth.signInWithOtp({email, options: {shouldCreateUser: false}});
   btn.disabled = false;
-  if (error && /rate|seconds|many/i.test(error.message)) return alert('That is a lot of tries in a row. Wait a minute and ask again.');
+  if (error && /rate|seconds|many/i.test(error.message)) return tell('Too many tries in a row. Wait a minute and ask again.');
   if (error) console.error('Login code', error);   // no account, mostly; not something to say
   S.sentTo = email; render(); scrollTo(0, 0);
 }
 async function codeIn(f) {
   working(f, 'Checking…');
   const {error} = await sb.auth.verifyOtp({email: S.sentTo, token: f.code.value.trim(), type: 'email'});
-  if (error) { working(f, 'Log in'); f.querySelectorAll('button').forEach(b => b.disabled = false); return alert('That code is wrong or has expired. Send a new one and try again.'); }
+  if (error) { working(f, 'Log in'); f.querySelectorAll('button').forEach(b => b.disabled = false); return tell('That code is wrong or has expired. Send a new one and try again.'); }
   S.auth = 'login'; S.sentTo = ''; S.codeTo = ''; S.tab = 'feed';
   await load(); render(); scrollTo(0, 0);
   await takePendingJoin();
 }
 async function resendCode(btn) {
   const email = (btn.closest('.card').querySelector('input[name=email]') || {}).value?.trim() || S.sentTo;
-  if (!email) return alert('Type your email first, then ask for a new code.');
+  if (!email) return tell('Type your email first, then ask for a new code.');
   btn.disabled = true; btn.textContent = 'Sending…';
   const {error} = await sb.auth.resend({type: 'signup', email});
   btn.disabled = false; btn.textContent = 'Send a new code';
-  alert(error ? friendlyError(error, "Couldn't send a new code. Try again in a moment.") : 'Sent. Check your inbox, and spam.');
+  tell(error ? friendlyError(error, "Couldn't send a new code. Try again in a moment.") : 'Sent. Check your inbox, and spam.');
 }
 async function verifyEmail(f) {
   const email = f.email.value.trim(), token = f.code.value.trim();
   working(f, 'Checking…');
   const {error} = await sb.auth.verifyOtp({email, token, type: 'signup'});
-  if (error) { working(f, 'Confirm'); f.querySelectorAll('button').forEach(b => b.disabled = false); return alert('That code is wrong or has expired. Send a new one and try again.'); }
+  if (error) { working(f, 'Confirm'); f.querySelectorAll('button').forEach(b => b.disabled = false); return tell('That code is wrong or has expired. Send a new one and try again.'); }
   S.auth = 'login'; S.sentTo = ''; S.tab = 'feed';
   await load(); render(); scrollTo(0, 0);
 }
@@ -11373,18 +11557,18 @@ async function sendReset(f) {
   working(f, 'Send code'); f.querySelectorAll('button').forEach(b => b.disabled = false);
   // An address nobody has is answered the same as one somebody does: saying which is
   // which would turn this box into a way of asking who has an account here.
-  if (error && /rate|seconds|many/i.test(error.message)) return alert('That is a lot of tries in a row. Wait a minute and ask again.');
+  if (error && /rate|seconds|many/i.test(error.message)) return tell('Too many tries in a row. Wait a minute and ask again.');
   S.sentTo = email; S.auth = 'resetcode'; render(); scrollTo(0, 0);
 }
 async function finishReset(f) {
-  if (f.password.value !== f.again.value) return alert('Those two do not match.');
+  if (f.password.value !== f.again.value) return tell("The two passwords don't match.");
   const undo = () => { working(f, 'Save'); f.querySelectorAll('button').forEach(b => b.disabled = false); };
   working(f, 'Saving…');
   const {error} = await sb.auth.verifyOtp({email: S.sentTo, token: f.code.value.trim(), type: 'recovery'});
-  if (error) { undo(); return alert('That code is wrong or has expired. Go back and send a new one.'); }
+  if (error) { undo(); return tell('That code is wrong or has expired. Go back and send a new one.'); }
   // The code signed them in. The new password is set from inside that session.
   const {error: e2} = await sb.auth.updateUser({password: f.password.value});
-  if (e2) { undo(); return alert(friendlyError(e2, "Couldn't save your new password. Try again.")); }
+  if (e2) { undo(); return tell(friendlyError(e2, "Couldn't save your new password. Try again.")); }
   S.auth = 'login'; S.sentTo = ''; S.tab = 'feed';
   await load(); render(); scrollTo(0, 0);
 }
@@ -11409,12 +11593,12 @@ const ageOn = (birthday, on = today()) => {
 };
 async function saveSetup(f) {
   const fd = new FormData(f), username = String(fd.get('username') || '').trim().toLowerCase();
-  if (!/^[a-z0-9_]{3,20}$/.test(username)) return alert('A username is 3 to 20 letters, numbers or underscores.');
-  if (fd.get('birthday') && ageOn(String(fd.get('birthday'))) < 13) return alert('Quota is for people 13 and over.');
+  if (!/^[a-z0-9_]{3,20}$/.test(username)) return tell('A username is 3 to 20 letters, numbers or underscores.');
+  if (fd.get('birthday') && ageOn(String(fd.get('birthday'))) < 13) return tell('Quota is for people 13 and over.');
   working(f, 'Saving…');
   const done = () => { working(f, 'Done'); f.querySelectorAll('button').forEach(b => b.disabled = false); };
   try {
-    if (await q(sb.from('profiles').select('id').eq('username', username).maybeSingle())) { done(); return alert('That username is taken. Try another.'); }
+    if (await q(sb.from('profiles').select('id').eq('username', username).maybeSingle())) { done(); return tell('That username is taken. Try another.'); }
   } catch (e) { done(); return; }
   // The terms under the button they came in by. Written down now, with the wording they
   // were shown, because signing up no longer ends with a row to write it on.
@@ -11422,7 +11606,7 @@ async function saveSetup(f) {
     birthday: fd.get('birthday') || null,
     terms_accepted_at: new Date().toISOString(), terms_version: TERMS_VERSION};
   const {error} = await sb.from('profiles').update(patch).eq('id', me().id);
-  if (error) { done(); return alert(/duplicate|unique/i.test(error.message) ? 'That username was taken a moment ago. Try another.' : friendlyError(error, "Couldn't save that. Try again in a moment.")); }
+  if (error) { done(); return tell(/duplicate|unique/i.test(error.message) ? 'That username was taken a moment ago. Try another.' : friendlyError(error, "Couldn't save that. Try again in a moment.")); }
   // And the record of it, now there is a username to write on it. The profile above already
   // says they agreed, so a record that could not be written does not stop them getting in.
   const rec = await recordConsent('signup');
@@ -11468,13 +11652,13 @@ async function sendEmailCode(email, btn) {
   const was = btn.textContent; btn.disabled = true; btn.textContent = 'Sending…';
   const {error} = await sb.auth.updateUser({email});
   btn.disabled = false; btn.textContent = was;
-  if (error) return alert(friendlyError(error, "Couldn't send the code. Try again in a moment."));
+  if (error) return tell(friendlyError(error, "Couldn't send the code. Try again in a moment."));
   S.emailTo = email; render(); scrollTo(0, 0);
 }
 async function confirmEmail(f) {
   working(f, 'Checking…');
   const {error} = await sb.auth.verifyOtp({email: S.emailTo, token: f.code.value.trim(), type: 'email_change'});
-  if (error) { working(f, 'Confirm'); f.querySelectorAll('button').forEach(b => b.disabled = false); return alert('That code is wrong or has expired. Send a new one and try again.'); }
+  if (error) { working(f, 'Confirm'); f.querySelectorAll('button').forEach(b => b.disabled = false); return tell('That code is wrong or has expired. Send a new one and try again.'); }
   S.email = S.emailTo; S.emailTo = ''; S.needEmail = false; S.editEmail = false;
   render(); scrollTo(0, 0);
 }
@@ -11616,7 +11800,7 @@ async function inviteFriend(id) {
 }
 async function accept(id) { await q(sb.rpc('accept_invite', {invite_id: id})); load(); }
 async function decline(id) { await q(sb.from('invites').delete().eq('id', id)); load(); }
-async function unfriend(id) { if (!await ask(`Remove ${name(user(id))} from your friends?`, 'Remove')) return; const [a, b] = [me().id, id].sort(); await q(sb.from('friendships').delete().eq('a', a).eq('b', b)); load(); }
+async function unfriend(id) { if (!await ask({title: `Remove ${name(user(id))}?`, text: 'They come off your friends list. You can add each other again later.', ok: 'Remove'})) return; const [a, b] = [me().id, id].sort(); await q(sb.from('friendships').delete().eq('a', a).eq('b', b)); load(); }
 // One person's decision about one group. Flipped where you stand and written behind you,
 // because a switch that waits on the network feels broken; a failure puts it back.
 async function toggleMute(gid) {
@@ -11631,13 +11815,13 @@ async function toggleMute(gid) {
     showErr(friendlyError(e, "Couldn't save that. Try again in a moment."), String(e && e.message || e));
   }
 }
-async function leaveGroup(gid) { const g = S.groups.find(x => x.id === gid); if (!await ask(`Leave ${g.name}? Your posts stay, but you won't see the group anymore.`, 'Leave')) return; await q(sb.from('group_members').delete().eq('group_id', gid).eq('user_id', me().id)); load(); }
+async function leaveGroup(gid) { const g = S.groups.find(x => x.id === gid); if (!await ask({title: `Leave ${g.name}?`, text: "Your posts stay, but you won't see the group anymore.", ok: 'Leave'})) return; await q(sb.from('group_members').delete().eq('group_id', gid).eq('user_id', me().id)); load(); }
 async function inviteToGroup(gid, uid) { await q(sb.from('invites').insert({type: 'group', from_user: me().id, to_user: uid, group_id: gid})); dlg(); load(); }
 async function saveGroup(f, id) {
   const fd = new FormData(f), metrics = fd.getAll('metric'), targets = fd.getAll('target');
   const gname = fd.get('name').trim(), goal = fd.get('goal').trim();
   const quotas = metrics.map((m, i) => ({metric: m.trim(), target: +targets[i]})).filter(qq => qq.metric && qq.target > 0);
-  if (!quotas.length) return alert('Add at least one metric');
+  if (!quotas.length) return tell('Add at least one metric.');
   working(f, 'Saving…');
   // All seven, or none picked at all, is stored as all seven rather than as nothing: it
   // reads the same and leaves no row where "no days" could be mistaken for an empty group.
@@ -11648,7 +11832,7 @@ async function saveGroup(f, id) {
   // picked it is nothing at all, which is not a goal. Everything but set days expects all seven.
   let schedule = fd.get('sched') || 'daily';
   const picked = schedule === 'days' ? fd.getAll('day').map(Number).sort() : [];
-  if (schedule === 'days' && !picked.length) { working(f, 'Save'); f.querySelectorAll('button').forEach(b => b.disabled = false); return alert('Pick at least one day.'); }
+  if (schedule === 'days' && !picked.length) { working(f, 'Save'); f.querySelectorAll('button').forEach(b => b.disabled = false); return tell('Pick at least one day.'); }
   if (schedule === 'days' && picked.length === 7) schedule = 'daily';
   const active_days = schedule === 'days' ? picked : [...ALLDAYS];
   const per_week = schedule === 'weekly' ? Math.min(6, Math.max(1, +fd.get('per_week') || 3)) : null;
@@ -11656,7 +11840,7 @@ async function saveGroup(f, id) {
   // all of it. That can take a long streak away, which is worth a moment's thought first.
   const was = id && S.groups.find(x => x.id === id);
   if (was && (schedOf(was) !== schedule || (schedule === 'weekly' && perWeek(was) !== per_week))
-      && !await ask('Streaks will be recounted under the new schedule.', 'Save')) {
+      && !await ask({title: 'Change the schedule?', text: 'Streaks will be recounted under the new one.', ok: 'Save'})) {
     f.querySelectorAll('button').forEach(b => b.disabled = false); const b = f.querySelector('button.primary'); if (b) b.textContent = 'Save';
     return;
   }
@@ -11717,7 +11901,7 @@ async function saveProfile(f) {
       if (me().avatar_path) sb.storage.from('avatars').remove([me().avatar_path]);
     }
     const {error} = await sb.from('profiles').update(patch).eq('id', me().id);
-    if (error) throw alert(friendlyError(error, "Couldn't save your profile. Try again in a moment."));
+    if (error) { tell(friendlyError(error, "Couldn't save your profile. Try again in a moment.")); throw error; }
   } catch (e) { return working(f, 'Save'), f.querySelectorAll('button').forEach(b => b.disabled = false); }
   clearAvatar();
   dlg(); load();
@@ -11874,11 +12058,15 @@ async function offerTake() {
 }
 // Putting the form away with an unposted take on it asks first. Saying yes is the only way
 // a take is thrown away without being posted.
+// Every caller is `letGo() && dlg()`, so when it has to ask it says no for now and closes the
+// sheet itself once the answer is Discard.
 function letGo() {
   if (!recorded || posting || !$('#dlg').open || !$('#takeprev')) return true;
-  if (!confirm('Discard this clip? You would have to record it again.')) return false;
-  recorded = null; forgetTake();
-  return true;
+  if ($('#ask').open) return false;
+  ask({title: 'Discard this clip?', text: 'It is not saved anywhere else, so you would have to record it again.',
+    buttons: [{label: 'Discard', kind: 'danger', value: true}, {label: 'Keep it', kind: 'soft', value: false}]})
+    .then(yes => { if (!yes || !recorded || posting) return; recorded = null; forgetTake(); dlg(); });
+  return false;
 }
 
 // The phone dims about thirty seconds into a recording and then locks, and a take that was
@@ -12129,7 +12317,7 @@ async function pickPhoto(btn) {
     const m = String(e && e.message || e);
     if (/cancel/i.test(m)) return;                 // closed the picker; nothing to say
     if (/denied|permission|access/i.test(m)) return permDlg('photos');
-    alert(friendlyError(e, "Couldn't open your photos. Try again."));
+    tell(friendlyError(e, "Couldn't open your photos. Try again."));
   }
 }
 // ---- Quota's camera
@@ -13076,7 +13264,7 @@ async function camPicked(input) {
   // file with a fresh timestamp. Proving a clip came from a camera needs attested capture,
   // which is a native app, not a PWA.
   if (!camAt || (f.lastModified && f.lastModified < camAt - FRESH_SLACK)) {
-    return alert('That one was not recorded just now. Proof has to be a take from the camera — tap Record and film it.');
+    return tell('Proof has to be filmed just now with the camera. Tap Record.', "That clip can't be proof");
   }
   if (camFor === 'practice') { camFor = 'post'; return practiceTaken(f); }
   // Nothing stops the phone at two minutes, so the length is checked once it is back
@@ -13209,7 +13397,7 @@ async function openCrop(file, from) {
     });
   } catch (e) {
     URL.revokeObjectURL(url);
-    return alert('That picture could not be opened. Try another one.');
+    return tell("That picture couldn't be opened. Try another one.");
   }
   C = {url, from, natW: img.naturalWidth, natH: img.naturalHeight, box: 1, scale: 1, x: 0, y: 0};
   $('#cropimg').src = url;
@@ -13249,7 +13437,7 @@ async function useCrop() {
   g.imageSmoothingQuality = 'high';
   g.drawImage($('#cropimg'), sx, sy, sw, sw, 0, 0, CROP_OUT, CROP_OUT);
   const blob = await new Promise(r => c.toBlob(r, 'image/jpeg', 0.9));
-  if (!blob) return alert('That picture could not be saved. Try another one.');
+  if (!blob) return tell("That picture couldn't be saved. Try another one.");
   clearAvatar();
   avatarFile = new File([blob], 'avatar.jpg', {type: 'image/jpeg'});
   avatarPrev = URL.createObjectURL(blob);
@@ -13270,8 +13458,8 @@ function pickAvatar(input) {
   const f = input.files && input.files[0];
   input.value = '';                        // or choosing the same file twice does nothing
   if (!f) return;
-  if (!/^image\//.test(f.type)) return alert('That is not a picture.');
-  if (f.size > 25 * 1048576) return alert(`That picture is ${mb(f.size)} MB, which is too big to open. Pick a smaller one.`);
+  if (!/^image\//.test(f.type)) return tell('That is not a picture.');
+  if (f.size > 25 * 1048576) return tell(`That picture is ${mb(f.size)} MB. Pick a smaller one.`, 'Too big');
   openCrop(f, 'file');
 }
 
@@ -13539,7 +13727,7 @@ async function clipBytes(f) {
 }
 // The only copy, so it asks first.
 async function dropQueued(id) {
-  if (!await ask('Remove this clip? It is the only copy of it, and it will not be posted.', 'Remove')) return;
+  if (!await ask({title: 'Remove this clip?', text: "It's the only copy, and it won't be posted.", ok: 'Remove'})) return;
   try { await outDel(id); } catch (e) {}
   await readOutbox(); render();
 }
@@ -13701,14 +13889,14 @@ async function sendPost(f, gid) {
   const fd = new FormData(f), picked = recorded;
   // There is no other way in any more: the form has no file input, so proof is whatever
   // the camera last handed back and nothing else.
-  if (!picked || !picked.size) return alert('Record your proof first \u2014 tap Record.');
+  if (!picked || !picked.size) return tell('Record your proof first \u2014 tap Record.');
   // How many. 0 is fine; nothing, a negative or a fraction is not. The form's own required
   // and min say so first, but a post built in code (the practice one) does not go through
   // them, and +'' is 0, so an empty box would otherwise go up as a 0 nobody typed.
   const amount = amountOf(fd.get('amount'));
   if (amount == null) {
     if (f.amount && f.amount.focus) try { f.amount.focus(); } catch (e) {}
-    return alert(hasAmount(fd.get('amount')) ? 'How many has to be a whole number, 0 or more.' : 'Say how many first. 0 is fine.');
+    return tell(hasAmount(fd.get('amount')) ? 'How many has to be a whole number, 0 or more.' : 'Say how many first. 0 is fine.');
   }
   // Nothing ticked: the database will not take a post that is in no group, so Post opens
   // the list to pick one from, with everything on the form left where it is.
@@ -13719,7 +13907,7 @@ async function sendPost(f, gid) {
     return;
   }
   if (dueIn(S.groups.find(x => x.id === gid) || {id: gid}).length) return spinDlg(gid);
-  if (posting) return alert('A post is still going up. It will be done in a moment.');
+  if (posting) return tell('A post is still going up. It will be done in a moment.', 'One moment');
   // The sheet goes the moment Post is tapped, and the clip goes up behind it with a bar at
   // the bottom of the screen saying how far it has got. Compressing and uploading on a phone
   // can take most of a minute, and watching a sheet do it was the slowest part of the app.
@@ -13746,7 +13934,7 @@ async function sendPost(f, gid) {
   catch (e) { video = picked; }            // the original goes as it is rather than not at all
   // Still too big to send (a phone that cannot re-encode, or an extraordinarily long clip):
   // the take goes back on the phone rather than being lost, and opening the form brings it.
-  if (video.size > MAX_MB * 1048576) { posting = false; sendStatus(null); recorded = picked; keepTake(picked); return alert(tooBig(video.size)); }
+  if (video.size > MAX_MB * 1048576) { posting = false; sendStatus(null); recorded = picked; keepTake(picked); return tell(tooBig(video.size)); }
 
   sendStatus('Uploading…', 50);
   // The whole post is put together before anything is sent, so a clip that ends up in the
@@ -13795,11 +13983,11 @@ async function sendPost(f, gid) {
     // waiting; already uploaded if it got that far, so the outbox posts that file rather
     // than sending it again under a new name.
     // A file too big for the bucket will never go, and waiting would only hide that.
-    if (e.status === 413 || /maximum allowed size|too big/i.test(String(e.message || ''))) { recorded = picked; return alert(friendlyError(e)); }
+    if (e.status === 413 || /maximum allowed size|too big/i.test(String(e.message || ''))) { recorded = picked; return tell(friendlyError(e)); }
     for (let i = at; i < sends.length; i++) await queuePost(sends[i].row, video, i === at ? key : null, poster);
     render();
-    if (e.offline || navigator.onLine === false) return alert('No connection, so that is saved on your phone and will go up on its own when you are back.');
-    if (!e.shown) alert(`${friendlyError(e)} It is saved on your phone, under Waiting to send.`);
+    if (e.offline || navigator.onLine === false) return tell("It's saved on your phone and goes up on its own when you're back online.", 'No connection');
+    if (!e.shown) tell(`${friendlyError(e)} It is saved on your phone, under Waiting to send.`);
     return;
   }
   posting = false; sendStatus(null);
@@ -14087,7 +14275,7 @@ function commentMenu(el) {
 async function delCommentAsk(id) {
   if (reviewStop(S.comments.find(c => c.id === id))) return;
   const under = S.comments.filter(c => c.replyTo === id).length;
-  if (!await ask(under ? `Delete this comment? The ${under === 1 ? 'reply' : `${under} replies`} under it go too.` : 'Delete this comment?', 'Delete')) return;
+  if (!await ask({title: 'Delete this comment?', text: under ? `The ${under === 1 ? 'reply' : `${under} replies`} under it go too.` : '', ok: 'Delete'})) return;
   delComment(id);
 }
 async function delComment(id) {
@@ -14111,7 +14299,7 @@ const canEdit = x => !!x && !x.pending && x.userId === me().id && Date.now() - x
 function startEdit(what, id) {
   closeTrays();
   const list = what === 'comment' ? S.comments : S.msgs, x = list.find(y => y.id === id);
-  if (!canEdit(x)) return alert('Edits close 15 minutes after sending.');
+  if (!canEdit(x)) return tell('Edits close 15 minutes after sending.');
   if (what === 'comment') { S.creply = null; S.cedit = {post: x.postId, id}; }
   else { S.mreply = null; S.medit = {key: S.chat, id}; }
   render();
@@ -14144,7 +14332,7 @@ async function saveEdit(what, id, body, f) {
     x.body = was.body; x.edited = was.edited;
     render();
     return /too late/i.test(String(e && e.message || e))
-      ? alert('Edits close 15 minutes after sending, so that one stays as it was.')
+      ? tell('Edits close 15 minutes after sending, so that one stays as it was.')
       : showErr(`That ${what} did not save.`, String(e && e.message || e));
   }
 }
@@ -14253,7 +14441,7 @@ async function enablePush() {
     await q(sb.from('push_subscriptions').upsert({endpoint: sub.endpoint, user_id: me().id, p256dh: k.p256dh, auth: k.auth}));
     S.push = 'on';
     try { localStorage.setItem(PUSHASK, String(Date.now())); } catch (e) {}
-  } catch (e) { alert(friendlyError(e, "Couldn't turn on notifications. Check they're allowed for Quota in your phone's settings.")); await refreshPush(); }
+  } catch (e) { tell(friendlyError(e, "Couldn't turn on notifications. Check they're allowed for Quota in your phone's settings.")); await refreshPush(); }
   render();
 }
 
@@ -14610,7 +14798,7 @@ function goToHash() {
   history.replaceState(null, '', location.pathname);
   // Back from Apple or Google. A session in the address is the library's and already
   // read by now; a refusal is ours to say, in words.
-  if (/error_description=/.test(h)) return alert(/access_denied/.test(h) ? 'Sign-in was cancelled.' : "Couldn't sign you in. Try again.");
+  if (/error_description=/.test(h)) return tell(/access_denied/.test(h) ? 'Sign-in was cancelled.' : "Couldn't sign you in. Try again.");
   if (/access_token=/.test(h)) return;
   goTarget(h);
 }
