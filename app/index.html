@@ -2407,7 +2407,7 @@ if (typeof supabase === 'undefined') {
 // Kept in step with VERSION in sw.js, and checked by test/static.test.mjs. It is what
 // answers "which build is this phone actually running", which is the first thing worth
 // knowing about a fault that only happens on somebody's own device.
-const BUILD = 'quota-v205';
+const BUILD = 'quota-v206';
 const SUPABASE_URL = 'https://txvjakpeyfnzigtsvmja.supabase.co';
 const SUPABASE_KEY = 'eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBhYmFzZSIsInJlZiI6InR4dmpha3BleWZuemlndHN2bWphIiwicm9sZSI6ImFub24iLCJpYXQiOjE3ODgyOTgzMDgsImV4cCI6MjEwMzg3NDMwOH0.W5YleWkxqjWFN-V9THtpO7Jcwy6LalqIYyAblXjkb9c';
 // Max video size. 50 MB is the hard cap on Supabase's free plan (verified: 50 MB uploads, 51 MB rejected).
@@ -2725,13 +2725,24 @@ const onR2 = x => x && x.store === 'r2';
 const asPost = p => ({id: p.id, groupId: p.group_id, userId: p.user_id, metric: p.metric, amount: p.amount,
   caption: p.caption, path: p.video_path, store: storeOf(p), day: p.day, ts: Date.parse(p.created_at), at: p.created_at,
   challenge: p.challenge, spinId: p.spin_id, onProfile: !!p.on_profile, review: !!p.hidden_at, extras: asExtras(p.extras)});
-// Extra photos and videos (schema v70): up to four more after the live take. They prove
+// Extra photos and videos (schema v70): up to nine more after the live take, ten in all. They prove
 // nothing and count for nothing; they are just more to look at. Each is a file on R2 in the
 // take's own folder. A row from before, or from a database without the column, has none.
-const MAX_EXTRAS = 4;
+const MAX_EXTRAS = 9;
 const asExtras = x => (Array.isArray(x) ? x : [])
   .filter(e => e && typeof e.key === 'string' && (e.kind === 'photo' || e.kind === 'video')).slice(0, MAX_EXTRAS)
   .map(e => ({path: e.key, store: 'r2', kind: e.kind, w: +e.w || 0, h: +e.h || 0, dur: +e.dur || 0}));
+// Run fn over items n at a time, in order: each batch starts once the one before it has
+// finished. Every one in a batch is let finish, then the first failure is thrown, so one
+// that went up is never forgotten because the one beside it did not.
+const XBATCH = 3;
+async function inBatches(items, n, fn) {
+  for (let i = 0; i < items.length; i += n) {
+    const rs = await Promise.allSettled(items.slice(i, i + n).map((x, k) => fn(x, i + k)));
+    const bad = rs.find(r => r.status === 'rejected');
+    if (bad) throw bad.reason;
+  }
+}
 // Every file of a post's extras, a clip's still with it.
 const extraFiles = p => ((p && p.extras) || []).flatMap(e => e.kind === 'video' ? [e.path, POSTER(e.path)] : [e.path]);
 // R2 has no policies of its own, so the `media` function holds the bucket's rules and
@@ -6937,6 +6948,7 @@ function feed(ps, showGroup, bare, scope) {
 // with the amount held over the whole row, a count in the corner and dots underneath. Every
 // slide is the same player a post with one file has (data-x says which extra it is, for a
 // fresh link), so playing, skimming, liking and Retry work on each just as they do there.
+const CAR_DOTS = 7;
 function carousel(p) {
   const all = [p, ...p.extras], n = all.length;
   const slide = (m, i) => {
@@ -6948,9 +6960,10 @@ function carousel(p) {
       <div class="bust"><p></p><button type="button" onclick="retryClip(this,${p.id})">Retry</button></div>
       ${i ? '' : reactBubbles(p.id)}</div>`;
   };
+  // Past seven the dots would crowd the row under it, so the count in the corner says it alone.
   return `<div class="car"><div class="track" onscroll="carScroll(this)">${all.map(slide).join('')}</div>
       <div class="badge">+${effort(p)}</div><span class="carn">1/${n}</span></div>
-    <div class="cdots" aria-hidden="true">${all.map((_, i) => `<i${i ? '' : ' class="on"'}></i>`).join('')}</div>`;
+    ${n > CAR_DOTS ? '' : `<div class="cdots" aria-hidden="true">${all.map((_, i) => `<i${i ? '' : ' class="on"'}></i>`).join('')}</div>`}`;
 }
 // Which slide is in view: the nearest one to where the row has scrolled, and the last one
 // once it is as far as it goes (it is narrower than a step, so it never lines up).
@@ -10757,7 +10770,7 @@ function submitDlg(gid, keep) {
   if (keep && recorded) takeBack(recorded); else if (!keep) restoreTake();
 }
 // ---- extras on the Post screen
-// The live take is the proof and always comes first. After it, up to four more pictures or
+// The live take is the proof and always comes first. After it, up to nine more pictures or
 // clips, from the camera or the camera roll, that prove nothing and only go along with it.
 // They are kept in one plain list of {file, kind} (and a thumbnail URL for the strip), so the
 // whole set can be written to the phone with the take, and later with a draft.
@@ -10784,8 +10797,9 @@ function liveThumb() {
   return takeThumb.url;
 }
 const X_ICON = '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 6l12 12M18 6L6 18"/></svg>';
-function paintStrip() {
+function paintStrip(toEnd) {
   const box = $('#xstrip'); if (!box) return;
+  const was = box.querySelector('.xrow'), left = was ? was.scrollLeft : 0;
   box.hidden = !recorded;
   if (!recorded) { box.innerHTML = ''; return; }
   if (composeSel > composeExtras.length) composeSel = 0;
@@ -10796,7 +10810,11 @@ function paintStrip() {
       composeExtras.map((x, i) => tile(x.thumb, i + 1, x.kind)).join('')}${composeExtras.length < MAX_EXTRAS
       ? `<button type="button" class="xadd" onclick="xAdd()" aria-label="Add photo or video"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 5v14M5 12h14"/></svg></button>
         <span class="xaddl">Add photo<br>or video</span>` : ''}</div>
-    <p class="muted xhelp">Your live take always comes first. Add up to ${MAX_EXTRAS} more from your camera roll or camera.</p>`;
+    <p class="muted xhelp">Your live take always comes first. Add up to ${MAX_EXTRAS} more from your camera roll or camera, ${MAX_EXTRAS + 1} in all.</p>`;
+  // Ten tiles are wider than a phone: the row keeps its place across a redraw, and goes to
+  // the end after an add, so the newest one and the + are the ones in view.
+  const row = box.querySelector('.xrow');
+  if (row) row.scrollLeft = toEnd ? row.scrollWidth : left;
 }
 // Tapping a tile puts it in the big preview. Only the live take is the proof, so only it
 // has the size line under it.
@@ -10838,22 +10856,24 @@ async function xPicked(input) {
   input.value = '';
   const room = MAX_EXTRAS - composeExtras.length;
   for (const f of fs.slice(0, Math.max(0, room))) await xTake(f, true);
-  if (fs.length > room) tell(`You can add up to ${MAX_EXTRAS} extra photos or videos, so ${fs.length - room === 1 ? 'one was' : `${fs.length - room} were`} left out.`);
+  if (fs.length > room) tell(tooManyExtras(fs.length - Math.max(0, room)));
 }
 // One extra, from the camera or the roll. The same limits as the live take: a clip is
 // shrunk to fit when it is posted, and only one that cannot be shrunk and is already over
 // the limit is turned away, now rather than at Post.
 async function xTake(f, quietFull) {
   if (!f || !f.size) return;
-  if (composeExtras.length >= MAX_EXTRAS) return quietFull ? null : tell(`You can add up to ${MAX_EXTRAS} extra photos or videos.`);
+  if (composeExtras.length >= MAX_EXTRAS) return quietFull ? null : tell(tooManyExtras(1));
   const pic = isPic(f);
   if (!pic && !/^video\//.test(f.type || '') && !/\.(mp4|mov|webm|m4v)$/i.test(f.name || '')) return tell("That one isn't a photo or a video.");
   if (!pic && f.size > MAX_MB * 1048576 && typeof VideoEncoder === 'undefined') return tell(tooBig(f.size));
   if (!$('#xstrip')) return;               // the Post screen went away while this was picked
   composeExtras.push(xItem(f, pic ? 'photo' : 'video'));
-  paintStrip();
+  paintStrip(true);
   saveExtras();
 }
+// What is said when there are more than fit: how many were left out, and the rule.
+const tooManyExtras = n => `You can add up to ${MAX_EXTRAS} extras, so ${MAX_EXTRAS + 1} in all with your take. ${n === 1 ? 'One was' : `${n} were`} left out.`;
 // Written to the phone beside the kept take, so a form that is lost and comes back still
 // has them.
 async function saveExtras() {
@@ -12519,7 +12539,12 @@ async function draftThumb(f) {
 }
 async function putDraft(d) {
   try { await draftTx('readwrite', st => { st.put(d); }); return true; }
-  catch (e) { showErr('That draft did not save.', String(e && e.message || e)); return false; }
+  catch (e) {
+    // A draft with ten files can be more than the phone will keep. Say so plainly.
+    if (e && (e.name === 'QuotaExceededError' || /quota/i.test(String(e.message || '')))) tell('Your phone is out of room for this draft. Take off a few extras, or post it now.', 'Not saved');
+    else showErr('That draft did not save.', String(e && e.message || e));
+    return false;
+  }
 }
 // Draft on the Post screen: everything on it, as it is, even a take that Post would not take
 // yet. It closes the sheet; the draft has the take now, not the form or the kept-take slot.
@@ -14328,18 +14353,16 @@ async function flushOutbox() {
         }
         // Its extras, each once. One whose bytes are gone is left off rather than holding
         // up the take, which is the part that counts.
-        const ups = [];
-        for (const x of row.extras || []) {
-          if (!x.up && !noExtrasCol) {
-            const b = await clipBytes(x.file);
-            if (!b) continue;
-            const pb = x.kind === 'video' ? await clipBytes(x.poster) : null;
-            const blob = new Blob([b], {type: x.file.type || (x.kind === 'photo' ? 'image/jpeg' : 'video/mp4')});
-            x.up = extraRow(x, await putFile({group_id: row.post.group_id}, blob, () => {}, pb ? new Blob([pb], {type: 'image/jpeg'}) : null));
-            await outPut(row);
-          }
-          if (x.up) ups.push(x.up);
-        }
+        // A few at a time, in order, each written down as soon as it is up.
+        await inBatches(noExtrasCol ? [] : (row.extras || []).filter(x => !x.up), XBATCH, async x => {
+          const b = await clipBytes(x.file);
+          if (!b) return;
+          const pb = x.kind === 'video' ? await clipBytes(x.poster) : null;
+          const blob = new Blob([b], {type: x.file.type || (x.kind === 'photo' ? 'image/jpeg' : 'video/mp4')});
+          x.up = extraRow(x, await putFile({group_id: row.post.group_id}, blob, () => {}, pb ? new Blob([pb], {type: 'image/jpeg'}) : null));
+          await outPut(row);
+        });
+        const ups = (row.extras || []).map(x => x.up).filter(Boolean);
         // An insert can land while its answer is lost on the way back, and the next try
         // would post it twice. The file's path is unique to this clip, so ask first.
         const {data: already} = await sb.from('posts').select('id').eq('video_path', row.upPath).limit(1);
@@ -14706,10 +14729,14 @@ async function sendPost(f, gid) {
       }, poster);
       // Each extra goes up beside the take, in the same group's folder, so the people who
       // can watch the take can watch them and nobody else can.
-      for (let j = 0; j < ready.length; j++) {
-        sendStatus(`Uploading${to}… ${j + 2} of ${ready.length + 1}`, base + span);
-        ups.push(extraRow(ready[j], await putFile({group_id: x.gid}, ready[j].file, () => {}, ready[j].poster)));
-      }
+      // A few at a time, not all ten at once: a phone's connection does no better with ten
+      // and fails more of them. ups keeps each in its place, so the post lists them in order
+      // and the outbox knows which already went if one fails.
+      let doneX = 0;
+      await inBatches(ready, XBATCH, async (r, j) => {
+        ups[j] = extraRow(r, await putFile({group_id: x.gid}, r.file, () => {}, r.poster));
+        sendStatus(`Uploading${to}… ${++doneX + 1} of ${ready.length + 1}`, base + span);
+      });
       sendStatus(`Posting${to}…`, base + span);
       await q(insertPost({...x.row, video_path: key, video_store: 'r2'}, ups));
     }
@@ -16108,6 +16135,13 @@ if (location.hash === '#test') {
     console.assert(recapOffer('2026-12-05') === '', '  and never in demo mode');
     try { if (seen === undefined) delete localStorage.myRecapDone; else localStorage.myRecapDone = seen; } catch (e) {}
     Object.assign(S, {totals: was.t, hist: was.h, groups: was.g, me: was.m, joined: was.j, blocked: was.b, flags: was.f, likes: was.l, reacts: was.r, cheers: was.c, demo: was.d});
+  }
+  {
+    // Ten pieces of media a post: the live take and nine extras. More than that on a row is cut.
+    const xs = Array.from({length: 12}, (_, i) => ({key: `1/u/${i}.jpg`, kind: i % 2 ? 'video' : 'photo'}));
+    console.assert(MAX_EXTRAS === 9 && asExtras(xs).length === 9 && asExtras(xs)[8].path === '1/u/8.jpg', 'extras: nine at most, in order');
+    console.assert(asExtras([{key: 'a', kind: 'gif'}, null, {kind: 'photo'}]).length === 0, '  and only photos and videos with a key');
+    console.assert(/up to 9 extras, so 10 in all with your take\. 2 were left out\./.test(tooManyExtras(2)) && /One was left out/.test(tooManyExtras(1)), '  the too-many message');
   }
   console.log('self-check ok');
 }

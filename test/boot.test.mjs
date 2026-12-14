@@ -845,6 +845,32 @@ await withPage({ ...SIGNED_IN, r2: true, posters: true, extrasPost: true }, asyn
   check('deleting a post removes its extras from R2 too', ['1/u1/a.jpg', '1/u1/b.mp4', '1/u1/b.mp4.jpg'].every(k => gone.includes(k)), gone.join(', '));
 });
 
+// Ten in all: the count in the corner alone, since ten dots would crowd the row under it.
+await withPage({ ...SIGNED_IN, r2: true, posters: true, extrasPost: 9 }, async page => {
+  await settle(page);
+  const card = page.locator('#app .post[data-post="1"]');
+  check('a post with nine extras is ten slides', await card.locator('.car .track > .reel').count() === 10);
+  check('  with a 1/10 count and no dots', (await card.locator('.carn').innerText()) === '1/10' && await card.locator('.cdots').count() === 0);
+  await card.locator('.car .track').evaluate(t => { t.scrollLeft = t.scrollWidth; t.dispatchEvent(new Event('scroll')); });
+  await page.waitForTimeout(200);
+  check('  and the count follows the swipe to 10/10', (await card.locator('.carn').innerText()) === '10/10');
+  // The uploads go three at a time, in order, and one that fails lets the rest of its batch finish.
+  const b = await page.evaluate(async () => {
+    let now = 0, most = 0; const order = [], seen = [];
+    await inBatches([...Array(10).keys()], XBATCH, async (x, j) => {
+      now++; most = Math.max(most, now); order.push(j);
+      await new Promise(r => setTimeout(r, 5 + (9 - x)));
+      now--; seen.push(x);
+    });
+    let err = '', after = [];
+    try { await inBatches([0, 1, 2, 3], 3, async x => { if (x === 0) throw new Error('x0'); await new Promise(r => setTimeout(r, 5)); after.push(x); }); }
+    catch (e) { err = e.message; }
+    return {most, order, n: seen.length, err, after};
+  });
+  check('extras upload three at a time, in order', b.most === 3 && b.n === 10 && b.order.join() === '0,1,2,3,4,5,6,7,8,9', JSON.stringify(b));
+  check('  a failure lets its batch finish and stops the next', b.err === 'x0' && b.after.join() === '1,2', JSON.stringify(b));
+});
+
 // Adding them: after the live take, a strip with + under the preview. + asks camera or
 // camera roll; the roll can give several; each one can be taken off again; they go up
 // beside the take and the row lists them. Without the column, the take goes up alone.
@@ -887,6 +913,43 @@ await withPage({ ...NO_WHEEL }, async page => {
   check('a post goes up with its extra beside the take', row && Array.isArray(row.extras) && row.extras.length === 1
     && row.extras[0].kind === 'photo' && /^1\/u1\/\d+\.jpg$/.test(row.extras[0].key) && row.video_path !== row.extras[0].key, JSON.stringify(row));
   check('  and the form lets go of them', await page.evaluate(() => composeExtras.length === 0));
+});
+// Eleven chosen from the roll in one go: nine fit, the + goes, and it says two were left out.
+// They go up in the order they were chosen.
+await withPage({ ...NO_WHEEL }, async page => {
+  await settle(page);
+  uploadReply = { status: 200, body: '{}', hold: null };
+  await page.locator('.bar .add').click();
+  await page.waitForFunction(() => $('#cam').open, null, { timeout: 4000 }).catch(() => {});
+  const chooser = page.waitForEvent('filechooser');
+  await page.evaluate(() => camToPhone());
+  await (await chooser).setFiles({ name: 'clip.mp4', mimeType: 'video/mp4', buffer: Buffer.alloc(1048576, 7) });
+  await page.waitForFunction(() => $('#dlg').open && !!document.querySelector('#dlg input[name=amount]'), null, { timeout: 4000 }).catch(() => {});
+  await page.waitForTimeout(200);
+  const roll = page.waitForEvent('filechooser');
+  await page.evaluate(() => xRoll());
+  await (await roll).setFiles(Array.from({ length: 11 }, (_, i) => i % 3 === 2
+    ? { name: `v${i}.mp4`, mimeType: 'video/mp4', buffer: Buffer.alloc(30000, i) }
+    : { name: `p${i}.jpg`, mimeType: 'image/jpeg', buffer: Buffer.alloc(2000, i) }));
+  await page.waitForTimeout(600);
+  check('eleven from the roll: nine fit, ten tiles in all', await page.locator('#xstrip .xw').count() === 10);
+  check('  the + goes at ten', await page.locator('#xstrip .xadd').count() === 0);
+  check('  and it says how many were left out', /up to 9 extras, so 10 in all with your take\. 2 were left out/.test(await page.locator('#ask').innerText().catch(() => '')));
+  check('  the strip scrolls sideways, to the newest', await page.locator('#xstrip .xrow').evaluate(r => r.scrollWidth > r.clientWidth && r.scrollLeft > 0));
+  await page.evaluate(() => { const d = $('#ask'); if (d.open) d.close(); });
+  await page.locator('#xstrip .xx').last().click();
+  await page.waitForTimeout(200);
+  check('  taking one off brings the + back', await page.locator('#xstrip .xadd').count() === 1);
+  const pick = page.waitForEvent('filechooser');
+  await page.evaluate(() => xRoll());
+  await (await pick).setFiles([{ name: 'z.jpg', mimeType: 'image/jpeg', buffer: Buffer.alloc(2000, 9) }]);
+  await page.waitForTimeout(300);
+  await page.locator('#dlg input[name=amount]').fill('20');
+  await page.locator('#dlg button.primary').click();
+  await page.waitForFunction(() => !document.querySelector('#dlg').open && document.querySelector('#sendbar').hidden, null, { timeout: 30000 }).catch(() => {});
+  const row = await page.evaluate(() => self.__posts.at(-1));
+  check('a post with nine extras goes up with all nine', row && row.extras && row.extras.length === 9
+    && row.extras.map(e => e.kind).join() === 'photo,photo,video,photo,photo,video,photo,photo,photo', JSON.stringify(row && row.extras));
 });
 await withPage({ ...NO_WHEEL, noExtrasCol: true }, async page => {
   await settle(page);
