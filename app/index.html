@@ -1448,6 +1448,43 @@ details.pmore .mchev{width:13px;height:13px;margin-left:4px;flex:none;fill:none;
 details.pmore[open] .mchev{transform:rotate(90deg)}
 @media (prefers-reduced-motion:reduce){details.pmore .mchev{transition:none}}
 #dlg .postbtn{width:100%;margin-top:18px}
+/* Draft and Post share the bottom of the Post screen: Draft the smaller, gray one. */
+#dlg .postbar{display:flex;gap:10px;margin-top:18px}
+#dlg .postbar .postbtn{flex:6;width:auto;margin-top:0}
+#dlg .postbar .draftbtn{flex:4;background:var(--soft);color:var(--text)}
+/* Drafts: kept on this phone until midnight. A pushed page of cards, and the ways into it. */
+.dchips{display:flex;gap:8px;padding:2px 20px 0}
+.dchips button{padding:8px 14px;font-size:14px;background:var(--soft);color:var(--text)}
+.dchips button b{font-weight:800;opacity:.6;margin-left:2px}
+.dchips button.on{background:var(--text);color:var(--bg)}
+.dchips button.on b{opacity:.8}
+.dhelp{margin:12px 20px 4px}
+.dlist{display:flex;flex-direction:column;gap:10px;padding:8px 18px 24px}
+.drow{display:flex;align-items:center;gap:12px;padding:12px;border-radius:18px;background:var(--soft);cursor:pointer;text-align:left}
+.drow .dth{position:relative;flex:none;width:56px;height:56px;border-radius:12px;overflow:hidden;background:var(--line);display:grid;place-items:center}
+.drow .dth img{width:100%;height:100%;object-fit:cover;display:block}
+.drow .dth b{width:100%;height:100%;display:grid;place-items:center;font-size:18px;font-weight:800}
+.drow .dth .xv{position:absolute;left:6px;bottom:6px;width:0;height:0;border-left:9px solid #fff;border-top:6px solid transparent;border-bottom:6px solid transparent;filter:drop-shadow(0 1px 2px rgba(0,0,0,.5))}
+.drow .dtx{flex:1;min-width:0;display:flex;flex-direction:column;gap:2px}
+.drow .dtx b{font-size:15px;font-weight:800;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.drow .dtx small{font-size:12.5px;color:var(--muted);font-weight:500}
+.drow .dtx em{display:flex;align-items:center;gap:4px;font-style:normal;font-size:12.5px;font-weight:700;color:var(--mkt)}
+.drow .dtx em svg{width:13px;height:13px;flex:none;fill:none;stroke:currentColor;stroke-width:2.2;stroke-linecap:round}
+.drow .dact{display:flex;align-items:center;gap:6px;flex:none}
+.drow .dgo{padding:7px 14px;font-size:13px;background:var(--mk);color:var(--onmk)}
+.drow .dbin{width:34px;height:34px;padding:0;display:grid;place-items:center;background:var(--bg);color:var(--muted)}
+.drow .dbin svg{width:17px;height:17px;fill:none;stroke:currentColor;stroke-width:2;stroke-linecap:round;stroke-linejoin:round}
+.dcard{display:flex;align-items:center;gap:12px;width:100%;margin:14px 0 4px;padding:14px;border-radius:18px;background:var(--mktint);color:var(--text);text-align:left;white-space:normal}
+.dcard .dic{flex:none;width:38px;height:38px;border-radius:50%;background:var(--bg);display:grid;place-items:center;color:var(--mkt)}
+.dcard .dic svg,.dcard>svg{width:20px;height:20px;fill:none;stroke:currentColor;stroke-width:2;stroke-linecap:round;stroke-linejoin:round}
+.dcard>svg{color:var(--mkt);flex:none}
+.dcard .dtx{flex:1;display:flex;flex-direction:column;gap:1px}
+.dcard .dtx b{font-size:15px;font-weight:800}
+.dcard .dtx small{font-size:13px;color:var(--muted);font-weight:500}
+.myrecap.draftrow svg{stroke-width:2.6}
+.stories .sdraft .rg{background:none;box-shadow:none;border:2px dashed var(--muted);color:var(--muted)}
+.stories .sdraft .rg>svg{width:24px;height:24px;fill:none;stroke:currentColor;stroke-width:2;stroke-linecap:round;stroke-linejoin:round}
+.stories .sdraft .rg i.cnt{width:auto;min-width:20px;padding:0 5px;border-radius:10px;background:var(--text);color:var(--bg);font-size:11px;font-weight:800;line-height:16px}
 /* The group a take is for, at the top of the camera. Tapping it moves to the next one. */
 .campill{max-width:58vw;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;padding:8px 13px;border:0;border-radius:999px;
   background:rgba(0,0,0,.5);color:#fff;font-size:13px;font-weight:800}
@@ -2359,7 +2396,7 @@ if (typeof supabase === 'undefined') {
 // Kept in step with VERSION in sw.js, and checked by test/static.test.mjs. It is what
 // answers "which build is this phone actually running", which is the first thing worth
 // knowing about a fault that only happens on somebody's own device.
-const BUILD = 'quota-v202';
+const BUILD = 'quota-v203';
 const SUPABASE_URL = 'https://txvjakpeyfnzigtsvmja.supabase.co';
 const SUPABASE_KEY = 'eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBhYmFzZSIsInJlZiI6InR4dmpha3BleWZuemlndHN2bWphIiwicm9sZSI6ImFub24iLCJpYXQiOjE3ODgyOTgzMDgsImV4cCI6MjEwMzg3NDMwOH0.W5YleWkxqjWFN-V9THtpO7Jcwy6LalqIYyAblXjkb9c';
 // Max video size. 50 MB is the hard cap on Supabase's free plan (verified: 50 MB uploads, 51 MB rejected).
@@ -3771,6 +3808,7 @@ async function runLoad() {
     // Whether this account moderates, which is what shows the agreements screen. Asked once;
     // the database refuses that screen's data to anybody else whatever the app thinks.
     if (me() && S.fresh && !takeOffered) { takeOffered = true; offerTake(); }
+    if (me()) refreshDrafts();
     pingOpen();
     if (me() && S.isMod === undefined) { S.isMod = false; Promise.resolve(sb.rpc('am_moderator')).then(({data}) => { S.isMod = data === true; if (S.isMod) refreshModCount(); if (S.isMod && S.settings) render(); }, () => {}); }
     else if (me() && S.isMod) refreshModCount();
@@ -4251,6 +4289,7 @@ function feedView() {
     + oweBanner()
     + practiceNote()
     + recapRow()
+    + draftsRow()
     + storyRow()
     + flagsBar()
     + (gs.length ? flagTip() : '')
@@ -4677,6 +4716,7 @@ function storyRow() {
     : `<button type="button" class="s me" onclick="storyCam()">
       <span class="rg">${av(m)}<i><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 5v14M5 12h14"/></svg></i></span>
       <span class="nm">Add story</span></button>`}
+    ${draftCircle()}
     ${order.map(id => { const u = user(id), fresh = unseenOf(id).length;
       return `<button type="button" class="s" onclick="openStory('${id}')">
         <span class="rg ${fresh ? 'new' : 'old'}">${av(u)}</span>
@@ -5250,8 +5290,26 @@ function placeCaretEnd(el) {
 // in the same mode, to take it again. Words, a card the app suggested, or a story being
 // edited after it went up have nothing to retake, so ✕ closes those as it always did.
 const draftRetakes = d => !!d && !d.editing && !d.suggested && (d.kind === 'photo' || d.kind === 'video');
+// A story with something on it asks first: keep it as a draft for later today, or delete it.
+const draftHasAny = d => !!d && !d.editing && !!(d.file || d.kind !== 'text' || String(d.body || '').trim()
+  || stickersOf(styleOf(d)).length || styleOf(d).post);
 function draftX() {
-  const d = S.draft, again = draftRetakes(d), photo = d && d.kind === 'photo';
+  const d = S.draft;
+  if (draftsOn && draftHasAny(d)) {
+    if ($('#ask').open) return;
+    ask({title: 'Delete this story?', text: 'Delete it for good, or save it as a draft and post it later today.',
+      buttons: [{label: 'Save as draft', kind: 'primary', value: 'draft'}, {label: 'Delete story', kind: 'soft', value: 'delete'},
+        {label: 'Keep editing', kind: 'ghost', value: ''}]})
+      .then(v => {
+        if (S.draft !== d) return;
+        if (v === 'draft') return saveStoryDraft();
+        if (v !== 'delete') return;
+        closeDraft();
+        if (d.fromDraft) dropDraft(d.fromDraft);
+      });
+    return;
+  }
+  const again = draftRetakes(d), photo = d && d.kind === 'photo';
   closeDraft();
   if (again) openCam('story', photo);
 }
@@ -5471,6 +5529,7 @@ async function postStory() {
     if (d.file) path = await putFile({story: true}, d.file, () => {});
     await q(sb.from('stories').insert({user_id: m.id, kind: d.kind, media_path: path,
       ...(path ? {media_store: 'r2'} : {}), body: d.body || null, style: styleOf(d)}));
+    if (d.fromDraft) dropDraft(d.fromDraft);
   } catch (e) {
     if (go) { go.disabled = false; go.textContent = d.editing ? 'Save' : 'Share'; }
     return showErr(d.editing ? 'That change did not save.' : 'That story did not go up.', String(e && e.message || e));
@@ -5901,6 +5960,7 @@ const histTabs = (g, on) => S.demo ? '' : `<div class="htabs" role="tablist">${[
 function subScreen(v) {
   const g = S.groups.find(x => x.id === v.gid);
   return v.kind === 'stats' ? statsView()
+    : v.kind === 'drafts' ? draftsView(v)
     : v.kind === 'myday' ? myDayView(v.day)
     : !g ? (closeSub(), '')
     : v.kind === 'month' ? monthView(g)
@@ -8881,6 +8941,7 @@ async function deleteAccount(f) {
     else if ('serviceWorker' in navigator) { const sub = await (await navigator.serviceWorker.ready).pushManager.getSubscription(); if (sub) await sub.unsubscribe(); }
   } catch (e) {}
   try { indexedDB.deleteDatabase(OUTDB); indexedDB.deleteDatabase(TAKEDB); } catch (e) {}
+  clearDrafts();
   try { localStorage.clear(); } catch (e) {}
   dlg();
   await logout();
@@ -8986,6 +9047,7 @@ function personView(uid) {
       : own ? `<p class="muted pad">Badges start at a 10 day streak.</p>` : ''}
     ${chips.length ? `<div class="gchips">${chips.map(g => `<button type="button" class="gchip" onclick="${g.members.includes(me().id) ? `openGroup(${g.id})` : ''}"><b>${esc(g.name)}</b>${
       mine.includes(g) && streak(g, uid) ? `<em>${esc(streakText(g, streak(g, uid)))}</em>` : ''}</button>`).join('')}</div>` : ''}
+    ${own ? draftsCard() : ''}
     <div class="ptabs"><span class="on">Proofs${grid.length ? ` · ${grid.length}` : ''}</span></div>
     ${own && grid.length ? `<p class="muted pad small">All your posts are here. Marked ones show on your profile. Tap ⋯ on a post to change that.</p>` : ''}
     ${S.blocked.has(uid) ? `<p class="muted pad">You blocked @${esc(u.username || '')}, so nothing they post shows up for you.</p>`
@@ -10641,7 +10703,7 @@ function submitDlg(gid, keep) {
   if (!g) return;
   // A new form needs a new take, not the last one — except when all that changed is which
   // group it is for: picking another group used to throw away a clip already recorded.
-  if (!keep) { recorded = null; camAt = 0; }
+  if (!keep) { recorded = null; camAt = 0; composeDraft = null; }
   dropTake();
   if (dueIn(g).length) return spinDlg(g.id);
   postFor = g.id;
@@ -10669,7 +10731,7 @@ function submitDlg(gid, keep) {
     <details class="pmore"><summary>More${MORECHEV}</summary>
       <label class="check chk" style="margin-top:10px"><input type="checkbox" name="onprofile">
         <span class="t"><b>Also show this on my profile</b><em>Your group sees it either way. This puts it in your public grid.</em></span></label></details>
-    <button class="primary postbtn">Post</button></form>`);
+    <div class="postbar">${draftsOn ? '<button type="button" class="draftbtn" onclick="saveDraft(this.form)">Draft</button>' : ''}<button class="primary postbtn">Post</button></div></form>`);
   if (keep && recorded) takeBack(recorded); else if (!keep) restoreTake();
 }
 // ---- extras on the Post screen
@@ -11930,7 +11992,7 @@ async function confirmEmail(f) {
 }
 // Where you were goes with you. Settings was left open behind the welcome screen, so the
 // next account to sign in on this phone opened on it, before it even had a group.
-async function logout() { try { await sb.auth.signOut({scope: 'local'}); } catch (e) {} SIGNED.clear(); dropSnap(); S.isMod = undefined; S.admin = null; S.reports = S.report = null; S.modCount = 0; VIEWER = null; S.me = null; S.auth = 'welcome'; clearTo('feed'); scrollTo(0, 0); syncPhone(); } // local scope: clears this device even if the server call fails
+async function logout() { try { await sb.auth.signOut({scope: 'local'}); } catch (e) {} clearDrafts(); SIGNED.clear(); dropSnap(); S.isMod = undefined; S.admin = null; S.reports = S.report = null; S.modCount = 0; VIEWER = null; S.me = null; S.auth = 'welcome'; clearTo('feed'); scrollTo(0, 0); syncPhone(); } // local scope: clears this device even if the server call fails
 // ---- finding somebody to add
 // Typing a username into a box and pressing Invite meant guessing: a name with a letter
 // out of place looked exactly like a name that was not there, and with more than a
@@ -12262,7 +12324,7 @@ function forgetTake() { try { if (self.indexedDB) takeTx('readwrite', st => st.d
 // form, and a save of the form still waiting to happen is called off.
 function handOff() {
   clearTimeout(formT); formT = null;
-  recorded = null; camAt = 0;
+  recorded = null; camAt = 0; composeDraft = null;
   clearExtras();
   dropTake();
   forgetTake();
@@ -12281,7 +12343,7 @@ function keepForm(f) {
     // Which take this is for. Post can be tapped while the stored one is being read, and a
     // save that finishes after that would put a posted clip back on the phone.
     const r = recorded;
-    if (!r) return;
+    if (!r || composeDraft) return;          // a draft's take is the draft's, not the kept one
     const t = await keptTake(); if (!t || recorded !== r) return;
     const fd = new FormData(f);
     t.gid = postFor;
@@ -12333,17 +12395,268 @@ async function offerTake() {
   const g = myGroups().find(x => x.id === t.gid) || myGroups()[0];
   if (g) submitDlg(g.id);
 }
-// Putting the form away with an unposted take on it asks first. Saying yes is the only way
-// a take is thrown away without being posted.
+// Putting the form away with an unposted take on it asks first: keep it as a draft, or let
+// it go. Discard is the only way a take is thrown away without being posted or kept.
 // Every caller is `letGo() && dlg()`, so when it has to ask it says no for now and closes the
-// sheet itself once the answer is Discard.
+// sheet itself once the answer is in.
 function letGo() {
   if (!recorded || posting || !$('#dlg').open || !$('#takeprev')) return true;
   if ($('#ask').open) return false;
-  ask({title: 'Discard this clip?', text: 'It is not saved anywhere else, so you would have to record it again.',
-    buttons: [{label: 'Discard', kind: 'danger', value: true}, {label: 'Keep it', kind: 'soft', value: false}]})
-    .then(yes => { if (!yes || !recorded || posting) return; recorded = null; forgetTake(); clearExtras(); dlg(); });
+  const f = $('#dlg form');
+  ask({title: 'Leave without posting?', text: draftsOn ? 'Save this take as a draft to post later today, or discard it.'
+      : 'It is not saved anywhere else, so you would have to record it again.',
+    buttons: [...(draftsOn ? [{label: 'Save as draft', kind: 'primary', value: 'draft'}] : []),
+      {label: 'Discard', kind: 'soft', value: 'discard'}, {label: 'Keep editing', kind: 'ghost', value: ''}]})
+    .then(v => {
+      if (!recorded || posting) return;
+      if (v === 'draft') return saveDraft(f);
+      if (v !== 'discard') return;
+      const was = composeDraft;
+      recorded = null; composeDraft = null; forgetTake(); clearExtras(); dlg();
+      if (was) dropDraft(was);
+    });
   return false;
+}
+
+// ---- drafts
+// A take, or a story, put aside to post later today. Only ever on this phone: nothing of a
+// draft reaches the server until Post is tapped, and then it goes up the normal way, as a
+// new post at that moment. Proof is for today, so a draft is too: it is gone at the end of
+// the day it was recorded, by the same day rule a kept take goes by (today()), and it is
+// never posted by itself. Each one is kept with its files as they were, so opening it puts
+// the form, or the story editor, back exactly where it was left.
+var DRAFTDB = 'quota-drafts', DRAFTSTORE = 'drafts';
+var DRAFTS = [], draftsOn = !!self.indexedDB, composeDraft = null, draftT = null;
+var draftThumbs = new Map();
+const draftTx = (mode, run) => new Promise((res, rej) => {
+  const r = indexedDB.open(DRAFTDB, 1);
+  r.onupgradeneeded = () => r.result.createObjectStore(DRAFTSTORE, {keyPath: 'id'});
+  r.onerror = () => rej(r.error);
+  r.onsuccess = () => {
+    const db = r.result;
+    try {
+      const tx = db.transaction(DRAFTSTORE, mode), rq = run(tx.objectStore(DRAFTSTORE));
+      tx.oncomplete = () => { db.close(); res(rq ? rq.result : undefined); };
+      tx.onerror = tx.onabort = () => { db.close(); rej(tx.error); };
+    } catch (e) { db.close(); rej(e); }
+  };
+});
+// The midnight that ends the day something was recorded on, on this phone's clock.
+var dayEnd = at => { const d = new Date(at); return new Date(d.getFullYear(), d.getMonth(), d.getDate() + 1).getTime(); };
+var draftGone = d => !d || d.day !== today() || Date.now() >= d.expiresAt;
+var draftId = () => `d${Date.now().toString(36)}${Math.random().toString(36).slice(2, 7)}`;
+// Read them all, throw out whatever is past its midnight or is not this account's, and
+// redraw if anything changed. Run on open, on coming back, and when the list is looked at.
+async function refreshDrafts() {
+  const m = me();
+  if (!m || !self.indexedDB) return setDrafts([]);
+  let all;
+  try { all = await draftTx('readonly', st => st.getAll()); draftsOn = true; }
+  catch (e) { draftsOn = false; return setDrafts([]); }
+  const keep = [], gone = [];
+  for (const d of all || []) (d && d.uid === m.id && !draftGone(d) ? keep : gone).push(d);
+  if (gone.length) try { await draftTx('readwrite', st => { gone.forEach(d => d && st.delete(d.id)); }); } catch (e) {}
+  if (!me() || me().id !== m.id) return;
+  setDrafts(keep.sort((a, b) => b.recordedAt - a.recordedAt));
+}
+function setDrafts(list) {
+  const sig = l => l.map(d => `${d.id}:${d.savedAt}`).join();
+  const changed = sig(DRAFTS) !== sig(list);
+  DRAFTS = list;
+  for (const [k, u] of draftThumbs) if (!list.some(d => `${d.id}:${d.savedAt}` === k)) { try { URL.revokeObjectURL(u); } catch (e) {} draftThumbs.delete(k); }
+  clearTimeout(draftT); draftT = null;
+  // Gone at midnight even with the app left open, and the time left on the list kept honest.
+  if (list.length) draftT = setTimeout(refreshDrafts, Math.max(1000, Math.min(60000, Math.min(...list.map(d => d.expiresAt)) - Date.now() + 500)));
+  if (changed || (S.sub && S.sub.kind === 'drafts')) render();
+}
+function clearDrafts() {
+  clearTimeout(draftT); draftT = null; DRAFTS = []; composeDraft = null;
+  try { if (self.indexedDB) indexedDB.deleteDatabase(DRAFTDB); } catch (e) {}
+}
+async function dropDraft(id) {
+  try { await draftTx('readwrite', st => { st.delete(id); }); } catch (e) {}
+  refreshDrafts();
+}
+async function getDraft(id) {
+  const m = me(); if (!m) return null;
+  let d; try { d = await draftTx('readonly', st => st.get(id)); } catch (e) { return null; }
+  if (!d || d.uid !== m.id) return null;
+  if (draftGone(d)) { dropDraft(id); return null; }
+  return d;
+}
+// A fresh copy of a stored file, for the reason restoreTake() gives.
+async function draftFile(f, kind) {
+  const b = f && await clipBytes(f);
+  if (!b) return null;
+  const pic = kind ? kind === 'photo' : isPic(f);
+  return new File([b], f.name || (pic ? 'take.jpg' : 'take.mp4'), {type: f.type || (pic ? 'image/jpeg' : 'video/mp4')});
+}
+async function draftThumb(f) {
+  if (!f) return null;
+  try { return isPic(f) ? f : await grabPoster(f); } catch (e) { return null; }
+}
+async function putDraft(d) {
+  try { await draftTx('readwrite', st => { st.put(d); }); return true; }
+  catch (e) { showErr('That draft did not save.', String(e && e.message || e)); return false; }
+}
+// Draft on the Post screen: everything on it, as it is, even a take that Post would not take
+// yet. It closes the sheet; the draft has the take now, not the form or the kept-take slot.
+async function saveDraft(f) {
+  f = f || $('#dlg form');
+  const m = me();
+  if (!m || posting) return;
+  if (!recorded || !f) return tell('Record your proof first, then you can save it as a draft.');
+  const fd = new FormData(f), take = recorded, was = composeDraft && DRAFTS.find(d => d.id === composeDraft);
+  let at = was ? was.recordedAt : (camAt || Date.now());
+  if (ymd(new Date(at)) !== today()) at = Date.now();
+  const g = S.groups.find(x => x.id === postFor);
+  const d = {id: was ? was.id : draftId(), uid: m.id, kind: 'post', gid: postFor, gname: g ? g.name : '',
+    also: [...postAlso], amount: fd.get('amount') ?? '', metric: fd.get('metric') || '', caption: fd.get('caption') || '',
+    onprofile: !!fd.get('onprofile'), chal: fd.getAll('chal').map(String), file: take, extras: xKeep(),
+    thumb: await draftThumb(take), recordedAt: at, day: ymd(new Date(at)), expiresAt: dayEnd(at), savedAt: Date.now()};
+  if (recorded !== take || posting) return;
+  if (!await putDraft(d)) return;
+  if (recorded !== take) return;
+  handOff();
+  dlg();
+  toast('Saved to Drafts');
+  refreshDrafts();
+}
+// What a story editor has on it, kept the editor's own way (S.draft), file and all.
+async function saveStoryDraft() {
+  const s = S.draft, m = me();
+  if (!s || !m || s.editing) return;
+  const was = s.fromDraft && DRAFTS.find(d => d.id === s.fromDraft);
+  const at = was ? was.recordedAt : Date.now();
+  let style = {};
+  try { style = JSON.parse(JSON.stringify(s.style || {})); } catch (e) {}
+  const d = {id: was ? was.id : draftId(), uid: m.id, kind: 'story',
+    story: {kind: s.kind, body: s.body || '', style, ...(s.suggested ? {suggested: true} : {})},
+    file: s.file || null, thumb: await draftThumb(s.file), recordedAt: at, day: ymd(new Date(at)), expiresAt: dayEnd(at), savedAt: Date.now()};
+  if (S.draft !== s) return;
+  if (!await putDraft(d)) return;
+  if (S.draft === s) closeDraft();
+  toast('Saved to Drafts');
+  refreshDrafts();
+}
+// Back into the Post screen, or the story editor, as it was left. With go, straight on to
+// Post: the normal way, with every check a post always gets, and the draft is only let go
+// of once it has gone up. Anything that stops it leaves the draft where it is.
+async function openDraft(id, go) {
+  const d = await getDraft(id);
+  if (!d) { refreshDrafts(); return tell('That draft is gone. Drafts only last until midnight.'); }
+  if (d.kind === 'story') {
+    if (S.draft || S.story) return;
+    const file = d.file ? await draftFile(d.file, d.story.kind) : null;
+    if (d.file && !file) return tell('That draft could not be read on this phone.');
+    newStory({...d.story, file, fromDraft: d.id});
+    if (go) postStory();
+    return;
+  }
+  if (posting) return tell('A post is still going up. It will be done in a moment.', 'One moment');
+  const gs = myGroups(), g = gs.find(x => x.id === d.gid) || postTarget();
+  if (!g) return;
+  const file = await draftFile(d.file);
+  if (!file) return tell('That draft could not be read on this phone.');
+  const xs = [];
+  for (const x of (d.extras || []).slice(0, MAX_EXTRAS)) {
+    const xf = x && (x.kind === 'photo' || x.kind === 'video') && await draftFile(x.file, x.kind);
+    if (xf) xs.push({file: xf, kind: x.kind});
+  }
+  if (posting) return;
+  clearExtras();
+  recorded = file; camAt = 0;
+  composeExtras = xs.map(x => xItem(x.file, x.kind)); composeSel = 0;
+  postAlso = new Set((d.also || []).filter(x => gs.some(y => y.id === x))); postNone = false;
+  submitDlg(g.id, true);
+  const f = $('#dlg').open && $('#dlg form');
+  if (!f || recorded !== file) return;
+  composeDraft = d.id;
+  if (d.metric && f.metric && f.metric.options && [...f.metric.options].some(o => o.value === d.metric)) { f.metric.value = d.metric; metricTo(f.metric); }
+  if (hasAmount(d.amount) && f.amount) { f.amount.value = d.amount; f.amount.dataset.typed = '1'; }
+  if (d.caption && f.caption) f.caption.value = d.caption;
+  if (d.onprofile && f.onprofile) f.onprofile.checked = true;
+  (d.chal || []).forEach(c => f.querySelectorAll('input[name="chal"]').forEach(i => { if (i.value === c) i.checked = true; }));
+  paintStrip();
+  if (go) addPost(f, g.id);
+}
+function delDraftAsk(id) {
+  ask({title: 'Delete this draft?', text: 'It is only on this phone, so it is gone for good.', ok: 'Delete'})
+    .then(yes => { if (yes) dropDraft(id); });
+}
+function openDrafts(tab) {
+  if (!tab) tab = !DRAFTS.length || DRAFTS.some(d => d.kind === 'post') ? 'post' : 'story';
+  if (S.sub && S.sub.kind === 'drafts') { S.sub = {...S.sub, tab}; render(); }
+  else { openSub('drafts'); S.sub.tab = tab; render(); }
+  refreshDrafts();
+}
+function draftsTab(tab) { if (S.sub && S.sub.kind === 'drafts') { S.sub = {...S.sub, tab}; render(); } }
+// The story circle's draft: the one there is, or the list of them.
+function storyDrafts() {
+  const l = DRAFTS.filter(d => d.kind === 'story');
+  if (l.length === 1) return openDraft(l[0].id);
+  openDrafts('story');
+}
+var DRAFT_ICON = '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M14 3H7a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2V8z"/><path d="M14 3v5h5M9 13h6M9 17h4"/></svg>';
+var CHEV_R = '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M9 6l6 6-6 6"/></svg>';
+var CLOCK = '<svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="8.5"/><path d="M12 7.5V12l3 2"/></svg>';
+var clockAt = t => new Date(t).toLocaleTimeString([], {hour: 'numeric', minute: '2-digit'});
+function timeLeft(t) {
+  const mins = Math.max(0, Math.floor((t - Date.now()) / 60000)), h = Math.floor(mins / 60), mm = mins % 60;
+  return h ? `${h} h ${mm} min left` : mins ? `${mm} min left` : 'Less than a minute left';
+}
+function draftTitle(d) {
+  if (d.kind === 'story') {
+    const w = String(d.story && d.story.body || '').replace(/\s+/g, ' ').trim();
+    const k = d.story && d.story.kind === 'photo' ? 'Photo' : d.story && d.story.kind === 'video' ? 'Video' : 'Text';
+    return w ? `${k} story · ${w.length > 32 ? `${w.slice(0, 31)}…` : w}` : `${k} story`;
+  }
+  const g = S.groups.find(x => x.id === d.gid);
+  const what = `${hasAmount(d.amount) ? `${d.amount} ` : ''}${d.metric || ''}`.trim() || 'Proof';
+  return `${what} · ${g ? g.name : d.gname || 'a group'}`;
+}
+function draftLine(d) {
+  const xs = d.extras || [], p = xs.filter(x => x.kind === 'photo').length, v = xs.length - p;
+  const added = [p ? plural(p, 'photo') : '', v ? plural(v, 'video') : ''].filter(Boolean).join(' and ');
+  return `Recorded ${clockAt(d.recordedAt)}${added ? ` · ${added} added` : ''}`;
+}
+function draftThumbUrl(d) {
+  const k = `${d.id}:${d.savedAt}`;
+  if (!draftThumbs.has(k) && d.thumb) try { draftThumbs.set(k, URL.createObjectURL(d.thumb)); } catch (e) {}
+  return draftThumbs.get(k) || '';
+}
+function draftRow(d) {
+  const u = draftThumbUrl(d), st = d.kind === 'story' ? d.story || {} : null, y = st ? st.style || {} : null;
+  const th = u ? `<img alt="" src="${u}" onerror="this.remove()">`
+    : st && st.kind === 'text' ? `<b style="background:${STORY_BG[y.bg] || STORY_BG[0]};color:${STORY_INK[y.ink] || '#fff'}">Aa</b>` : '';
+  const vid = d.kind === 'post' ? !isPic(d.file || {}) : st && st.kind === 'video';
+  return `<div class="drow" role="button" tabindex="0" onclick="openDraft('${d.id}')" onkeydown="if(event.key==='Enter')openDraft('${d.id}')">
+    <span class="dth">${th}${vid ? '<i class="xv"></i>' : ''}</span>
+    <span class="dtx"><b>${esc(draftTitle(d))}</b><small>${esc(draftLine(d))}</small><em>${CLOCK}${esc(timeLeft(d.expiresAt))}</em></span>
+    <span class="dact"><button type="button" class="dgo" onclick="event.stopPropagation();openDraft('${d.id}',1)">Post</button>
+      <button type="button" class="dbin" onclick="event.stopPropagation();delDraftAsk('${d.id}')" aria-label="Delete draft">${BIN}</button></span></div>`;
+}
+function draftsView(v) {
+  const tab = v.tab === 'story' ? 'story' : 'post', n = k => DRAFTS.filter(d => d.kind === k).length;
+  const list = DRAFTS.filter(d => d.kind === tab);
+  const chip = (k, t) => `<button type="button" class="${tab === k ? 'on' : ''}" onclick="draftsTab('${k}')" aria-pressed="${tab === k}">${t} <b>${n(k)}</b></button>`;
+  return `<div class="hdr"><div class="top"><button type="button" class="ghost gback" onclick="closeSub()">‹ Back</button>
+      <span class="end">${helpBtn()}</span></div><h1>Drafts</h1></div>
+    <div class="dchips">${chip('post', 'Posts')}${chip('story', 'Stories')}</div>
+    <p class="muted small dhelp">Saved on this phone. Post them before midnight, then they are gone.</p>
+    ${list.length ? `<div class="dlist">${list.map(draftRow).join('')}</div>`
+      : `<div class="card empty"><p class="muted">No drafts. Anything you save shows up here until midnight.</p></div>`}`;
+}
+// The ways in: a card on your profile, a line near the top of the feed, and a circle in the
+// stories row. Each is only there while there is something waiting.
+var draftsCard = () => !DRAFTS.length ? '' : `<button type="button" class="dcard" onclick="openDrafts()">
+    <span class="dic">${DRAFT_ICON}</span><span class="dtx"><b>Drafts</b><small>${DRAFTS.length} waiting. Only you can see them.</small></span>${CHEV_R}</button>`;
+var draftsRow = () => !DRAFTS.length ? '' : `<button type="button" class="myrecap draftrow" onclick="openDrafts()">${
+    DRAFTS.length === 1 ? '1 draft' : `${DRAFTS.length} drafts`} to post before midnight${CHEV_R}</button>`;
+function draftCircle() {
+  const n = DRAFTS.filter(d => d.kind === 'story').length;
+  return !n ? '' : `<button type="button" class="s sdraft" onclick="storyDrafts()" aria-label="${plural(n, 'story draft')}">
+    <span class="rg">${DRAFT_ICON}<i class="cnt">${n}</i></span><span class="nm">Draft</span></button>`;
 }
 
 // The phone dims about thirty seconds into a recording and then locks, and a take that was
@@ -14225,7 +14538,7 @@ async function sendPost(f, gid) {
   // a clip that finally lands at 00:04 was still done yesterday — reading the date after
   // the upload is how a finished day turns into a missed one.
   const day = today();
-  const fd = new FormData(f), picked = recorded;
+  const fd = new FormData(f), picked = recorded, fromDraft = composeDraft;
   const extras = noExtrasCol ? [] : xKeep();   // taken now, like the take: the form lets go of both
   // There is no other way in any more: the form has no file input, so proof is whatever
   // the camera last handed back and nothing else.
@@ -14347,6 +14660,8 @@ async function sendPost(f, gid) {
     if (e.status === 413 || /maximum allowed size|too big/i.test(String(e.message || ''))) { recorded = picked; return tell(friendlyError(e)); }
     for (let i = at; i < sends.length; i++) await queuePost(sends[i].row, video, i === at ? key : null, poster,
       ready.map((r, j) => ({...r, up: i === at && ups[j] ? ups[j] : null})));
+    // The outbox has it now and sends it by itself; a draft of it as well would post it twice.
+    if (fromDraft) dropDraft(fromDraft);
     render();
     if (e.offline || navigator.onLine === false) return tell("It's saved on your phone and goes up on its own when you're back online.", 'No connection');
     if (!e.shown) tell(`${friendlyError(e)} It is saved on your phone, under Waiting to send.`);
@@ -14354,6 +14669,7 @@ async function sendPost(f, gid) {
   }
   posting = false; sendStatus(null);
   buzz('success');
+  if (fromDraft) dropDraft(fromDraft);
   if (left) toast(left === 1 ? 'One extra was too big, so it was left off.' : `${left} extras were too big, so they were left off.`);
   await load(); if (S.open) openGroup(gid); else scrollTo(0, 0);
   flushOutbox();                           // the network is plainly up; take anything waiting with it
@@ -14710,6 +15026,7 @@ document.addEventListener('visibilitychange', () => {
   if (!document.hidden) dropWake();
   if (document.hidden || !me()) return;
   if (recordWanted) recordFromPhone();
+  refreshDrafts();                         // a draft whose midnight passed while away goes now
   // Coming back is the moment worth trying again on: an installed app sits suspended for
   // hours, and anything that failed to go up did so on a connection it no longer has.
   flushOutbox();
