@@ -32,11 +32,21 @@ ok(JSON.stringify(Object.keys(p['content-state']).sort()) === JSON.stringify(['c
   '  the content state has exactly the ContentState keys');
 ok(p['content-state'].stage === 4 && p['content-state'].done === false && p['content-state'].streak === 14, '  at stage 4, not done, streak carried');
 ok(p['stale-date'] === Date.UTC(2026, 11, 11) / 1000 && !('dismissal-date' in p), '  stale at midnight, no dismissal');
-ok(p.alert.title === '🚨 30 minutes!' && p.alert.body === "20 pushups to go. Hit record, you've got this 🎥" && !('sound' in p) && !('sound' in p.alert), '  lighting the screen, silently');
+ok(p.alert.title === '🚨 30 minutes!' && p.alert.body === "20 pushups to go. Hit record, you've got this 🎥" && !('sound' in p) && p.alert.sound === 'default', '  lighting the screen, with Apple\'s standard sound');
 
 const e = JSON.parse(cardPayload({ ...row, event: 'end' }, now)).aps;
 ok(e.event === 'end' && e['content-state'].done === true && e['content-state'].stage === 0, 'an end says done');
 ok(e['dismissal-date'] === now / 1000 + 600 && !e.alert, '  goes ten minutes later, and lights nothing');
+
+// Missed (schema v71): midnight came and the goal was not done. Ended at once, not done,
+// nothing to light up or sound.
+const late = Date.UTC(2026, 11, 11, 0, 1);
+const m = JSON.parse(cardPayload({ ...row, event: 'missed', stage: 0 }, late)).aps;
+ok(m.event === 'end', 'a missed card is sent to Apple as an end');
+ok(m['content-state'].done === false && m['content-state'].stage === 0 && m['content-state'].streak === 14, '  not done, stage 0, the rest carried');
+ok(m['dismissal-date'] === late / 1000 && m.timestamp === late / 1000, '  dismissed now: gone from the lock screen at once');
+ok(!('alert' in m) && !('sound' in m), '  and no banner, no sound');
+ok(!('alert' in JSON.parse(cardPayload({ ...row, event: 'missed', stage: 5 }, late)).aps), '  even if the row still says stage 5');
 
 ok(!JSON.parse(cardPayload({ ...row, stage: 2 }, now)).aps.alert, 'stage 2 has no banner: it is the card appearing');
 const st = { streak: 14, unit: 'day', left: '20 pushups' }, none = { streak: 0, unit: 'day', left: '' };
@@ -46,7 +56,8 @@ ok(said(3, none) === '⏳ 1 hour left | Keep today alive.', '  and with no strea
 ok(said(4, none) === "🚨 30 minutes! | Hit record, you've got this 🎥", 'stage 4 with nothing left to name');
 ok(said(5, st) === '🔥 5 minutes. Last push! | Post now and your 14 day streak lives on.', 'stage 5 with a streak');
 ok(said(5, none) === '🔥 5 minutes. Last push! | Post now and today counts.', 'no streak yet still reads');
-ok([3, 4, 5].every(s => !('sound' in alertFor(s, st)!)), 'no banner carries a sound');
+ok([3, 4, 5].every(s => alertFor(s, st)!.sound === 'default' && alertFor(s, none)!.sound === 'default'), 'every banner carries the default sound, and nothing but that');
+ok([0, 1, 2, 6].every(s => alertFor(s, st) === null), 'no other stage has a banner at all');
 
 // ---- what the app put in the row is not trusted
 const bad = JSON.parse(cardPayload({ ...row, state: { streak: '1e9', unit: '<script>', left: 'x'.repeat(5000), crew: 7, extra: 'no' } }, now)).aps['content-state'];

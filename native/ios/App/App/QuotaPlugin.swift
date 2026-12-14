@@ -23,6 +23,26 @@ public class QuotaPlugin: CAPPlugin, CAPBridgedPlugin {
     ]
     static let group = "group.app.hitquota.quota"
 
+    // The server ends a card the minute its midnight passes with the goal not done. In case
+    // that push is late or never comes, the app does the same whenever it opens or comes back
+    // to the front: a card past its deadline that was not done goes at once.
+    override public func load() {
+        NotificationCenter.default.addObserver(self, selector: #selector(clearMissedCountdowns),
+                                               name: UIApplication.didBecomeActiveNotification, object: nil)
+        clearMissedCountdowns()
+    }
+
+    @objc private func clearMissedCountdowns() {
+        guard #available(iOS 16.2, *) else { return }
+        Task {
+            let now = Date().timeIntervalSince1970
+            for activity in Activity<QuotaActivityAttributes>.activities
+            where activity.attributes.deadline > 0 && activity.attributes.deadline <= now && !activity.content.state.done {
+                await activity.end(nil, dismissalPolicy: .immediate)
+            }
+        }
+    }
+
     // The screen stays on while the camera is open: a recording is not something anybody
     // touches the glass during, and the phone locking takes the camera from the app.
     @objc func keepAwake(_ call: CAPPluginCall) {
