@@ -139,7 +139,9 @@
       // Proof already on R2 (schema v50), for the cases about where a file is signed.
       .map(p => (M().r2 && !p.video_store ? { ...p, video_store: 'r2' } : p))
       // Extra photos and videos on Ari's post (v70), when a case asks for them.
-      .map(p => (M().extrasPost && p.id === 1 ? { ...p, extras: [{ key: '1/u1/a.jpg', kind: 'photo', w: 1080, h: 1350 }, { key: '1/u1/b.mp4', kind: 'video', dur: 3 }] } : p))
+      .map(p => (M().extrasPost && p.id === 1 ? { ...p, extras: M().extrasPost === 9
+        ? Array.from({ length: 9 }, (_, i) => ({ key: `1/u1/x${i}.jpg`, kind: 'photo', w: 1080, h: 1350 }))
+        : [{ key: '1/u1/a.jpg', kind: 'photo', w: 1080, h: 1350 }, { key: '1/u1/b.mp4', kind: 'video', dur: 3 }] } : p))
       // Under review, or taken down (v56), for the cases about who still sees what.
       .map(p => ((M().hidden || []).includes(p.id) ? { ...p, hidden_at: new Date().toISOString() } : p))
       .map(p => ((M().removed || []).includes(p.id) ? { ...p, hidden_at: new Date().toISOString(), removed_at: new Date().toISOString() } : p)),

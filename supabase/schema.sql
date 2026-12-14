@@ -5449,7 +5449,7 @@ revoke all on function public.award_top(bigint, date, date) from public, anon, a
 -- whatever media_held() says, and the app works without this block (it posts the live take
 -- alone until the column is here).
 --
--- A post is still its live take (video_path), which is the proof. Up to four more pictures
+-- A post is still its live take (video_path), which is the proof. Up to nine more pictures
 -- or clips can ride along with it: they prove nothing and count for nothing, they are just
 -- more to look at. Each is a file on R2 in the same folder as the take, named the same way:
 --
@@ -5460,12 +5460,13 @@ revoke all on function public.award_top(bigint, date, date) from public, anon, a
 -- ============================================================
 alter table public.posts add column if not exists extras jsonb;
 
--- Four at most, each a picture or a clip in the poster's own folder for this group. The
+-- Nine at most (ten in all with the live take; it was four until v70's limit was raised),
+-- each a picture or a clip in the poster's own folder for this group. The
 -- folder is what the media function judges a file by, so an extra cannot point at somebody
 -- else's file and borrow their group's right to watch it.
 create or replace function public.extras_ok(x jsonb, gid bigint, uid uuid) returns boolean
 language sql immutable set search_path = public as $$
-  select x is null or (jsonb_typeof(x) = 'array' and jsonb_array_length(x) <= 4 and not exists (
+  select x is null or (jsonb_typeof(x) = 'array' and jsonb_array_length(x) <= 9 and not exists (
     select 1 from jsonb_array_elements(x) e
      where jsonb_typeof(e) <> 'object'
         or coalesce(e->>'kind', '') not in ('photo', 'video')
