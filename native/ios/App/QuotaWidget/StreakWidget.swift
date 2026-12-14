@@ -512,12 +512,24 @@ struct CountdownCard: View {
         guard entry.snap.signedIn, entry.fresh, entry.due, let g = entry.snap.goals, !g.isEmpty else { return nil }
         return g
     }
+    // The goal the old single-goal layout (the small widget) shows: the first unfinished one
+    // in the app's order, when the app sends a list. nil: the cd* keys, as before.
+    var lead: Goal? { goals?.first { !$0.done } }
+    // How far in the bar is: the lead goal's, unless it is the very goal the cd* keys
+    // describe, whose number the app works out the same way.
+    var leadPct: Double {
+        let s = entry.snap
+        if let g = lead, !(g.group == s.cdGroup && g.metric == s.cdMetric && g.left == (s.cdLeft ?? -1)) { return g.pct }
+        return s.cdPct
+    }
     var big: String {
         guard entry.fresh else { return "Not posted yet" }
+        if let g = lead { return "\(g.left) left" }
         if let n = entry.snap.cdLeft, n > 0 { return "\(n) left" }
         return entry.snap.left.isEmpty ? "Not posted yet" : "\(entry.snap.left) left"
     }
     var under: String {
+        if let g = lead { return [g.metric, g.group].filter { !$0.isEmpty }.joined(separator: " \u{00B7} ") }
         guard entry.fresh, entry.snap.cdLeft != nil else { return "" }
         return [entry.snap.cdMetric, entry.snap.cdGroup].filter { !$0.isEmpty }.joined(separator: " \u{00B7} ")
     }
@@ -535,7 +547,7 @@ struct CountdownCard: View {
             } else if !owed {
                 if family != .systemMedium { MascotBox(name: art, confetti: entry.due) }
                 StreakLine(entry: entry, size: 34)
-                Badge(text: goals != nil ? Text("\(Image(systemName: "checkmark")) All goals done today")
+                Badge(text: goals != nil && family != .systemSmall ? Text("\(Image(systemName: "checkmark")) All goals done today")
                       : Text(entry.due ? "\(Image(systemName: "checkmark")) Done today" : "Rest day"), size: 14)
             } else {
                 // From 10:15pm a line over the number, louder each stage. A small widget has no
@@ -550,11 +562,11 @@ struct CountdownCard: View {
                 if !under.isEmpty, family == .systemMedium || countShout(entry.stage) == nil {
                     Text(under).font(.system(size: 12, weight: .bold, design: .rounded)).foregroundStyle(ink).lineLimit(1)
                 }
-                if entry.fresh && entry.snap.cdLeft != nil {
+                if lead != nil || (entry.fresh && entry.snap.cdLeft != nil) {
                     GeometryReader { geo in
                         ZStack(alignment: .leading) {
                             Capsule().fill(ink.opacity(0.18))
-                            Capsule().fill(ink).frame(width: max(8, geo.size.width * CGFloat(entry.snap.cdPct)))
+                            Capsule().fill(ink).frame(width: max(8, geo.size.width * CGFloat(leadPct)))
                         }
                     }
                     .frame(height: 8)
@@ -584,7 +596,8 @@ struct CountdownCard: View {
             case .systemMedium:
                 if owed { medium(g) } else { oldMedium }
             default:
-                if owed { small(g) } else { words }
+                // Small keeps its old look; only which goal it shows comes from the list.
+                words
             }
         } else if family == .systemMedium {
             oldMedium
@@ -655,39 +668,6 @@ struct CountdownCard: View {
             return Text("\(Image(systemName: "checkmark")) Complete").font(.system(size: large ? 12.5 : 12, weight: .heavy, design: .rounded))
         }
         return Text("\(goal.left) left").font(.system(size: large ? 14 : 12.5, weight: .black, design: .rounded))
-    }
-
-    // Small: one goal. The mascot goes before any words do, the time left after it.
-    func small(_ g: [Goal]) -> some View {
-        let goal = split(g).big ?? g[0]
-        return ViewThatFits(in: .vertical) {
-            smallGoal(goal, mascot: true, badge: true)
-            smallGoal(goal, mascot: false, badge: true)
-            smallGoal(goal, mascot: false, badge: false)
-        }
-        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
-    }
-
-    func smallGoal(_ goal: Goal, mascot: Bool, badge: Bool) -> some View {
-        VStack(alignment: .leading, spacing: 3) {
-            HStack(alignment: .top, spacing: 4) {
-                Text(goal.group).font(.system(size: 12, weight: .heavy, design: .rounded))
-                    .foregroundStyle(ink.opacity(0.85)).lineLimit(1).truncationMode(.tail)
-                Spacer(minLength: 0)
-                if mascot { MascotBox(name: art).frame(width: 34, height: 34) }
-            }
-            bigLeft(goal, size: 30)
-            // A small widget has no room for the shout and the metric line both.
-            if countShout(entry.stage) != nil {
-                shoutLine(12.5)
-            } else {
-                Text("of \(goal.target) \(goal.metric)").font(.system(size: 12.5, weight: .bold, design: .rounded))
-                    .foregroundStyle(ink.opacity(0.9)).lineLimit(1).minimumScaleFactor(0.8)
-            }
-            Spacer(minLength: 0)
-            bar(goal.pct, height: 8)
-            if badge { Badge(text: timeLeft(entry), size: entry.stage >= 4 ? 15 : 13).padding(.top, 4) }
-        }
     }
 
     // Medium (design B): the big goal on the left with up to two lines under it, the mascot

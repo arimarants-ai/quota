@@ -8078,7 +8078,7 @@ for (const [platform, theme] of [['ios', 'light'], ['android', 'dark']]) {
           sizes: f.map(x => { const r = x.querySelector('.w').getBoundingClientRect(); return Math.round(r.width / r.height * 100); })}; });
       check(`${platform}:   Streak says what the widget says`, w.small === '14 day streak 20 pushups left' && w.medium === '14 day streak 20 pushups left Sam and Maya are done'
         && w.large === `14 day streak Keep going! 20 pushups left 9:58:00 left ${w.line}`, JSON.stringify(w));
-      check(`${platform}:   so do Countdown, Motivation and the lock screen`, w.cd === 'Mornings 20 left of 60 pushups 9:58:00 left'
+      check(`${platform}:   so do Countdown, Motivation and the lock screen`, w.cd === '20 left pushups · Mornings 9:58:00 left'
         && w.cdm === 'Mornings · 60 pushups 20 left Reading 15 left Cold plunge 1 left'
         && w.cdl === 'Mornings 20 left of 60 pushups 9:58:00 left Reading · of 40 pages 15 left Cold plunge · of 1 dip 1 left'
         && w.mot === `${w.line} 14 day streak` && w.lock === '14 days 14 day streak Not posted yet', JSON.stringify(w));
