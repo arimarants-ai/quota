@@ -182,4 +182,21 @@ for (const [name, folder, targetId, groupId] of [['the app', 'App', '504EC3031FE
   ok(/NSPrivacyAccessedAPICategoryUserDefaults<\/string>\s*<key>NSPrivacyAccessedAPITypeReasons<\/key>\s*<array>\s*<string>CA92\.1<\/string>/.test(read('native/ios/App/App/PrivacyInfo.xcprivacy')),
     "  and the app's privacy manifest gives its UserDefaults reason (CA92.1)");
 }
+// Declared Age Range: Quota is 18+, and where the law requires it the iPhone asks Apple.
+{
+  const plugin = read('native/ios/App/App/QuotaPlugin.swift');
+  ok(/CAPPluginMethod\(name: "checkAge", returnType: CAPPluginReturnPromise\)/.test(plugin) && /@objc func checkAge\(_ call: CAPPluginCall\)/.test(plugin),
+    'QuotaPlugin has checkAge, registered with the other methods');
+  ok(/#if canImport\(DeclaredAgeRange\)\nimport DeclaredAgeRange\n#endif/.test(plugin) && (plugin.match(/#if canImport\(DeclaredAgeRange\) && compiler\(>=6\.2\.3\)/g) || []).length === 2
+    && /#available\(iOS 26\.2, \*\)/.test(plugin) && /@available\(iOS 26\.2, \*\)/.test(plugin),
+    '  behind the framework, a new enough Xcode and iOS 26.2, so older ones still build and run');
+  const body = plugin.slice(plugin.indexOf('func checkAge'));
+  ok(/isEligibleForAgeFeatures/.test(body) && /requestAgeRange\(ageGates: 18, in: host\)/.test(body) && /\.sharing\(let range\)/.test(body)
+    && /\.declinedSharing/.test(body) && !/call\.reject/.test(body),
+    '  asks only where Apple says it is required, with an 18 gate, and always resolves with a status');
+  const statuses = [...new Set([...plugin.matchAll(/"(notRequired|adult|minor|declined)"/g)].map(m => m[1]))].sort();
+  ok(statuses.join() === 'adult,declined,minor,notRequired', `  and the statuses are the four the page knows (${statuses})`);
+  for (const f of ['App.entitlements', 'App.Release.entitlements'])
+    ok(/<key>com\.apple\.developer\.declared-age-range<\/key>\s*<true\/>/.test(read(`native/ios/App/App/${f}`)), `${f} has the Declared Age Range entitlement`);
+}
 console.log('PASS: the widgets hold together where no compiler looks');

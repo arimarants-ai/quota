@@ -5,6 +5,9 @@ import WidgetKit
 #if canImport(ActivityKit)
 import ActivityKit
 #endif
+#if canImport(DeclaredAgeRange)
+import DeclaredAgeRange
+#endif
 
 // What the page tells the phone about today, for the parts of Quota that live outside the
 // app: the streak widgets, and the countdown on the lock screen. The page works out every
@@ -20,6 +23,7 @@ public class QuotaPlugin: CAPPlugin, CAPBridgedPlugin {
         CAPPluginMethod(name: "keepAwake", returnType: CAPPluginReturnPromise),
         CAPPluginMethod(name: "screenBright", returnType: CAPPluginReturnPromise),
         CAPPluginMethod(name: "setBackground", returnType: CAPPluginReturnPromise),
+        CAPPluginMethod(name: "checkAge", returnType: CAPPluginReturnPromise),
     ]
     static let group = "group.app.hitquota.quota"
 
@@ -174,4 +178,51 @@ public class QuotaPlugin: CAPPlugin, CAPBridgedPlugin {
             call.resolve()
         }
     }
+
+    // Quota is for people 18 and over. Where the law says an app has to ask (Apple decides
+    // that, through isEligibleForAgeFeatures), the person is asked to share their age range
+    // with an 18 gate. Always answers with a status, never an error:
+    //   notRequired  not a place that requires it, iOS before 26.2, or built without the framework
+    //   adult        shared, and 18 or over
+    //   minor        shared, and under 18 (or no lower bound)
+    //   declined     required here, and declined or the request failed
+    // isEligibleForAgeFeatures is in the iOS 26.2 SDK (Xcode 26.2, Swift 6.2.3), so an older
+    // Xcode that has the framework but not that property builds the notRequired branch.
+    @objc func checkAge(_ call: CAPPluginCall) {
+        #if canImport(DeclaredAgeRange) && compiler(>=6.2.3)
+        guard #available(iOS 26.2, *) else { return call.resolve(["status": "notRequired"]) }
+        Task { @MainActor [weak self] in
+            let status = await self?.ageStatus() ?? "notRequired"
+            call.resolve(["status": status])
+        }
+        #else
+        call.resolve(["status": "notRequired"])
+        #endif
+    }
+
+    #if canImport(DeclaredAgeRange) && compiler(>=6.2.3)
+    @available(iOS 26.2, *) @MainActor
+    private func ageStatus() async -> String {
+        let service = AgeRangeService.shared
+        let required: Bool
+        do { required = try await service.isEligibleForAgeFeatures } catch { return "notRequired" }
+        guard required else { return "notRequired" }
+        var top = bridge?.viewController
+        while let next = top?.presentedViewController { top = next }
+        guard let host = top else { return "declined" }
+        do {
+            switch try await service.requestAgeRange(ageGates: 18, in: host) {
+            case .sharing(let range):
+                if let low = range.lowerBound, low >= 18 { return "adult" }
+                return "minor"
+            case .declinedSharing:
+                return "declined"
+            @unknown default:
+                return "declined"
+            }
+        } catch {
+            return "declined"
+        }
+    }
+    #endif
 }

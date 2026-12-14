@@ -146,6 +146,14 @@ const want = [...new Set([...page.matchAll(/\$\('#([A-Za-z0-9_-]+)'\)/g)].map(m 
 const gone = want.filter(id => !have.has(id));
 assert.deepEqual(gone, [], `index.html asks for ${gone.join(', ')}, which no element in it has.`);
 
+// 5. Quota is for people 18 and over. No line anybody agrees to, or reads on the website,
+// still says 13.
+for (const f of ['index.html', '../site/terms.html', '../site/privacy.html', '../site/what.html', '../site-src/site.html']) {
+  const t = read(f);
+  assert.ok(!/13 or older|under 13|13 and over|\bthirteen\b/i.test(t), `${f} still gives the old minimum age of 13`);
+}
+assert.ok(/You must be 18 or older\./.test(page) && /not for anyone under 18\./.test(page) && /18 or older to use Quota/.test(page) && /you're 18 or older/.test(page),
+  'the terms, the privacy policy and the sign-up line say 18');
 console.log('PASS: page and service worker agree');
 
 // Nobody using the app should ever read developer language: a table name, the database

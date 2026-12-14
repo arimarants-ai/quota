@@ -53,7 +53,7 @@ Connect, Xcode or on a phone · **risk** = could still draw a rejection; what lo
 | 3 | **risk** · needs Ari | 2.1, "crashes and bugs" | The native code (both-cameras plugin, widgets, Live Activity) has never been compiled here. Run it on a real iPhone through TestFlight before submitting, using the checks at the top of this file, and try every screen the review notes mention. | top of file |
 | 4 | **done** · needs Ari to build | Privacy manifests (required since 1 May 2024) | **There was no `PrivacyInfo.xcprivacy`.** Both targets use a required-reason API (UserDefaults through the App Group: the app writes what the widgets show, the widgets read it), and App Store Connect refuses such a build without a manifest. Added `App/PrivacyInfo.xcprivacy` and `QuotaWidget/PrivacyInfo.xcprivacy`: no tracking, UserDefaults with reason `1C8F.1` (App Group), and the app's collected data types matching §3. Both are in their target's Resources phase (`test/native.test.mjs` checks). The project file was edited by hand: after archiving, Xcode → Organizer → right-click the archive → **Generate Privacy Report** should list both. Capacitor and its plugins bring their own. | `native/ios/App/*/PrivacyInfo.xcprivacy` |
 | 5 | **needs Ari** | 2.3.6 Age rating | The age rating questionnaire changed (13+, 16+ and 18+ added; new questions on capabilities, social media, wellness, shared location and dating; the social media and new descriptor answers are required for any submission now). §2 has the answers for the current questions. Expected: **13+**, with a Social Media descriptor. | §2 |
-| 6 | **risk** · needs Ari | Age assurance (Texas SB 2420, from 4 June 2026) | Quota accepts people from 13 and checks age only from the birthday typed at sign-up. Apple's guidance is for apps that serve minors to use the Declared Age Range API (and the Significant Change API for parental consent) where state laws require it. Nothing in the guidelines makes it a rejection reason for a 13+ app today, but it is a legal question about under-18s in Texas and similar states. Decide with a lawyer whether to adopt the API or raise the minimum age to 18. | — |
+| 6 | **risk** · needs Ari | Age assurance (Texas SB 2420, from 4 June 2026) | Quota is 18+ (quota-v207 on): the birthday typed at sign-up (and asked once of older accounts with none) must be 18 or over, and on iOS 26.2+ the app asks Apple's Declared Age Range API with an 18 gate wherever `isEligibleForAgeFeatures` says the law requires it (QuotaPlugin.checkAge). Under 18, or declining where required, keeps them out. Set the App Store rating to 18+. | — |
 | 7 | **risk** (lowered) | 4.2 Minimum Functionality | A Capacitor app is a web view, which is what 4.2 is about. What is genuinely native in Quota: its own camera that films with the front and back cameras at once (AVFoundation, `DualCamPlugin.swift`), push notifications through APNs, three home screen widgets (Streak, Motivation, Countdown) and a lock screen Live Activity counting down to midnight (WidgetKit / ActivityKit), haptics, the system photo picker and saving recaps to Photos, keeping the screen awake while recording, and invite links that open the app (Universal Links, item 17). Every screen is bundled in the app and opens offline (only the typefaces come from Google Fonts); no page is loaded from a website, and there is no browser UI or link out of the app to sign in. The review notes list all of this. | §4 |
 | 8 | **risk** (lowered) | 1.4.5 Physical harm | Apps must not urge "challenges … in a way that risks physical harm". Quota is daily fitness goals, with wheels of challenges and forfeits. The terms now have a "Your health" section (not medical advice, only take on what is safe for you), and the guidelines say a wheel challenge must be safe for everybody in the group and nobody has to do one that is not. Keep screenshots and the description about consistency, not extremes. | terms, guidelines |
 | 9 | **needs Ari** | 5.1.1, 2.3 App Privacy | The App Privacy answers (§3) now include **Audio Data** (clips have sound) and the processors added in the privacy policy (Cloudflare R2 for clips, Anthropic for rewording a moderator's note, Google Fonts). They have to match the manifest and the policy; enter them in App Store Connect as §3 says. | §3 |
@@ -138,7 +138,7 @@ Galaxy Store uses the same text.
 
 ## 2. Age rating
 
-It has user-generated video, chat, and no in-app purchases. Quota itself requires users to be 13+.
+It has user-generated video, chat, and no in-app purchases. Quota itself requires users to be 18+.
 
 **Apple (App Store Connect → App Information → Age Rating).** The questionnaire was
 rebuilt in 2025 (ratings 4+, 9+, 13+, 16+, 18+) and has had more questions added since: the
@@ -149,12 +149,12 @@ as of 17 November 2026.
 | Question | Answer |
 |---|---|
 | Parental controls | No |
-| Age assurance | No (the birthday typed at sign-up is not one of Apple's methods; see checklist item 6) |
+| Age assurance | Yes where legally required: the Declared Age Range API (see checklist item 6) |
 | Unrestricted web access | No |
 | User-generated content | **Yes** (videos and photos shared in groups) |
 | Messaging and chat | **Yes** |
 | Social media | **Yes**: a feed of friends' posts with likes, comments and stories. This sets a minimum of 13+ and adds the Social Media descriptor. |
-| Social media disabled for users under 13 | Not applicable: nobody under 13 can make an account |
+| Social media disabled for users under 13 | Not applicable: nobody under 18 can make an account |
 | Shared location | No |
 | Dating and relationships | No |
 | Advertising | No |
@@ -167,14 +167,14 @@ as of 17 November 2026.
 | Profanity or crude humour | None (strong words are filtered out) |
 | Alcohol, tobacco, drugs; horror or fear; mature themes | None |
 
-Expected result: **13+** with the Social Media descriptor. If the calculator ever offers
-less, set 13+ yourself (allowed: you can choose a higher rating); the terms say 13+.
+Expected result: **13+** with the Social Media descriptor. Set **18+** yourself (allowed:
+you can choose a higher rating); the terms say 18+.
 
 **Google Play (IARC questionnaire):** category *Social* or *All other app types*. Violence,
 sexuality, language, controlled substances, gambling: No. "Can users interact or exchange
 content?": **Yes**. "Shares user's location?": No. "Allows purchases of digital goods?": No.
-Expected: **Teen / PEGI 12**. Also fill in **Target audience** as 13–15, 16–17 and 18+ (not
-under 13), which keeps it out of the Families programme.
+Expected: **Teen / PEGI 12**. Also fill in **Target audience** as 18+ only, which keeps it
+out of the Families programme.
 
 ---
 

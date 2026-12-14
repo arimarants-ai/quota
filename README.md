@@ -1206,7 +1206,7 @@ only shows on an iPhone; a Samsung or a Pixel gets Google. Inside the App Store 
 shows yet: Google refuses to sign in inside a web view, so both wait for native sign-in.
 
 What tapping any of them agrees to is one line under the buttons, not a box to tick. The
-birthday on the next screen is the 13+ check. Gender is no longer asked.
+birthday on the next screen is the 18+ check. Gender is no longer asked.
 
 Logging in can be the password or a code: "Email me a code instead" sends one with
 `signInWithOtp` (`shouldCreateUser: false`, so it never makes an account).
