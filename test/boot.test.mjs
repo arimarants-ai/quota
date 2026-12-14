@@ -8000,6 +8000,40 @@ await withNative({ ...SIGNED_IN, wheel: false }, async page => {
   check('  and a 0 is posting too', zero.posted === true && zero.cdLeft === 50, JSON.stringify(zero));
   const all = await snap(50);
   check('done: nothing left for the Countdown', all.done === true && all.cdLeft === 0 && all.cdPct === 1, JSON.stringify(all));
+  check('  and the snapshot carries the goals list beside the old keys', Array.isArray(all.goals) && all.goals.length >= 1
+    && all.goals[0].group === 'Mornings' && all.goals[0].done === true && all.goals[0].left === 0, JSON.stringify(all.goals));
+  // The Countdown widget's goals: unfinished first, the last posted towards first, else the
+  // group hit most in 30 days; then nearest done; finished after, last finished first; no
+  // rest-day group; five at most.
+  const order = await page.evaluate(() => {
+    const was = {g: S.groups, t: S.totals, h: S.hist, f: S.flags};
+    const T = today(), off = (new Date().getDay() + 1) % 7, D = n => daysAgo(n);
+    const grp = (id, name, quotas, extra = {}) => ({id, name, quotas, members: ['u1'], schedule: 'daily', ...extra});
+    S.flags = [];
+    S.groups = [grp(91, 'A', [{metric: 'pushups', target: 60}]), grp(92, 'B', [{metric: 'pages', target: 40}]),
+      grp(93, 'C', [{metric: 'dips', target: 1}]), grp(94, 'Rest', [{metric: 'laps', target: 5}], {schedule: 'days', active_days: [off]}),
+      grp(95, 'E', [{metric: 'squats', target: 10}, {metric: 'lunges', target: 10}]), grp(96, 'F', [{metric: 'miles', target: 2}])];
+    const row = (g, m, n, d = T, ts = 0, id = `x${g}${m}${d}${ts}`) => { S.totals.push({g, u: 'u1', d, m, n}); S.hist.push({id, groupId: g, userId: 'u1', day: d, metric: m, amount: n, ts}); };
+    const run = f => { S.totals = []; S.hist = []; f(); return goalsForPhone('u1').map(x => `${x.group}:${x.metric}:${x.left}:${x.done ? 1 : 0}`); };
+    const out = {
+      // Nothing today: C was hit on the most days, so C first; the rest by nearest done (all 0), app order.
+      fresh: run(() => { for (let i = 1; i <= 5; i++) row(93, 'dips', 1, D(i)); row(92, 'pages', 40, D(1)); }),
+      // B posted at 1, A at 2: A is most recent, first; then B (nearer done than the others).
+      recent: run(() => { row(92, 'pages', 30, T, 1); row(91, 'pushups', 10, T, 2); }),
+      // A finished at 5, C at 9: both after the unfinished, C first; B was last posted towards.
+      finished: run(() => { row(91, 'pushups', 60, T, 5); row(93, 'dips', 1, T, 9); row(92, 'pages', 5, T, 3); }),
+      count: run(() => {}).length,
+    };
+    S.groups = was.g; S.totals = was.t; S.hist = was.h; S.flags = was.f;
+    return out;
+  });
+  check('goals: nothing posted today, the group hit most in 30 days first', order.fresh[0] === 'C:dips:1:0', JSON.stringify(order.fresh));
+  check('  a rest-day group is left out, and five at most', order.count === 5 && !order.fresh.some(x => x.startsWith('Rest')), JSON.stringify(order));
+  check('  the goal posted towards most recently today comes first, then nearest done',
+    order.recent[0] === 'A:pushups:50:0' && order.recent[1] === 'B:pages:10:0', JSON.stringify(order.recent));
+  check('  finished ones after the unfinished, the last finished first (A, finished earlier, falls off the five)',
+    order.finished[0] === 'B:pages:35:0' && order.finished.length === 5 && order.finished[4] === 'C:dips:0:1'
+    && !order.finished.some(x => x.startsWith('A:')), JSON.stringify(order.finished));
   // The card's push token and its end come back as plugin events, which go to the server.
   check('the countdown card\'s token and its end are listened for', await page.evaluate(() =>
     ['countdownToken', 'countdownEnded'].every(e => (__native.listeners[`Quota.${e}`] || []).length === 1)));
@@ -8028,30 +8062,32 @@ for (const [platform, theme] of [['ios', 'light'], ['android', 'dark']]) {
     await page.waitForTimeout(900);
     const txt = await page.locator('#dlg[open]').innerText().catch(() => '');
     check(`${platform}: then the last step of setup is the widgets`, /You're all set/.test(txt)
-      && /Add our widgets to stay on track\. Your streak and what's left today, right on your home screen and lock screen\./.test(txt), txt);
+      && /Add our widgets to stay on track\. Your streak and every goal left today, right on your home screen and lock screen\./.test(txt), txt);
     check(`${platform}:   with a check at the top`, await page.locator('#dlg .wsetup .tick svg').count() === 1);
     // The widgets as they really are, every size, on the iPhone. Android's are laid out
     // differently, so it gets the steps alone.
     const figs = await page.locator('#dlg .wrow figcaption').allInnerTexts();
     if (platform === 'ios') {
       check(`${platform}:   a preview of every widget, each size its own`, figs.join('|')
-        === 'Streak · small|Streak · medium|Streak · large|Countdown · small|Countdown · medium|Motivation · small|Motivation · medium|Streak · lock screen', figs.join('|'));
+        === 'Streak · small|Streak · medium|Streak · large|Countdown · small|Countdown · medium|Countdown · large|Motivation · small|Motivation · medium|Streak · lock screen', figs.join('|'));
       await page.waitForFunction(() => [...document.querySelectorAll('#dlg .wrow img')].every(i => i.complete), null, { timeout: 4000 }).catch(() => {});
       const w = await page.evaluate(() => { const f = [...document.querySelectorAll('#dlg .wrow figure')], t = i => f[i].querySelector('.w').innerText.replace(/\s+/g, ' ').trim();
-        const mo = f[5].querySelector('img');
-        return {small: t(0), medium: t(1), large: t(2), cd: t(3), mot: t(6), lock: t(7), src: mo.getAttribute('src'), want: `widget/mascot-motivation-${String(lineOfDay().n).padStart(2, '0')}.webp`,
+        const mo = f[6].querySelector('img');
+        return {small: t(0), medium: t(1), large: t(2), cd: t(3), cdm: t(4), cdl: t(5), mot: t(7), lock: t(8), src: mo.getAttribute('src'), want: `widget/mascot-motivation-${String(lineOfDay().n).padStart(2, '0')}.webp`,
           line: lineOfDay().line, loaded: [...document.querySelectorAll('#dlg .wrow img')].every(i => i.naturalWidth > 0),
           sizes: f.map(x => { const r = x.querySelector('.w').getBoundingClientRect(); return Math.round(r.width / r.height * 100); })}; });
       check(`${platform}:   Streak says what the widget says`, w.small === '14 day streak 20 pushups left' && w.medium === '14 day streak 20 pushups left Sam and Maya are done'
         && w.large === `14 day streak Keep going! 20 pushups left 9:58:00 left ${w.line}`, JSON.stringify(w));
       check(`${platform}:   so do Countdown, Motivation and the lock screen`, w.cd === '20 left pushups · Mornings 9:58:00 left'
+        && w.cdm === 'Mornings · 60 pushups 20 left Reading 15 left Cold plunge 1 left'
+        && w.cdl === 'Mornings 20 left of 60 pushups 9:58:00 left Reading · of 40 pages 15 left Cold plunge · of 1 dip 1 left'
         && w.mot === `${w.line} 14 day streak` && w.lock === '14 days 14 day streak Not posted yet', JSON.stringify(w));
       check(`${platform}:   today's picture, the line's own, and every picture loads`, w.src === w.want && w.loaded, JSON.stringify(w));
-      check(`${platform}:   in the widgets' own proportions`, w.sizes.join() === '100,214,95,100,214,100,214,290', w.sizes.join());
+      check(`${platform}:   in the widgets' own proportions`, w.sizes.join() === '100,214,95,100,214,95,100,214,290', w.sizes.join());
     } else check(`${platform}:   no preview of the iPhone's widgets`, !figs.length, figs.join('|'));
     const steps = await page.locator('#dlg .wsteps li').allInnerTexts();
     check(`${platform}:   and the steps for this phone`, platform === 'ios'
-      ? steps.join('|') === 'Press and hold an empty spot on your home screen|Tap Edit, then Add Widget|Search \u201cQuota\u201d and pick one'
+      ? steps.join('|') === 'Press and hold an empty spot on your home screen|Tap Edit, then Add Widget|Search \u201cQuota\u201d, pick one and swipe for small, medium or large'
       : steps.join('|') === 'Press and hold an empty spot on your home screen|Tap Widgets|Find Quota and pick one', steps.join('|'));
     check(`${platform}:   Got it, a black pill, and Not now`, await page.evaluate(() => {
       const g = document.querySelector('#dlg .gotit'), n = document.querySelector('#dlg .notnow');

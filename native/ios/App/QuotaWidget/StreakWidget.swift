@@ -87,7 +87,26 @@ extension StreakEntry {
         s.cdMetric = "pushups"
         s.cdGroup = "Mornings"
         s.cdPct = 0.6
+        s.goals = moment == .done ? sampleGoals.map { Goal(group: $0.group, metric: $0.metric, target: $0.target, left: 0, done: true) } : sampleGoals
         return StreakEntry(date: when, snap: s)
+    }
+
+    // Three goals, as the gallery and the app's widget sheet show them.
+    static let sampleGoals = [
+        Goal(group: "Mornings", metric: "pushups", target: 60, left: 20),
+        Goal(group: "Reading", metric: "pages", target: 40, left: 15),
+        Goal(group: "Cold plunge", metric: "dip", target: 1, left: 1),
+    ]
+
+    // The sample day with the first `count` goals, the first `finished` of them done (the
+    // app sends unfinished first, so a finished one moves to the end).
+    static func goalsSample(_ count: Int, finished: Int = 0, at date: Date = Date()) -> StreakEntry {
+        var s = sample(.partway, at: date).snap
+        let picked = Array(sampleGoals.prefix(count))
+        let done = picked.prefix(finished).map { Goal(group: $0.group, metric: $0.metric, target: $0.target, left: 0, done: true) }
+        s.goals = Array(picked.dropFirst(finished)) + done
+        s.done = finished > 0
+        return StreakEntry(date: sample(.partway, at: date).date, snap: s)
     }
 
     // A day still owed at a stage of the last hours: 20:02, 22:20, 23:10, 23:40, 23:57.
@@ -483,13 +502,34 @@ struct CountdownCard: View {
 
     // Something still owed today, by the app's last word on it. An app from before this sends
     // no number, and then the line the Streak widget shows stands in for it.
-    var owed: Bool { entry.snap.signedIn && entry.due && !(entry.fresh && entry.snap.cdLeft == 0) && !(entry.done && entry.snap.cdLeft == nil) }
+    var owed: Bool {
+        if let g = goals { return g.contains { !$0.done } }
+        return entry.snap.signedIn && entry.due && !(entry.fresh && entry.snap.cdLeft == 0) && !(entry.done && entry.snap.cdLeft == nil)
+    }
+    // Every goal owed today, when the app sent them for today. nil (an older app, signed out,
+    // a day the app has not been opened on, a rest day): the old single-goal layout.
+    var goals: [Goal]? {
+        guard entry.snap.signedIn, entry.fresh, entry.due, let g = entry.snap.goals, !g.isEmpty else { return nil }
+        return g
+    }
+    // The goal the old single-goal layout (the small widget) shows: the first unfinished one
+    // in the app's order, when the app sends a list. nil: the cd* keys, as before.
+    var lead: Goal? { goals?.first { !$0.done } }
+    // How far in the bar is: the lead goal's, unless it is the very goal the cd* keys
+    // describe, whose number the app works out the same way.
+    var leadPct: Double {
+        let s = entry.snap
+        if let g = lead, !(g.group == s.cdGroup && g.metric == s.cdMetric && g.left == (s.cdLeft ?? -1)) { return g.pct }
+        return s.cdPct
+    }
     var big: String {
         guard entry.fresh else { return "Not posted yet" }
+        if let g = lead { return "\(g.left) left" }
         if let n = entry.snap.cdLeft, n > 0 { return "\(n) left" }
         return entry.snap.left.isEmpty ? "Not posted yet" : "\(entry.snap.left) left"
     }
     var under: String {
+        if let g = lead { return [g.metric, g.group].filter { !$0.isEmpty }.joined(separator: " \u{00B7} ") }
         guard entry.fresh, entry.snap.cdLeft != nil else { return "" }
         return [entry.snap.cdMetric, entry.snap.cdGroup].filter { !$0.isEmpty }.joined(separator: " \u{00B7} ")
     }
@@ -507,7 +547,8 @@ struct CountdownCard: View {
             } else if !owed {
                 if family != .systemMedium { MascotBox(name: art, confetti: entry.due) }
                 StreakLine(entry: entry, size: 34)
-                Badge(text: Text(entry.due ? "\(Image(systemName: "checkmark")) Done today" : "Rest day"), size: 14)
+                Badge(text: goals != nil && family != .systemSmall ? Text("\(Image(systemName: "checkmark")) All goals done today")
+                      : Text(entry.due ? "\(Image(systemName: "checkmark")) Done today" : "Rest day"), size: 14)
             } else {
                 // From 10:15pm a line over the number, louder each stage. A small widget has no
                 // room for it and the metric line both, so there it stands in for that line.
@@ -521,11 +562,11 @@ struct CountdownCard: View {
                 if !under.isEmpty, family == .systemMedium || countShout(entry.stage) == nil {
                     Text(under).font(.system(size: 12, weight: .bold, design: .rounded)).foregroundStyle(ink).lineLimit(1)
                 }
-                if entry.fresh && entry.snap.cdLeft != nil {
+                if lead != nil || (entry.fresh && entry.snap.cdLeft != nil) {
                     GeometryReader { geo in
                         ZStack(alignment: .leading) {
                             Capsule().fill(ink.opacity(0.18))
-                            Capsule().fill(ink).frame(width: max(8, geo.size.width * CGFloat(entry.snap.cdPct)))
+                            Capsule().fill(ink).frame(width: max(8, geo.size.width * CGFloat(leadPct)))
                         }
                     }
                     .frame(height: 8)
@@ -538,17 +579,174 @@ struct CountdownCard: View {
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
     }
 
+    // The old medium: words on the left, the mascot in a box on the right.
+    var oldMedium: some View {
+        HStack(spacing: 10) {
+            words
+            MascotBox(name: art, confetti: entry.snap.signedIn && entry.due && !owed)
+                .frame(width: 128)
+                .padding(.vertical, -6).padding(.trailing, -6)
+        }
+    }
+
     var body: some View {
-        if family == .systemMedium {
-            HStack(spacing: 10) {
+        if let g = goals {
+            switch family {
+            case .systemLarge: large(g)
+            case .systemMedium:
+                if owed { medium(g) } else { oldMedium }
+            default:
+                // Small keeps its old look; only which goal it shows comes from the list.
                 words
-                MascotBox(name: art, confetti: entry.snap.signedIn && entry.due && !owed)
-                    .frame(width: 128)
-                    .padding(.vertical, -6).padding(.trailing, -6)
             }
+        } else if family == .systemMedium {
+            oldMedium
         } else {
             words
         }
+    }
+
+    // ---- Several goals (an app that sends `goals`). The big one is the first unfinished;
+    // the lines under it are the others in the app's order, finished ones included.
+    func split(_ g: [Goal]) -> (big: Goal?, rest: [Goal]) {
+        guard let i = g.firstIndex(where: { !$0.done }) else { return (nil, g) }
+        var rest = g
+        rest.remove(at: i)
+        return (g[i], rest)
+    }
+
+    func bar(_ pct: Double, height: CGFloat) -> some View {
+        GeometryReader { geo in
+            ZStack(alignment: .leading) {
+                Capsule().fill(ink.opacity(0.18))
+                Capsule().fill(ink).frame(width: pct > 0 ? max(height, geo.size.width * CGFloat(pct)) : 0)
+            }
+        }
+        .frame(height: height)
+    }
+
+    // The line over the big number from 10:15pm, louder each stage.
+    @ViewBuilder func shoutLine(_ size: CGFloat) -> some View {
+        if let shout = countShout(entry.stage) {
+            Text(shout).font(.system(size: size, weight: .black, design: .rounded))
+                .foregroundStyle(entry.stage == 5 ? shoutYellow : ink).lineLimit(1).minimumScaleFactor(0.7)
+                .widgetAccentable()
+        }
+    }
+
+    func bigLeft(_ goal: Goal, size: CGFloat) -> some View {
+        Text("\(goal.left) left").font(.system(size: size, weight: .black, design: .rounded))
+            .foregroundStyle(ink).lineLimit(1).minimumScaleFactor(0.5).widgetAccentable()
+    }
+
+    // One goal as a plain line: the group on the left, what is left (or Complete) on the
+    // right, a thin bar under it.
+    func goalRow(_ goal: Goal, large: Bool) -> some View {
+        VStack(alignment: .leading, spacing: 3) {
+            HStack(alignment: .firstTextBaseline, spacing: 6) {
+                rowName(goal, large: large).lineLimit(1).truncationMode(.tail)
+                Spacer(minLength: 4)
+                rowLeft(goal, large: large).lineLimit(1).fixedSize()
+            }
+            .foregroundStyle(ink)
+            bar(goal.pct, height: large ? 4 : 3)
+        }
+    }
+
+    // "Reading", and on a large widget "Reading · of 40 pages".
+    func rowName(_ goal: Goal, large: Bool) -> Text {
+        guard large else { return Text(goal.group).font(.system(size: 12.5, weight: .bold, design: .rounded)) }
+        let of: String = goal.done ? "" : "of "
+        let tail: String = " \u{00B7} " + of + String(goal.target) + " " + goal.metric
+        return Text(goal.group).font(.system(size: 13, weight: .heavy, design: .rounded))
+            + Text(tail).font(.system(size: 13, weight: .semibold, design: .rounded))
+    }
+
+    // "15 left", or "✓ Complete" for one that is done.
+    func rowLeft(_ goal: Goal, large: Bool) -> Text {
+        if goal.done {
+            return Text("\(Image(systemName: "checkmark")) Complete").font(.system(size: large ? 12.5 : 12, weight: .heavy, design: .rounded))
+        }
+        return Text("\(goal.left) left").font(.system(size: large ? 14 : 12.5, weight: .black, design: .rounded))
+    }
+
+    // Medium (design B): the big goal on the left with up to two lines under it, the mascot
+    // on the right. With no other goal, the time left sits where the lines would.
+    func medium(_ g: [Goal]) -> some View {
+        let parts = split(g), goal = parts.big ?? g[0], rows = Array(parts.rest.prefix(2))
+        return HStack(alignment: .top, spacing: 4) {
+            ViewThatFits(in: .vertical) {
+                mediumGoal(goal, rows: rows)
+                mediumGoal(goal, rows: Array(rows.prefix(1)))
+                mediumGoal(goal, rows: [])
+            }
+            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+            MascotBox(name: art)
+                .frame(width: 88, height: 88)
+                .padding(.top, -2).padding(.trailing, -2)
+        }
+        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+    }
+
+    func mediumGoal(_ goal: Goal, rows: [Goal]) -> some View {
+        VStack(alignment: .leading, spacing: 0) {
+            shoutLine(12)
+            Text("\(goal.group) \u{00B7} \(goal.target) \(goal.metric)").font(.system(size: 12, weight: .heavy, design: .rounded))
+                .foregroundStyle(ink.opacity(0.85)).lineLimit(1).truncationMode(.tail)
+            bigLeft(goal, size: 34).padding(.top, 2)
+            bar(goal.pct, height: 8)
+            Spacer(minLength: 6)
+            if rows.isEmpty {
+                Badge(text: timeLeft(entry), size: entry.stage >= 4 ? 16 : 14)
+            } else {
+                VStack(alignment: .leading, spacing: 9) {
+                    ForEach(0..<rows.count, id: \.self) { i in goalRow(rows[i], large: false) }
+                }
+                .padding(.trailing, 2)
+            }
+        }
+    }
+
+    // Large (new): the big goal with a big mascot on top, the time left, then up to two lines.
+    // All done: the streak big, the pill, and every goal as a Complete line.
+    func large(_ g: [Goal]) -> some View {
+        let parts = split(g), rows = Array(parts.rest.prefix(parts.big == nil ? 3 : 2))
+        return VStack(alignment: .leading, spacing: 0) {
+            HStack(alignment: .center, spacing: 6) {
+                if let goal = parts.big {
+                    VStack(alignment: .leading, spacing: 3) {
+                        shoutLine(14)
+                        Text(goal.group).font(.system(size: 13, weight: .heavy, design: .rounded))
+                            .foregroundStyle(ink.opacity(0.85)).lineLimit(1).truncationMode(.tail)
+                        bigLeft(goal, size: 46)
+                        Text("of \(goal.target) \(goal.metric)").font(.system(size: 14, weight: .bold, design: .rounded))
+                            .foregroundStyle(ink.opacity(0.9)).lineLimit(1).minimumScaleFactor(0.8)
+                            .padding(.bottom, 6)
+                        bar(goal.pct, height: 10)
+                    }
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                } else {
+                    VStack(alignment: .leading, spacing: 8) {
+                        Text("Quota").font(.system(size: 13, weight: .heavy, design: .rounded))
+                            .foregroundStyle(ink.opacity(0.85))
+                        StreakLine(entry: entry, size: 46)
+                        Badge(text: Text("\(Image(systemName: "checkmark")) All goals done today"), size: 13)
+                    }
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                }
+                MascotBox(name: art, confetti: parts.big == nil)
+                    .frame(width: 140, height: 140)
+                    .padding(.vertical, -8).padding(.trailing, -8)
+            }
+            if parts.big != nil {
+                Badge(text: timeLeft(entry), size: entry.stage >= 4 ? 17 : 15).padding(.top, 12)
+            }
+            Spacer(minLength: 8)
+            VStack(alignment: .leading, spacing: 12) {
+                ForEach(0..<rows.count, id: \.self) { i in goalRow(rows[i], large: true) }
+            }
+        }
+        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
     }
 }
 
@@ -582,7 +780,7 @@ struct CountdownWidget: Widget {
         }
         .configurationDisplayName("Countdown")
         .description("What is left today, and the time left to do it.")
-        .supportedFamilies([.systemSmall, .systemMedium])
+        .supportedFamilies([.systemSmall, .systemMedium, .systemLarge])
     }
 }
 
@@ -590,6 +788,14 @@ struct CountdownWidget: Widget {
 // the phone on purpose; the dark ones are there to check nothing changes or breaks.
 struct QuotaWidgetPreviews: PreviewProvider {
     static let moments: [StreakEntry.Moment] = [.morning, .partway, .lastHours, .done]
+    struct GoalCase { let name: String; let count: Int; let finished: Int }
+    static let goalCases = [
+        GoalCase(name: "1 goal", count: 1, finished: 0),
+        GoalCase(name: "2 goals", count: 2, finished: 0),
+        GoalCase(name: "3 goals", count: 3, finished: 0),
+        GoalCase(name: "big one finished", count: 3, finished: 1),
+        GoalCase(name: "2 goals, one finished", count: 2, finished: 1),
+    ]
     static var previews: some View {
         ForEach([ColorScheme.light, .dark], id: \.self) { scheme in
             ForEach([WidgetFamily.systemSmall, .systemMedium, .systemLarge], id: \.self) { family in
@@ -627,6 +833,24 @@ struct QuotaWidgetPreviews: PreviewProvider {
                     .previewContext(WidgetPreviewContext(family: family))
                     .environment(\.colorScheme, scheme)
                     .previewDisplayName("Countdown last hours \(family) \(scheme)")
+            }
+            // The Countdown's goals, in every size: in progress, the big one finished, all done,
+            // and one, two or three goals.
+            ForEach([WidgetFamily.systemSmall, .systemMedium, .systemLarge], id: \.self) { family in
+                ForEach(goalCases, id: \.name) { c in
+                    CountdownWidgetView(entry: .goalsSample(c.count, finished: c.finished))
+                        .previewContext(WidgetPreviewContext(family: family))
+                        .environment(\.colorScheme, scheme)
+                        .previewDisplayName("Countdown goals \(c.name) \(family) \(scheme)")
+                }
+                CountdownWidgetView(entry: .stageSample(3))
+                    .previewContext(WidgetPreviewContext(family: family))
+                    .environment(\.colorScheme, scheme)
+                    .previewDisplayName("Countdown goals stage 3 \(family) \(scheme)")
+                CountdownWidgetView(entry: .sample(.done))
+                    .previewContext(WidgetPreviewContext(family: family))
+                    .environment(\.colorScheme, scheme)
+                    .previewDisplayName("Countdown goals all done \(family) \(scheme)")
             }
         }
     }
