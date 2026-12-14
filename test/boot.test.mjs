@@ -1847,13 +1847,91 @@ await withPage(NO_WHEEL, async page => {
   await page.locator('#dlg .dlgx').click();
   await page.waitForTimeout(400);
   check('  putting the form away asks before the take goes',
-    said.some(m => /Discard this clip/.test(m)) && await page.evaluate(() => $('#dlg').open && !!recorded), JSON.stringify(said));
-  // And saying yes is what lets it go, from the phone as well as the form.
-  await page.evaluate(() => { self.confirm = () => true; });
+    said.some(m => /Leave without posting\?/.test(m)) && await page.evaluate(() => $('#dlg').open && !!recorded), JSON.stringify(said));
+  // Our own three answers: Save as draft, Discard, Keep editing. Discard is what lets it go,
+  // from the phone as well as the form.
+  await page.evaluate(() => { self.__realAsk = true; });
   await page.locator('#dlg .dlgx').click();
+  await page.waitForTimeout(300);
+  const btns = await page.locator('#ask[open] .col button').allInnerTexts();
+  check('  with Save as draft, Discard and Keep editing', btns.join('|') === 'Save as draft|Discard|Keep editing', JSON.stringify(btns));
+  await page.locator('#ask .col button', { hasText: 'Discard' }).click();
+  await page.evaluate(() => { self.__realAsk = false; });
   await page.waitForTimeout(500);
   check('  and saying yes throws it away for good',
     await page.evaluate(async () => !$('#dlg').open && recorded === null && !(await keptTake())));
+});
+
+// Drafts: a take put aside for later today, only on this phone. Draft keeps the whole form,
+// the feed and the profile say one is waiting, the list says how long is left, opening one
+// is the form again, and posting it is a normal post that then lets the draft go.
+await withPage({ ...NO_WHEEL }, async page => {
+  await settle(page);
+  uploadReply = { status: 200, body: '{}', hold: null };
+  await openForm(page);
+  await page.evaluate(async () => {
+    camAt = Date.now();
+    await camPicked({files: [new File([new Uint8Array(4096)], 'draft.mp4', {type: 'video/mp4'})], value: ''});
+    composeExtras.push(xItem(new File([new Uint8Array(2000)], 'x.jpg', {type: 'image/jpeg'}), 'photo')); paintStrip();
+    const f = $('#dlg form'); f.amount.value = '25'; f.amount.dataset.typed = '1'; f.caption.value = 'later';
+  });
+  check('the Post screen has Draft beside Post', await page.locator('#dlg .postbar .draftbtn').count() === 1
+    && await page.locator('#dlg .postbar .postbtn').count() === 1);
+  await page.locator('#dlg .postbar .draftbtn').click();
+  await page.waitForFunction(() => DRAFTS.length === 1 && !$('#dlg').open, null, { timeout: 4000 }).catch(() => {});
+  const saved = await page.evaluate(async () => ({open: $('#dlg').open, rec: recorded, n: DRAFTS.length, toast: $('#toast').textContent,
+    kept: !!(await keptTake()), d: DRAFTS[0] && {amount: DRAFTS[0].amount, caption: DRAFTS[0].caption, x: DRAFTS[0].extras.length,
+      left: DRAFTS[0].expiresAt - Date.now(), day: DRAFTS[0].day === today()}}));
+  check('  Draft keeps it on the phone, closes the sheet and says so', !saved.open && saved.rec === null && saved.n === 1
+    && saved.toast === 'Saved to Drafts' && !saved.kept, JSON.stringify(saved));
+  check('    with what was typed, its extra, and until midnight today', saved.d && saved.d.amount === '25' && saved.d.caption === 'later'
+    && saved.d.x === 1 && saved.d.day && saved.d.left > 0 && saved.d.left <= 864e5, JSON.stringify(saved.d));
+  check('  the feed says one is waiting', /1 draft to post before midnight/.test(await page.locator('#app .draftrow').innerText().catch(() => '')));
+  await page.evaluate(() => openDrafts());
+  await page.waitForTimeout(300);
+  check('  the Drafts page lists it, with the time left', await page.locator('#app .drow').count() === 1
+    && /25/.test(await page.locator('#app .drow').innerText()) && /left/.test(await page.locator('#app .drow').innerText())
+    && /Posts 1/.test(await page.locator('#app .dchips').innerText()));
+  await page.locator('#app .drow .dtx').click();
+  await page.waitForFunction(() => $('#dlg').open && !!recorded, null, { timeout: 4000 }).catch(() => {});
+  await page.waitForTimeout(200);
+  const back = await page.evaluate(() => ({size: recorded && recorded.size, amount: $('#dlg form').amount.value,
+    caption: $('#dlg form').caption.value, x: composeExtras.length, d: composeDraft}));
+  check('  tapping it is the form again, as it was left', back.size === 4096 && back.amount === '25' && back.caption === 'later'
+    && back.x === 1 && !!back.d, JSON.stringify(back));
+  await page.locator('#dlg textarea[name=caption]').fill('now');
+  await page.locator('#dlg button.primary').click();
+  await page.waitForFunction(() => !$('#dlg').open && $('#sendbar').hidden && !DRAFTS.length, null, { timeout: 20000 }).catch(() => {});
+  const row = await page.evaluate(() => self.__posts.at(-1));
+  check('  posting it is a normal post, with the change', row && row.caption === 'now' && row.amount === 25, JSON.stringify(row));
+  check('    and the draft is gone after', await page.evaluate(() => DRAFTS.length === 0 && !document.querySelector('#app .drow')));
+  // A draft whose midnight has passed is gone the next time anything looks.
+  await page.evaluate(async () => {
+    await draftTx('readwrite', st => { st.put({id: 'old', uid: me().id, kind: 'post', file: new Blob([new Uint8Array(10)]), recordedAt: Date.now() - 2 * 864e5,
+      day: '2000-01-01', expiresAt: Date.now() - 864e5, savedAt: 1}); });
+    await refreshDrafts();
+  });
+  check('  one past its midnight is thrown out', await page.evaluate(async () => DRAFTS.length === 0 && !(await draftTx('readonly', st => st.get('old')))));
+  // A story: ✕ asks, and Save as draft keeps it for the circle in the stories row.
+  await page.evaluate(() => { closeSub(); newStory({kind: 'text', body: 'hello'}); self.__realAsk = true; });
+  await page.locator('#make .x').click();
+  await page.waitForTimeout(300);
+  const sb = await page.locator('#ask[open] .col button').allInnerTexts();
+  check('a story being made asks on ✕: Save as draft, Delete story, Keep editing',
+    sb.join('|') === 'Save as draft|Delete story|Keep editing' && /Delete this story\?/.test(await page.locator('#ask h2').innerText()), JSON.stringify(sb));
+  await page.locator('#ask .col button', { hasText: 'Save as draft' }).click();
+  await page.evaluate(() => { self.__realAsk = false; });
+  await page.waitForFunction(() => DRAFTS.length === 1, null, { timeout: 4000 }).catch(() => {});
+  await page.waitForTimeout(200);
+  check('  and the stories row has a Draft circle for it', await page.locator('#app .stories .sdraft').count() === 1
+    && (await page.locator('#app .stories .sdraft .cnt').innerText()) === '1');
+  await page.locator('#app .stories .sdraft').click();
+  await page.waitForFunction(() => !!S.draft, null, { timeout: 4000 }).catch(() => {});
+  check('    which opens it where it was left', await page.evaluate(() => !!S.draft && S.draft.body === 'hello' && !!S.draft.fromDraft));
+  await page.evaluate(() => closeDraft());
+  await page.evaluate(() => logout());
+  await page.waitForTimeout(300);
+  check('signing out clears them from the phone', await page.evaluate(() => DRAFTS.length === 0));
 });
 
 // The phone dims thirty seconds into a recording and then locks, taking the take with it.
@@ -8528,12 +8606,17 @@ await withPage({ ...NO_WHEEL }, async (page, alerts) => {
   if (fc) await fc.setFiles({ name: 'p.jpg', mimeType: 'image/jpeg', buffer: Buffer.from(c) });
   await page.waitForFunction(() => S.draft && S.draft.kind === 'photo', null, {timeout: 5000}).catch(() => {});
   check('    and a picture from it lands in the story editor', await page.evaluate(() => !!S.draft && S.draft.kind === 'photo') && await page.locator('#make').isVisible());
-  // ✕ on a picture or a clip is a retake: back to the camera, not all the way out.
+  // ✕ on a picture or a clip asks first: save it as a draft, delete it, or keep editing.
   await page.locator('#make .x').click();
-  await page.waitForFunction(() => $('#cam').open, null, {timeout: 4000}).catch(() => {});
-  check('  ✕ on a photo story goes back to the camera to retake it', await page.evaluate(() => $('#cam').open && CAM.for === 'story' && CAM.mode === 'photo' && !S.draft));
-  await page.evaluate(() => camClose());
-  check('  with nothing said along the way', alerts.length === 0, alerts.join(' | '));
+  await page.waitForTimeout(300);
+  check('  ✕ on a photo story asks before it goes', alerts.some(a => /^Delete this story\?/.test(a)) && await page.evaluate(() => !!S.draft), alerts.join(' | '));
+  await page.evaluate(() => { self.__realAsk = true; });
+  await page.locator('#make .x').click();
+  await page.waitForTimeout(300);
+  await page.locator('#ask .col button', { hasText: 'Delete story' }).click();
+  await page.evaluate(() => { self.__realAsk = false; });
+  await page.waitForTimeout(300);
+  check('    and Delete story closes it, kept nowhere', await page.evaluate(() => !S.draft && !$('#cam').open && !DRAFTS.length));
 });
 // The gallery's clips still have to be ten seconds or less.
 await withPage(NO_WHEEL, async (page, alerts) => {
@@ -8666,9 +8749,10 @@ await withPage({ ...NO_WHEEL, quotas: [{ metric: 'pushups', target: 80 }] }, asy
   check('    How many is filled in with what is left today', post.amount === '30' && post.hint === "pushups · what's left today", JSON.stringify(post));
   await page.locator('#dlg .howmany button[aria-label="One more"]').click();
   check('    and + and − change it', await page.evaluate(() => $('#dlg form').amount.value) === '31');
-  check('  no Cancel button, an ✕ instead, and a Post button the width of the sheet',
+  check('  no Cancel button, an ✕ instead, and Draft and Post sharing the width of the sheet, Post the bigger',
     await page.locator('#dlg button:has-text("Cancel")').count() === 0 && await page.locator('#dlg .dlgx').count() === 1
-    && await page.evaluate(() => { const b = $('#dlg .postbtn'), f = $('#dlg form'); return b.getBoundingClientRect().width >= f.getBoundingClientRect().width - 1; }));
+    && await page.evaluate(() => { const b = $('#dlg .postbtn').getBoundingClientRect(), d = $('#dlg .draftbtn').getBoundingClientRect(), f = $('#dlg form').getBoundingClientRect();
+      return Math.abs(b.top - d.top) < 2 && d.left < b.left && b.width > d.width && b.right - d.left >= f.width - 1; }));
   check('  no group dropdown, and no "also post to" list', await page.locator('#dlg select[name=group]').count() === 0
     && !/Also post to/i.test(await page.locator('#dlg').innerText()));
   check('  with only one group, no picker at all, and no Counts for row', await page.locator('#dlg #gpick, #dlg .gpill').count() === 0
