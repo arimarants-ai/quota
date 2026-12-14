@@ -298,6 +298,17 @@ label{display:block;font-size:13px;font-weight:700;color:var(--muted);margin:12p
 .w .wun{font-size:12px;font-weight:700;white-space:nowrap}
 .w .wmeter{height:8px;margin-top:2px;border-radius:4px;background:color-mix(in srgb,var(--ink) 18%,transparent);overflow:hidden;flex:none}
 .w .wmeter i{display:block;height:100%;border-radius:4px;background:var(--ink)}
+.w .wgo{font-size:12px;font-weight:800;opacity:.85;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;min-width:0}
+.w .wrows{display:flex;flex-direction:column;gap:9px}
+.w .wgl{display:flex;flex-direction:column;gap:3px}
+.w .wgl>div{display:flex;justify-content:space-between;align-items:baseline;gap:6px;font-size:12.5px;font-weight:700;white-space:nowrap}
+.w .wgl>div>span{overflow:hidden;text-overflow:ellipsis;min-width:0}
+.w .wgl b{font-weight:900;flex:none}
+.w .wgl .wmeter{height:3px;margin:0}
+.w .wgl.wl>div{font-size:13px;font-weight:800}
+.w .wgl.wl>div em{font-style:normal;font-weight:600;opacity:.8}
+.w .wgl.wl>div b{font-size:14px}
+.w .wgl.wl .wmeter{height:4px}
 .w .wcard{background:rgba(255,255,255,.92);color:#0b0c0e;border-radius:16px;padding:12px;display:flex;flex-direction:column;gap:6px}
 .w .wcard div{display:flex;align-items:center;gap:8px;font-size:17px;font-weight:800}
 .w .wcard svg{width:15px;height:15px;flex:none;margin:0 1.5px}
@@ -2396,7 +2407,7 @@ if (typeof supabase === 'undefined') {
 // Kept in step with VERSION in sw.js, and checked by test/static.test.mjs. It is what
 // answers "which build is this phone actually running", which is the first thing worth
 // knowing about a fault that only happens on somebody's own device.
-const BUILD = 'quota-v203';
+const BUILD = 'quota-v204';
 const SUPABASE_URL = 'https://txvjakpeyfnzigtsvmja.supabase.co';
 const SUPABASE_KEY = 'eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBhYmFzZSIsInJlZiI6InR4dmpha3BleWZuemlndHN2bWphIiwicm9sZSI6ImFub24iLCJpYXQiOjE3ODgyOTgzMDgsImV4cCI6MjEwMzg3NDMwOH0.W5YleWkxqjWFN-V9THtpO7Jcwy6LalqIYyAblXjkb9c';
 // Max video size. 50 MB is the hard cap on Supabase's free plan (verified: 50 MB uploads, 51 MB rejected).
@@ -8786,7 +8797,7 @@ const MOTIVATION = ['Consistency is key.', 'Crush the day.', "Proof or it didn't
 const lineOfDay = (d = today()) => { const i = ((dayNo(d) % 14) + 14) % 14; return {n: i + 1, line: MOTIVATION[i]}; };
 // The widgets as they really look (StreakWidget.swift and Shared.swift), each size, on the day the
 // "Add Widget" gallery shows (StreakEntry.sample): a 14 day streak, 20 pushups left at 2pm, Sam
-// and Maya done. The colour, the picture and the line are today's, worked out the way the
+// and Maya done, and the Countdown's three goals. The colour, the picture and the line are today's, worked out the way the
 // widgets do. Only on the iPhone: Android's widgets are laid out differently.
 const WTONES = [['#FFA41B', '#FF7B00'], ['#FF5FA8', '#F0287F'], ['#5CCBFF', '#249BFF'], ['#8B4DFF', '#5B21B6', 1], ['#FFDF4A', '#FFBE0B'],
   ['#188549', '#0B5A34', 1, 1], ['#FF8A7A', '#FF5A4E'], ['#3FE0F0', '#00AFD6']];
@@ -8799,7 +8810,12 @@ function widgetPreviews() {
   const streak = z => `<span class="wst" style="--z:${z}px"><b>14</b><i>day streak</i></span>`;
   const pill = (z, t) => `<span class="wpill" style="--z:${z}px">${t}</span>`;
   const flame = '<svg viewBox="0 0 24 24"><path d="M12 1c1 4 5.5 6.5 5.5 12.5a5.5 5.5 0 0 1-11 0c0-2.6 1.3-4.3 2.6-5.6.3 1.8 1.1 2.9 2.2 3.4C10.8 8 11.4 4.4 12 1z"/></svg>';
-  const left = '20 pushups left', clock = '9:58:00 left', under = 'pushups · Mornings', meter = '<span class="wmeter"><i style="width:60%"></i></span>';
+  const left = '20 pushups left', clock = '9:58:00 left';
+  // The Countdown's sample goals, as the gallery's (StreakEntry.sampleGoals): the big one,
+  // then the others as plain lines.
+  const meter = (p, h = 8) => `<span class="wmeter" style="height:${h}px"><i style="width:${p}%"></i></span>`;
+  const gline = (g, of, n, p, big) => `<div class="wgl${big ? ' wl' : ''}"><div><span>${g}${big ? ` <em>· of ${of}</em>` : ''}</span><b>${n} left</b></div>${meter(p, big ? 4 : 3)}</div>`;
+  const rows = big => `<div class="wrows"${big ? ' style="gap:12px"' : ''}>${gline('Reading', '40 pages', 15, 63, big)}${gline('Cold plunge', '1 dip', 1, 0, big)}</div>`;
   const motion = `mascot-motivation-${String(day.n).padStart(2, '0')}`, line = esc(day.line);
   const W = [
     ['Streak', 'small', 170, 170, 'wcol', '', `${streak(38)}${pill(12, left)}${mas('mascot-partway', 'margin:0 -6px -8px 0')}`],
@@ -8810,9 +8826,17 @@ function widgetPreviews() {
       <div class="wcard"><div><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.6"><circle cx="12" cy="12" r="10"/><circle cx="12" cy="12" r="5.5"/><circle cx="12" cy="12" r="1.4" fill="currentColor"/></svg>${left}</div>
         <div><svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="11" fill="currentColor"/><path d="M12 6v6.5l4 2.5" fill="none" stroke="#fff" stroke-width="2.4" stroke-linecap="round"/></svg>${clock}</div>
         <p>${line}</p></div>`],
-    ['Countdown', 'small', 170, 170, 'wcol', 'gap:5px', `<b class="wbig">20 left</b><span class="wun">${under}</span>${meter}${mas('mascot-partway', 'margin:2px 0')}${pill(15, clock)}`],
-    ['Countdown', 'medium', 364, 170, '', 'gap:10px', `<div class="wc" style="gap:5px;justify-content:flex-start"><b class="wbig">20 left</b><span class="wun">${under}</span>${meter}
-      <span style="flex:1"></span>${pill(15, clock)}</div>${mas('mascot-partway', 'flex:none;width:128px;margin:-6px -6px -6px 0')}`],
+    ['Countdown', 'small', 170, 170, 'wcol', 'gap:3px', `<div style="display:flex;justify-content:space-between;align-items:flex-start;gap:4px"><span class="wgo">Mornings</span>
+      ${mas('mascot-partway', 'flex:none;width:34px;height:34px')}</div><b class="wbig">20 left</b><span class="wun" style="font-size:12.5px;opacity:.9">of 60 pushups</span>
+      <span style="flex:1"></span>${meter(67)}${pill(13, clock)}`],
+    ['Countdown', 'medium', 364, 170, '', 'gap:4px', `<div class="wc" style="gap:0;justify-content:flex-start"><span class="wgo">Mornings · 60 pushups</span>
+      <b class="wbig" style="font-size:34px;margin-top:2px">20 left</b>${meter(67)}<span style="flex:1;min-height:6px"></span>${rows(false)}</div>
+      ${mas('mascot-partway', 'flex:none;width:88px;height:88px;align-self:flex-start;margin:-2px -2px 0 0')}`],
+    ['Countdown', 'large', 364, 382, 'wcol', 'gap:0', `<div style="display:flex;align-items:center;gap:6px"><div class="wc" style="gap:3px">
+      <span class="wgo" style="font-size:13px">Mornings</span><b class="wbig" style="font-size:46px;line-height:1.02">20 left</b>
+      <span class="wun" style="font-size:14px;opacity:.9;margin-bottom:6px">of 60 pushups</span>${meter(67, 10)}</div>
+      ${mas('mascot-partway', 'flex:none;width:140px;height:140px;margin:-8px -8px -8px 0')}</div>
+      <span style="margin-top:12px;display:flex">${pill(15, clock)}</span><span style="flex:1"></span>${rows(true)}`],
     ['Motivation', 'small', 170, 170, 'wcol', 'gap:4px', `${mas(motion, 'margin-top:-6px')}<p class="wline" style="--z:16px">${line}</p>${pill(12, `${flame} 14 day streak`)}`],
     ['Motivation', 'medium', 364, 170, '', 'gap:10px', `${mas(motion, 'flex:none;width:136px;margin:-6px 0 -6px -6px')}
       <div class="wc" style="gap:8px"><p class="wline" style="--z:24px">${line}</p>${pill(12, `${flame} 14 day streak`)}</div>`],
@@ -8825,12 +8849,12 @@ function widgetPreviews() {
 }
 function widgetsDlg() {
   const ios = window.Capacitor && Capacitor.getPlatform && Capacitor.getPlatform() === 'ios';
-  const steps = ios ? ['Press and hold an empty spot on your home screen', 'Tap Edit, then Add Widget', 'Search \u201cQuota\u201d and pick one']
+  const steps = ios ? ['Press and hold an empty spot on your home screen', 'Tap Edit, then Add Widget', 'Search \u201cQuota\u201d, pick one and swipe for small, medium or large']
     : ['Press and hold an empty spot on your home screen', 'Tap Widgets', 'Find Quota and pick one'];
   dlg(`<div class="wsetup">
     <div class="tick"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 12.5l4.5 4.5L19 7.5"/></svg></div>
     <h2>You're all set</h2>
-    <p class="muted">Add our widgets to stay on track. Your streak and what's left today, right on your home screen and lock screen.</p>
+    <p class="muted">Add our widgets to stay on track. Your streak and every goal left today, right on your home screen and lock screen.</p>
     ${ios ? widgetPreviews() : ''}
     <ol class="wsteps">${steps.map(t => `<li>${t}</li>`).join('')}</ol>
     <button type="button" class="gotit" onclick="dlg()">Got it</button>
@@ -12784,6 +12808,44 @@ function countdownOf(g, uid) {
   return x ? {cdLeft: x.qq.target - x.d, cdMetric: x.qq.metric, cdGroup: g.name, cdPct: Math.round(Math.max(0, Math.min(1, x.d / x.qq.target)) * 100) / 100}
     : {cdLeft: 0, cdMetric: '', cdGroup: '', cdPct: 1};
 }
+// The Countdown widget's list (schema-free, read by Build 3 on): every goal owed today, one
+// per quota of every group due today, at most five. Unfinished first: the one posted towards
+// most recently today, or with nothing posted yet, the group hit on the most of the last 30
+// days; then the rest by how near they are to done. Finished ones after, last finished first.
+// The same "left" maths as countdownOf, so the widget and the app agree.
+function goalsForPhone(uid = me().id, now = new Date()) {
+  const day = ymd(now), gone = voidedPosts();
+  const mine = S.hist.filter(h => h.userId === uid && h.day === day && !gone.has(h.id)).sort((a, b) => (a.ts || 0) - (b.ts || 0));
+  const last = (gid, metric) => mine.reduce((t, h) => h.groupId === gid && (metric == null || h.metric === metric) ? Math.max(t, h.ts || 0) : t, 0);
+  const goals = [];
+  myGroups().filter(g => dueToday(g, uid, day)).forEach((g, gi) => g.quotas.forEach((qq, qi) => {
+    const target = +qq.target || 0, did = isTotal(g) ? doneIn(g, uid, qq.metric, day) : done(g, uid, qq.metric, day);
+    if (target <= 0) return;
+    const left = Math.max(0, target - did);
+    // When it was finished: the post that took it over the line today, else its latest post.
+    let at = 0;
+    if (!left) { let run = did - mine.filter(h => h.groupId === g.id && h.metric === qq.metric).reduce((a, h) => a + (+h.amount || 0), 0);
+      for (const h of mine) if (h.groupId === g.id && h.metric === qq.metric) { run += +h.amount || 0; if (run >= target) { at = h.ts || 0; break; } }
+      at = at || last(g.id, qq.metric); }
+    goals.push({g, order: gi * 100 + qi, at, pct: did / target,
+      out: {group: g.name, metric: qq.metric, target, left, done: !left}});
+  }));
+  const open = goals.filter(x => !x.out.done), fin = goals.filter(x => x.out.done);
+  // Who goes first among the unfinished: most recent post today (that metric, then that group).
+  let first = null, best = [0, 0];
+  for (const x of open) { const k = [last(x.g.id, x.out.metric), last(x.g.id)];
+    if (k[0] > best[0] || (k[0] === best[0] && k[1] > best[1])) { best = k; first = x; } }
+  if (!first && open.length) {
+    // Nothing posted towards them today: the group hit on the most days of the last 30.
+    const hitDays = g => { let n = 0; for (let i = 0; i < 30; i++) { const d = new Date(now); d.setDate(d.getDate() - i); const s = ymd(d);
+      if (isTotal(g) ? (totalsIndex().days.get(`${g.id}|${uid}`) || NO_DAYS).has(s) : dayHit(g, uid, s)) n++; } return n; };
+    const counts = new Map(open.map(x => [x.g.id, x.g]).map(([id, g]) => [id, hitDays(g)]));
+    first = open.reduce((a, x) => counts.get(x.g.id) > counts.get(a.g.id) ? x : a, open[0]);
+  }
+  const rest = open.filter(x => x !== first).sort((a, b) => b.pct - a.pct || a.out.left - b.out.left || a.order - b.order);
+  fin.sort((a, b) => b.at - a.at || a.order - b.order);
+  return [...(first ? [first] : []), ...rest, ...fin].slice(0, 5).map(x => x.out);
+}
 // The widgets tell "nothing posted yet" from "partway" by `posted`, and an app from before
 // it sends no such field, which the widgets read as "draw it the old way". So it is sent
 // even signed out.
@@ -12803,6 +12865,9 @@ function todayForPhone() {
     // Anything at all towards any group today, a 0 included: posted but not done is partway.
     posted: gs.some(x => (totalsIndex().days.get(`${x.id}|${m.id}`) || NO_DAYS).has(today())),
     ...countdownOf(g, m.id),
+    // Every goal owed today, in the order the Countdown widget shows them. A widget from
+    // before this reads only the cd keys above.
+    goals: (() => { try { return goalsForPhone(m.id); } catch (e) { console.warn('Quota: widget goals', e); return []; } })(),
     // The days of the week anything is expected, for a day the app has not been opened on
     // yet. Only the groups judged a day at a time can say in advance; a week or a month
     // only knows once the app has looked.

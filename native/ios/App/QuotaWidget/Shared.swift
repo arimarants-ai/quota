@@ -25,6 +25,9 @@ struct Snapshot: Codable {
     var cdMetric = ""           // "pushups"
     var cdGroup = ""            // "Mornings"
     var cdPct: Double = 0       // how far in, 0 to 1
+    // Every goal owed today, in the order the Countdown widget shows them (unfinished first).
+    // nil from an app that sends none: the Countdown then draws the old way, from cd*.
+    var goals: [Goal]? = nil
 
     init(signedIn: Bool = false, streak: Int = 0, day: String = "", posted: Bool? = nil) {
         self.signedIn = signedIn; self.streak = streak; self.day = day; self.posted = posted
@@ -47,6 +50,37 @@ struct Snapshot: Codable {
         cdMetric = try c.decodeIfPresent(String.self, forKey: .cdMetric) ?? ""
         cdGroup = try c.decodeIfPresent(String.self, forKey: .cdGroup) ?? ""
         cdPct = min(1, max(0, try c.decodeIfPresent(Double.self, forKey: .cdPct) ?? 0))
+        // A list that will not read is no list: the rest of the day still draws.
+        goals = try? c.decodeIfPresent([Goal].self, forKey: .goals)
+    }
+}
+
+// One goal owed today: a quota of one group. Every key optional, so a later app can add more.
+struct Goal: Codable, Hashable {
+    var group = ""      // "Mornings"
+    var metric = ""     // "pushups"
+    var target = 0      // 60
+    var left = 0        // 20; 0 when done
+    var done = false
+
+    init(group: String = "", metric: String = "", target: Int = 0, left: Int = 0, done: Bool = false) {
+        self.group = group; self.metric = metric; self.target = target; self.left = left; self.done = done
+    }
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        group = (try? c.decodeIfPresent(String.self, forKey: .group)) ?? ""
+        metric = (try? c.decodeIfPresent(String.self, forKey: .metric)) ?? ""
+        target = max(0, (try? c.decodeIfPresent(Int.self, forKey: .target)) ?? 0)
+        left = max(0, (try? c.decodeIfPresent(Int.self, forKey: .left)) ?? 0)
+        done = (try? c.decodeIfPresent(Bool.self, forKey: .done)) ?? (left == 0 && target > 0)
+    }
+
+    // How far in, 0 to 1.
+    var pct: Double {
+        if done { return 1 }
+        guard target > 0 else { return 0 }
+        return min(1, max(0, Double(target - left) / Double(target)))
     }
 }
 
