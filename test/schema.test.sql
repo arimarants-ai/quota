@@ -2182,6 +2182,22 @@ begin
   select x.stage into r from public.live_activity_due(kai - interval '4 minutes') x;
   if r.stage is distinct from 5 then raise exception 'at 23:56 Kai''s card should get stage 5, got %', r; end if;
 
+  -- v71: a minute after Kai's midnight, with nothing done, the card is ended as missed: once.
+  select x.activity_id, x.event, x.stage into r from public.live_activity_due(kai + interval '1 minute') x;
+  if r.activity_id is distinct from 'card-kai' or r.event is distinct from 'missed' or r.stage is distinct from 0 then
+    raise exception 'at 00:01 Kai''s undone card should be ended as missed, got %', r;
+  end if;
+  select count(*) into n from public.live_activity_due(kai + interval '2 minutes');
+  if n <> 0 then raise exception 'a missed card was ended twice'; end if;
+  -- Its row stays until that end has gone out, then goes ten minutes after midnight.
+  if not exists (select 1 from public.live_activity_tokens where activity_id = 'card-kai' and ended_at is not null) then
+    raise exception 'Kai''s card row went before its end was sent';
+  end if;
+  perform public.live_activity_due(kai + interval '11 minutes');
+  if exists (select 1 from public.live_activity_tokens where activity_id = 'card-kai') then
+    raise exception 'Kai''s card outlived the day';
+  end if;
+
   -- Lou at 23:05 Los Angeles, with 10 pushups already in: the card ends rather than getting louder.
   insert into public.posts (group_id, user_id, metric, amount, video_path, day)
     values (6702, '67000000-0000-0000-0000-000000000002', 'pushups', 10, '6702/l/1.mp4', '2026-12-10');
@@ -2199,11 +2215,6 @@ begin
            (6701, '67000000-0000-0000-0000-000000000001', 'pushups', 6, '6701/k/2.mp4', '2026-12-10');
   if public.goal_done('67000000-0000-0000-0000-000000000001', '2026-12-10') then raise exception '6 of 10 is not done, and yesterday''s 10 is not today''s'; end if;
 
-  -- Ten minutes after midnight the card is gone, row and all.
-  perform public.live_activity_due(kai + interval '11 minutes');
-  if exists (select 1 from public.live_activity_tokens where activity_id = 'card-kai') then
-    raise exception 'Kai''s card outlived the day';
-  end if;
 end $$;
 
 -- Your own cards and nobody else's; a card is for tonight; and a handful each at most.
@@ -2286,3 +2297,65 @@ begin
     raise exception 'most in one video should judge a cut post at what is left of it'; end if;
 end $$;
 \echo PASS: a flag takes off only what it says
+
+-- ---- v71: the night one, around 9 PM, naming the streak. nt did 10 pushups every day of
+-- November but the 4th (the month's pass covers it) up to the 11th, and nothing yet on the 12th.
+-- nb missed the 2nd and the 4th: the second miss of a month ends a streak.
+reset role;
+insert into auth.users (id) values ('71000000-0000-0000-0000-000000000001'), ('71000000-0000-0000-0000-000000000002');
+insert into public.profiles (id, username, tz) values ('71000000-0000-0000-0000-000000000001', 'v71_nt', 'UTC'),
+  ('71000000-0000-0000-0000-000000000002', 'v71_nb', 'UTC');
+insert into public.groups (id, name, quotas) overriding system value values (7101, 'Nights', '[{"metric":"pushups","target":10}]'),
+  (7102, 'Nights two', '[{"metric":"pushups","target":10}]');
+insert into public.group_members (group_id, user_id, joined_at) values
+  (7101, '71000000-0000-0000-0000-000000000001', '2026-10-01'), (7102, '71000000-0000-0000-0000-000000000002', '2026-10-01');
+insert into public.posts (group_id, user_id, metric, amount, video_path, day)
+  select 7101, '71000000-0000-0000-0000-000000000001', 'pushups', 10, '7101/n/' || d::date || '.mp4', d::date
+    from generate_series('2026-11-01'::date, '2026-11-11'::date, interval '1 day') d where d::date <> '2026-11-04';
+insert into public.posts (group_id, user_id, metric, amount, video_path, day)
+  select 7102, '71000000-0000-0000-0000-000000000002', 'pushups', 10, '7102/n/' || d::date || '.mp4', d::date
+    from generate_series('2026-11-01'::date, '2026-11-06'::date, interval '1 day') d where d::date not in ('2026-11-02', '2026-11-04');
+do $$
+declare nt uuid := '71000000-0000-0000-0000-000000000001'; nb uuid := '71000000-0000-0000-0000-000000000002';
+        at timestamptz; r record; n int; hs int[];
+begin
+  -- The hour: 20 or 21 only, both turning up, and the same all day.
+  select array_agg(distinct public.night_hour(nt, d::date)) into hs from generate_series('2026-01-01'::date, '2026-03-01'::date, interval '1 day') d;
+  if hs is distinct from array[20, 21] then raise exception 'the night hour should be 20 or 21 and both, got %', hs; end if;
+  if public.night_hour(nt, '2026-11-12') <> public.night_hour(nt, '2026-11-12') then raise exception 'the night hour moved within a day'; end if;
+
+  -- The streak: yesterday back, today still going; the month's first miss covered, a second not.
+  if public.day_streak(nt, '2026-11-12') <> 11 then raise exception 'nt should be on 11, got %', public.day_streak(nt, '2026-11-12'); end if;
+  if public.day_streak(nt, '2026-11-04') <> 3 then raise exception 'on the 4th, 3 before it, got %', public.day_streak(nt, '2026-11-04'); end if;
+  if public.day_streak(nb, '2026-11-07') <> 2 then raise exception 'a second miss in a month ends it: nb should be on 2, got %', public.day_streak(nb, '2026-11-07'); end if;
+  if public.day_streak(nb, '2026-11-01') <> 0 then raise exception 'nothing before the first post is a streak of 0'; end if;
+
+  -- At an hour that is not the night hour, no night one.
+  at := ('2026-11-12'::timestamp + make_interval(hours => 41 - public.night_hour(nt, '2026-11-12'))) at time zone 'UTC';
+  select count(*) into n from public.day_notices_now(at) x where x.user_id = nt and x.kind = 'lastcall';
+  if n <> 0 then raise exception 'the night one went out at the wrong hour'; end if;
+  -- At it: once, with the streak, what is left and the hours to midnight.
+  at := ('2026-11-12'::timestamp + make_interval(hours => public.night_hour(nt, '2026-11-12'))) at time zone 'UTC';
+  select x.kind, x.streak, x.line, x.hours into r from public.day_notices_now(at) x where x.user_id = nt;
+  if r.kind is distinct from 'lastcall' or r.streak is distinct from 11 or r.line is distinct from '10 pushups'
+     or r.hours is distinct from 24 - public.night_hour(nt, '2026-11-12') then
+    raise exception 'at nt''s night hour: lastcall, streak 11, 10 pushups, got %', r;
+  end if;
+  select count(*) into n from public.day_notices_now(at) x where x.user_id = nt;
+  if n <> 0 then raise exception 'the night one went out twice'; end if;
+  -- Done today: nothing.
+  insert into public.posts (group_id, user_id, metric, amount, video_path, day) values (7101, nt, 'pushups', 10, '7101/n/13.mp4', '2026-11-13');
+  at := ('2026-11-13'::timestamp + make_interval(hours => public.night_hour(nt, '2026-11-13'))) at time zone 'UTC';
+  select count(*) into n from public.day_notices_now(at) x where x.user_id = nt and x.kind = 'lastcall';
+  if n <> 0 then raise exception 'somebody done for the day got the night one'; end if;
+  -- A challenge notice earlier the same day means no night one.
+  insert into public.day_reminders (user_id, day, kind) values (nb, '2026-11-07', 'challenge');
+  at := ('2026-11-07'::timestamp + make_interval(hours => public.night_hour(nb, '2026-11-07'))) at time zone 'UTC';
+  select count(*) into n from public.day_notices_now(at) x where x.user_id = nb and x.kind = 'lastcall';
+  if n <> 0 then raise exception 'the night one went out beside a challenge notice'; end if;
+  -- Only the night one carries a streak.
+  if exists (select 1 from public.day_notices_now(at) x where x.kind <> 'lastcall' and x.streak is not null) then
+    raise exception 'a streak on a notice that is not the night one';
+  end if;
+end $$;
+\echo PASS: the night one, at 8 or 9, with the streak

@@ -51,6 +51,7 @@ export type Notice = {
   unit?: string;                   // 'month' or 'year', for a period reminder (schema v60)
   days_left?: number;              // and how many days of it are left, today included
   since_days?: number | null;      // for a lapsed one, days since their last post (schema v63)
+  streak?: number | null;          // for the night one, their current day streak (schema v71)
   // The month's awards (schema v64, day_notices_now): the month they are for, and for 'beat'
   // who leads Most in one video, with what, and how many groups the person has awards in.
   award_month?: string | null;     // its first day, '2026-10-01'
@@ -96,28 +97,41 @@ export function windowFor(n: Notice, day = today()): Lines {
 }
 
 /**
- * Last call. It is about your own streak: that is the number you are keeping, and saying
- * so is the nudge. Never "don't be the one who breaks the streak": one person's missed day
- * is not the group's failure, and a reminder is not the place to hang it on anybody.
- * What is left and the hours are the numbers it carries; everything else is encouragement.
+ * The night one, around 9 PM where the person is (schema v71). It is about your own streak:
+ * that is the number you are keeping, and saying so is the nudge. Never "don't be the one
+ * who breaks the streak": one person's missed day is not the group's failure, and a
+ * reminder is not the place to hang it on anybody.
+ *
+ * The pool is every line that is true for them tonight, built from their own numbers; pick()
+ * chooses one, so tonight's is not last night's. A line that needs a number the database
+ * did not send (the streak, from schema v71; what is left; the crew) is left out rather
+ * than printed with a blank in it.
  */
 export function lastCallFor(n: Notice, day = today()): Lines {
-  const h = Math.max(1, Math.round(n.hours));
-  const title = `⏰ ${hrs(h)} left`;
-  const owed = (n.line ?? '').trim();
-  const left = owed ? `${owed} to go. ` : '';
-  const main = n.others > 0 && n.others === n.mates
-      ? `${left}Everyone in ${n.group_name} is in but you. Keep your streak going 💪`
-    : n.others > 0
-      ? `${left}${n.others} of ${n.mates} in ${n.group_name} are already in. You've got this 💪`
-    : owed ? `${left}Still plenty of time. You've got this 💪`
-    : "Still time to post today. You've got this 💪";
-  if (!owed) return { title, body: main };
-  return { title, body: pick([
-    main,
-    `⚡ Clock's ticking, but you're fast. ${owed} to go.`,
-    `🔥 Your streak is on the line. ${owed}, ${hrs(h)}. Easy.`,
-  ], n.user_id, day, n.kind) };
+  const raw = n.streak;
+  const streak = typeof raw === 'number' && Number.isFinite(raw) && raw >= 0 ? Math.floor(raw) : null;
+  const owed = (n.line ?? '').trim(), g = (n.group_name ?? '').trim();
+  const h = Number.isFinite(n.hours) ? Math.round(n.hours) : 0;
+  const days = (x: number) => `${x} ${x === 1 ? 'day' : 'days'}`;
+  const pool: Lines[] = [];
+  if (streak === 0) pool.push({ title: 'Day one starts tonight 🌱', body: 'Plant the flag. One post and you officially have a streak.' });
+  if (streak !== null && streak >= 1 && streak <= 6) {
+    pool.push({ title: `Day ${streak + 1} is knocking 🚪`, body: `${days(streak)} in. Don't leave it standing out in the hallway 😅` });
+  }
+  if (streak !== null && streak >= 7) {
+    pool.push({ title: `${days(streak)}. Don't you dare 😤`, body: `${days(streak)} of showing up. Tonight keeps the streak breathing 🔥` });
+  }
+  if (streak !== null && streak >= 30) {
+    pool.push({ title: `${days(streak)} and counting 👑`, body: "You're basically a legend now. Legends post before bed." });
+  }
+  if (g && n.others > 0 && n.mates > 0) {
+    pool.push({ title: `${g} is moving 👀`, body: `${n.others} of ${n.mates} already posted. Don't be the plot twist 🎬` });
+  }
+  if (owed) pool.push({ title: 'So close 🤏', body: `Just ${owed} left. Knock them out, then sleep like a champ 😴` });
+  if (h >= 3) pool.push({ title: 'Still plenty of time ⏰', body: `${hrs(h)} left. Not an emergency yet. Let's keep it that way 😎` });
+  if (streak !== null && streak >= 1) pool.push({ title: 'Your streak texted me 😬', body: 'It says it misses you. Post something, quick 💬' });
+  if (!pool.length) return { title: '🌙 Not done yet', body: "Still time to post tonight. You've got this 💪" };
+  return pick(pool, n.user_id, day, n.kind);
 }
 
 /**

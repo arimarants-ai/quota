@@ -1,7 +1,7 @@
-// The lock screen card, while Quota is shut: louder at each stage to midnight, and ended
-// the moment a goal is done.
+// The lock screen card, while Quota is shut: louder at each stage to midnight, ended the
+// moment a goal is done, and taken away at midnight if it was not (schema.sql v71).
 //
-// pg_cron calls this every five minutes while any card is up (schema.sql v67).
+// pg_cron calls this every minute while any card is up (schema.sql v71; every five before).
 // public.live_activity_due() decides what each card gets and claims it as it returns it, so
 // an overlapping run or a retried call cannot push the same stage twice. This only sends,
 // and lets a card go when Apple says its token is gone. No token is ever logged or returned.
@@ -45,6 +45,7 @@ Deno.serve(async (req) => {
     cards: cards.length,
     updated: results.filter(r => r.event === 'update' && r.status >= 200 && r.status < 300).length,
     ended: results.filter(r => r.event === 'end' && r.status >= 200 && r.status < 300).length,
+    missed: results.filter(r => r.event === 'missed' && r.status >= 200 && r.status < 300).length,
     pruned: dead.length,
     failed: failed.length,
   });

@@ -77,23 +77,36 @@ assert.equal(m.get('a'), 'Spin Challenge in Mornings before you post. What will 
   assert.equal(w, '☀️ New day, fresh streak | 4 hours to post today. Mornings is waiting on you 🔥');
   ok(/1 hour to post/.test(first(n({ kind: 'open', hours: 1 }))), '  and says one hour, not one hours');
 
-  // Last call: the hours in the title, what is left and who is in in the body.
-  const lc = (over: Partial<Notice>) => every(n({ kind: 'lastcall', hours: 2, ...over }));
-  const some = lc({ line: '30 pushups', others: 2, mates: 3 });
-  ok(some.every(t => t.startsWith('⏰ 2 hours left | ')), 'last call says the hours in the title', some.join('\n'));
-  ok(some.includes("⏰ 2 hours left | 30 pushups to go. 2 of 3 in Mornings are already in. You've got this 💪"), '  counts who is in');
-  ok(some.includes("⏰ 2 hours left | ⚡ Clock's ticking, but you're fast. 30 pushups to go.")
-    && some.includes('⏰ 2 hours left | 🔥 Your streak is on the line. 30 pushups, 2 hours. Easy.') && some.length === 3, '  and rotates with two more');
-  ok(first(n({ kind: 'lastcall', hours: 1 })).startsWith('⏰ 1 hour left | '), '  one hour, not one hours');
-  const alone = lc({ line: '30 pushups', others: 3, mates: 3 });
-  ok(alone.includes('⏰ 2 hours left | 30 pushups to go. Everyone in Mornings is in but you. Keep your streak going 💪'), 'with everyone else in it says so', alone.join('\n'));
-  ok(!alone.some(t => /breaks the streak|the one who|letting/i.test(t)), '  and it is your streak, not a group you are letting down');
-  const two = lc({ line: '30 pushups, 20 situps', others: 2, mates: 3 });
-  ok(two.every(t => /30 pushups, 20 situps/.test(t)), '  and both quotas, whichever wording', two.join('\n'));
-  const nobody = lc({ others: 0 });
-  ok(nobody.length === 1 && !/of 3|Everyone/.test(nobody[0]) && !/undefined/.test(nobody[0]), 'with nobody in and nothing owed there is just the clock', nobody[0]);
-  const bare = lc({ others: 2 });
-  ok(bare.length === 1 && /2 of 3 in Mornings are already in/.test(bare[0]) && !/^⏰.*\| [^2]/.test(bare[0]), '  and with no line it does not make one up', bare[0]);
+  // The night one (around 9 PM): every line that is true for them tonight, one a night.
+  const lc = (over: Partial<Notice>) => [...new Set(Array.from({ length: 40 }, (_, d) => {
+    const l = noticeFor(n({ kind: 'lastcall', hours: 3, ...over }), 20000 + d); return `${l.title} | ${l.body}`; }))];
+  const zero = lc({ streak: 0 });
+  ok(zero.includes('Day one starts tonight 🌱 | Plant the flag. One post and you officially have a streak.'), 'streak 0: day one', zero.join('\n'));
+  ok(!zero.some(t => /texted me/.test(t)), '  and no "your streak misses you" with no streak');
+  const four = lc({ streak: 4, line: '20 pushups', others: 2, mates: 3 });
+  ok(four.includes("Day 5 is knocking 🚪 | 4 days in. Don't leave it standing out in the hallway 😅"), 'streak 4: day 5 is knocking', four.join('\n'));
+  ok(four.includes("Mornings is moving 👀 | 2 of 3 already posted. Don't be the plot twist 🎬"), '  the crew, with real numbers');
+  ok(four.includes('So close 🤏 | Just 20 pushups left. Knock them out, then sleep like a champ 😴'), '  what is left');
+  ok(four.includes("Still plenty of time ⏰ | 3 hours left. Not an emergency yet. Let's keep it that way 😎"), '  the hours');
+  ok(four.includes('Your streak texted me 😬 | It says it misses you. Post something, quick 💬') && four.length === 5, '  and the funny one: five lines in all');
+  ok(lc({ streak: 1 }).includes("Day 2 is knocking 🚪 | 1 day in. Don't leave it standing out in the hallway 😅"), '  one day, not one days');
+  const week = lc({ streak: 12 });
+  ok(week.includes("12 days. Don't you dare 😤 | 12 days of showing up. Tonight keeps the streak breathing 🔥")
+    && !week.some(t => /knocking|legend/.test(t)), 'streak 12 names the streak', week.join('\n'));
+  const legend = lc({ streak: 45 });
+  ok(legend.includes("45 days and counting 👑 | You're basically a legend now. Legends post before bed.")
+    && legend.some(t => /^45 days\. Don't you dare/.test(t)), 'streak 45: the legend line as well');
+  const unknown = lc({ streak: undefined, line: '20 pushups' });
+  ok(!unknown.some(t => /streak|Day \d|Day one|days in/i.test(t)) && unknown.length === 2, 'with no streak from the database, only the lines that do not need it', unknown.join('\n'));
+  ok(lc({ streak: null }).every(t => !/streak|Day one/i.test(t)), '  and the same for a null one');
+  const late = lc({ streak: undefined, hours: 2 });
+  ok(late.length === 1 && !/undefined|null|NaN/.test(late[0]), 'nothing true to say still reads as a sentence', late[0]);
+  const all = [...zero, ...four, ...week, ...legend, ...unknown, ...late];
+  ok(!all.some(t => /undefined|null|NaN|breaks the streak|the one who|letting/i.test(t)), 'no blanks, and never the group you are letting down');
+  ok(all.every(t => /\p{Extended_Pictographic}/u.test(t)), 'every one has an emoji');
+  // Tonight's is not last night's.
+  const nights = Array.from({ length: 10 }, (_, d) => noticeFor(n({ kind: 'lastcall', hours: 3, streak: 4, line: '20 pushups' }), 20000 + d).title);
+  ok(nights.every((t, i) => i === 0 || t !== nights[i - 1]), 'a different one from the night before, every night');
 
   // The challenge one takes the evening instead of last call, never as well.
   const ch = first(n({ kind: 'challenge', group_name: 'Challenge', done: 1, needs: 3, hours: 3 }));

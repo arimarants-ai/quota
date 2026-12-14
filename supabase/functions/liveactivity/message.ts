@@ -10,15 +10,22 @@ export const stageAt = (now: number, deadline: number): number => {
 
 // One row of live_activity_due(): a card to push to, and what to push.
 export type CardRow = {
-  activity_id: string; token: string; event: 'update' | 'end'; stage: number;
+  // 'missed' (schema v71): the card's midnight passed with the goal not done. It is sent as
+  // an end that takes the card off the lock screen at once.
+  activity_id: string; token: string; event: 'update' | 'end' | 'missed'; stage: number;
   state: Record<string, unknown> | null; deadline: string;
 };
 
-// The words on the banner a stage push lights the screen with, from stage 3. Silent: no
-// sound key, so it wakes the screen and shows the card, and makes no noise at midnight.
-// Set ALERTS to false to have the card change without lighting the screen.
+// The words on the banner a stage push lights the screen with, from stage 3, with Apple's
+// standard sound, so the card drops down and is heard. The midnight end carries no alert,
+// so nothing makes a noise at midnight. Set ALERTS to false to have the card change
+// without lighting the screen.
 export const ALERTS = true;
 export const alertFor = (stage: number, s: { streak: number; unit: string; left: string }) => {
+  const lines = alertText(stage, s);
+  return lines ? { ...lines, sound: 'default' } : null;
+};
+const alertText = (stage: number, s: { streak: number; unit: string; left: string }) => {
   const streak = s.streak > 0 ? `your ${s.streak} ${s.unit} streak` : '';
   switch (stage) {
     case 3: return { title: '⏳ 1 hour left', body: streak
@@ -47,18 +54,20 @@ const clean = (state: CardRow['state']) => {
 /** The ActivityKit push for one card. Keys match QuotaActivityAttributes.ContentState. */
 export function cardPayload(row: CardRow, now = Date.now()): string {
   const s = clean(row.state);
-  const end = row.event === 'end';
+  const missed = row.event === 'missed';
+  const end = row.event === 'end' || missed;
   const deadline = Math.floor(new Date(row.deadline).getTime() / 1000);
   const stage = Math.max(0, Math.min(5, Math.floor(row.stage)));
   const alert = !end && ALERTS ? alertFor(stage, s) : null;
   return JSON.stringify({
     aps: {
       timestamp: Math.floor(now / 1000),
-      event: row.event,
-      'content-state': { ...s, done: end, stage: end ? 0 : stage },
+      event: end ? 'end' : 'update',
+      'content-state': { ...s, done: end && !missed, stage: end ? 0 : stage },
       'stale-date': deadline,
       // Done: the card says so for ten minutes, as it does when the app ends it, then goes.
-      ...(end ? { 'dismissal-date': Math.floor(now / 1000) + 600 } : {}),
+      // Missed: the day is over and there is nothing to say, so it goes at once.
+      ...(end ? { 'dismissal-date': Math.floor(now / 1000) + (missed ? 0 : 600) } : {}),
       ...(alert ? { alert } : {}),
     },
   });
