@@ -2660,7 +2660,7 @@ await withPage({ session: null }, async page => {
   check('signing up asks for an email and a password, and nothing else', fields.join() === 'id,password',
     fields.join());
   check('  with what continuing agrees to said under it, not as a box to tick',
-    /you agree to Quota's/.test(await page.innerText('#app')) && /13 or older/.test(await page.innerText('#app')));
+    /you agree to Quota's/.test(await page.innerText('#app')) && /18 or older/.test(await page.innerText('#app')));
   check('  with the email field typed as one', await page.locator('#app input[name=id]').getAttribute('type') === 'email');
   await page.locator('#app input[name=id]').fill('new@example.com');
   await page.locator('#app input[name=password]').fill('hunter22');
@@ -3104,7 +3104,7 @@ await withPage({ session: null, emailTaken: true }, async page => {
 });
 
 // Somebody back from Apple or Google has a name already. It is filled in, a username is
-// suggested from it and checked, and nobody under thirteen gets through.
+// suggested from it and checked, and nobody under eighteen gets through.
 await withPage({ session: { user: { id: 'u1' } }, noUsername: true, meta: { full_name: 'Ari Marants' } }, async page => {
   await settle(page);
   check('a name from Apple or Google is filled in', await page.locator('#app input[name=display_name]').inputValue() === 'Ari Marants');
@@ -3116,15 +3116,20 @@ await withPage({ session: { user: { id: 'u1' } }, noUsername: true, meta: { full
   check('  one somebody has is said to be taken while it is typed', /taken/.test(await page.locator('#unick').innerText()));
   await page.evaluate(() => { self.__alerts = []; });
   await page.locator('#app input[name=username]').fill('ari_m');
-  const young = new Date(); young.setFullYear(young.getFullYear() - 12);
+  const young = new Date(); young.setFullYear(young.getFullYear() - 17);
   await page.locator('#app input[name=birthday]').fill(young.toLocaleDateString('en-CA'));
   await page.locator('#app form button.primary').click();
   await page.waitForTimeout(400);
-  check('  a birthday under thirteen is turned away', /13 and over/.test((await page.evaluate(() => self.__alerts)).join(' '))
+  check('  a birthday under eighteen is turned away', /Quota is for people 18 and over\./.test((await page.evaluate(() => self.__alerts)).join(' '))
     && (await page.evaluate(() => self.__edits.filter(e => e.table === 'profiles' && e.username))).length === 0);
-  check('  thirteen is counted to the day', await page.evaluate(() => ageOn('2010-06-15', '2023-06-15') === 13
-    && ageOn('2010-06-15', '2023-06-14') === 12 && ageOn('2010-12-31', '2024-01-01') === 13));
-  await page.locator('#app input[name=birthday]').fill('2004-03-14');
+  check('  eighteen is counted to the day: the birthday itself counts', await page.evaluate(() => ageOn('2005-06-15', '2023-06-15') === 18
+    && ageOn('2005-06-15', '2023-06-14') === 17 && ageOn('2005-12-31', '2024-01-01') === 18 && ageOn('2008-02-29', '2026-02-28') === 17
+    && ageOn('2008-02-29', '2026-03-01') === 18 && ADULT === 18));
+  // Exactly eighteen today is let in.
+  const eighteen = new Date(); eighteen.setFullYear(eighteen.getFullYear() - 18);
+  await page.evaluate(() => { self.__alerts = []; });
+  check('  exactly eighteen today is old enough', await page.evaluate(d => ageOn(d) >= ADULT, eighteen.toLocaleDateString('en-CA')));
+  await page.locator('#app input[name=birthday]').fill(eighteen.toLocaleDateString('en-CA'));
   await page.locator('#app form button.primary').click();
   await page.waitForTimeout(700);
   check('  a finished account asks for its welcome email',
@@ -3207,7 +3212,7 @@ await withNative({ session: null, noUsername: true, providers: { apple: true }, 
   check('  and a new account still has the username and the birthday to go', await page.locator('#app input[name=username]').count() === 1
     && await page.locator('#app input[name=birthday][required]').count() === 1);
   check('  with the invite still waiting for when they are done', got.code === 'abc123XYZ789' && !got.joined, JSON.stringify(got));
-  check('  and still under 13 is refused', await page.evaluate(() => ageOn('2020-01-01') < 13));
+  check('  and still under 18 is refused', await page.evaluate(() => ageOn('2010-01-01') < ADULT));
 });
 const GOOGLE_ID = /const GOOGLE_IOS_CLIENT_ID = '([^']+)'/.exec(readSync(new URL('../app/index.html', import.meta.url), 'utf8'))[1];
 // Somebody coming back through Google, once its client ID is in: straight in, and the crew
@@ -7933,7 +7938,12 @@ async function withNative(mode, body, platform = 'ios', perm = {}) {
         StatusBar: { setStyle: call('StatusBar', 'setStyle'), setBackgroundColor: call('StatusBar', 'setBackgroundColor') },
         App: { addListener: listen('App'), minimizeApp: call('App', 'minimizeApp') },
         Quota: { setWidget: quota('setWidget'), startCountdown: quota('startCountdown'), endCountdown: quota('endCountdown'),
-          addListener: listen('Quota') },
+          addListener: listen('Quota'),
+          // Apple's age range, only in a case that says what it answers: every other case is an
+          // app built before checkAge, which the page has to treat as notRequired.
+          ...(self.__MODE && 'ageStatus' in self.__MODE ? { checkAge: () => { N.quota.push({ fn: 'checkAge' });
+            const a = self.__ages && self.__ages.length ? self.__ages.shift() : self.__MODE.ageStatus;
+            return a === 'throw' ? Promise.reject(new Error('UNIMPLEMENTED')) : Promise.resolve({ status: a }); } } : {}) },
         Camera: { checkPermissions: call('Camera', 'checkPermissions', () => ({ camera: perm.camera || 'granted', photos: 'granted' })),
           getPhoto: call('Camera', 'getPhoto', () => { throw new Error('User denied access to photos'); }) },
         Clipboard: { read: call('Clipboard', 'read', () => { if (!self.__clip) throw new Error('There is no data on the clipboard'); return { value: self.__clip, type: 'text/plain' }; }),
@@ -9449,6 +9459,111 @@ await withPage({ ...NO_WHEEL, initScript: `(() => { const R = Date, t = new R();
   await page.locator('#recap .mr-next').click();
   await page.waitForTimeout(300);
   check('  Done closes it, and the row is gone for that month', await page.evaluate(() => $('#recap').hidden && !document.querySelector('#app .myrecap')));
+});
+
+// ---- eighteen and over
+// An account from before the birthday was asked (my_profile says birthday: null) is asked
+// once, on a screen of its own with no tab bar. Under 18 saves nothing and signs out.
+await withPage({ ...SIGNED_IN, wheel: false, birthday: null }, async page => {
+  await settle(page);
+  check('an account with no birthday is asked for one, on a screen of its own',
+    /One quick thing/.test(await page.innerText('#app')) && /18 and over/.test(await page.innerText('#app'))
+    && await page.locator('#app input[name=birthday][required]').count() === 1 && await page.evaluate(() => $('#bar').hidden));
+  await page.evaluate(() => { self.__alerts = []; });
+  const young = new Date(); young.setFullYear(young.getFullYear() - 18); young.setDate(young.getDate() + 1);
+  await page.locator('#app input[name=birthday]').fill(young.toLocaleDateString('en-CA'));
+  await page.locator('#app form button.primary').click();
+  await page.waitForTimeout(500);
+  check('  eighteen tomorrow is under 18: nothing saved, told so, and signed out',
+    /Quota is for people 18 and over\./.test((await page.evaluate(() => self.__alerts)).join(' '))
+    && (await page.evaluate(() => self.__edits.filter(e => e.table === 'profiles' && 'birthday' in e))).length === 0
+    && await page.evaluate(() => me() === null));
+});
+await withPage({ ...SIGNED_IN, wheel: false, birthday: null, birthdayFails: true }, async page => {
+  await settle(page);
+  await page.evaluate(() => { self.__alerts = []; });
+  await page.locator('#app input[name=birthday]').fill('1990-05-01');
+  await page.locator('#app form button.primary').click();
+  await page.waitForTimeout(500);
+  check('  a birthday that could not be saved says so and stays on the screen to try again',
+    (await page.evaluate(() => self.__alerts)).length === 1 && await page.locator('#app input[name=birthday]').count() === 1
+    && await page.locator('#app form button.primary').isEnabled() && await page.evaluate(() => !!me()));
+  await page.locator('#app form button.primary').click();
+  await page.waitForTimeout(500);
+  check('  and trying again saves it and goes on into the app',
+    (await page.evaluate(() => self.__edits.filter(e => e.table === 'profiles' && e.birthday === '1990-05-01'))).length === 2
+    && await page.locator('#app input[name=birthday]').count() === 0 && await page.evaluate(() => me().birthday === '1990-05-01' && !$('#bar').hidden));
+});
+await withPage({ ...SIGNED_IN, wheel: false, birthday: '1999-01-01' }, async page => {
+  await settle(page);
+  check('an account with a birthday over 18 is not asked again', await page.locator('#app input[name=birthday]').count() === 0 && await page.evaluate(() => !!me()));
+});
+await withPage({ ...SIGNED_IN, wheel: false }, async page => {
+  await settle(page);
+  check('  nor is one whose profile read did not include the column', await page.locator('#app input[name=birthday]').count() === 0 && await page.evaluate(() => !!me()));
+});
+{
+  const kid = new Date(); kid.setFullYear(kid.getFullYear() - 16);
+  await withPage({ ...SIGNED_IN, wheel: false, birthday: kid.toLocaleDateString('en-CA') }, async (page, alerts) => {
+    await settle(page);
+    check('a birthday on file under 18 is signed out and told why',
+      await page.evaluate(() => me() === null) && /Quota is for people 18 and over\./.test(alerts.join(' ')), JSON.stringify(alerts));
+  });
+}
+// Apple's age range on an iPhone. An app built before checkAge has no such method, and the
+// page treats that as notRequired: nothing extra on screen.
+await withNative({ ...SIGNED_IN, wheel: false }, async page => {
+  await settle(page);
+  check('an iPhone app without checkAge goes on as before', await page.evaluate(() => !S.ageBlock && !!me()));
+  check('  the age call is tolerant of anything but a clear answer', await page.evaluate(async () =>
+    await nativeAgeStatus(undefined, true) === 'notRequired' && await nativeAgeStatus({}, true) === 'notRequired'
+    && await nativeAgeStatus({ checkAge: () => Promise.reject(new Error('UNIMPLEMENTED')) }, true) === 'notRequired'
+    && await nativeAgeStatus({ checkAge: () => Promise.resolve({ status: 'maybe' }) }, true) === 'notRequired'
+    && await nativeAgeStatus({ checkAge: () => Promise.resolve(undefined) }, true) === 'notRequired'
+    && await nativeAgeStatus({ checkAge: () => Promise.resolve({ status: 'minor' }) }, false) === 'notRequired'
+    && await nativeAgeStatus({ checkAge: () => Promise.resolve({ status: 'adult' }) }, true) === 'adult'));
+});
+await withNative({ ...SIGNED_IN, wheel: false, ageStatus: 'adult' }, async page => {
+  await settle(page);
+  await page.evaluate(() => load());
+  await page.waitForTimeout(400);
+  check('an adult on an iPhone is asked about once per launch, and nothing shows',
+    await page.evaluate(() => __native.quota.filter(q => q.fn === 'checkAge').length) === 1 && await page.evaluate(() => !S.ageBlock && !!me()));
+});
+await withNative({ ...SIGNED_IN, wheel: false, ageStatus: 'throw' }, async page => {
+  await settle(page);
+  check('  a checkAge that rejects is notRequired', await page.evaluate(() => !S.ageBlock && !!me()));
+});
+await withNative({ ...SIGNED_IN, wheel: false, ageStatus: 'minor' }, async page => {
+  await settle(page);
+  check('a minor on an iPhone is signed out behind a screen with no way past it',
+    await page.evaluate(() => S.ageBlock === 'minor' && me() === null) && /Quota is for people 18 and over\./.test(await page.innerText('#app'))
+    && await page.locator('#app button').count() === 0);
+});
+await withNative({ ...SIGNED_IN, wheel: false, ageStatus: 'declined' }, async page => {
+  await settle(page);
+  check('declining where it is required shows a screen that asks again',
+    await page.evaluate(() => S.ageBlock === 'declined') && /Apple needs to share your age range/.test(await page.innerText('#app')));
+  await page.evaluate(() => { self.__ages = ['adult']; });
+  await page.locator('#app button.primary', { hasText: 'Try again' }).click();
+  await page.waitForTimeout(400);
+  check('  and Try again that shares goes on into the app', await page.evaluate(() => !S.ageBlock && !!me() && !$('#bar').hidden));
+});
+await withNative({ ...SIGNED_IN, wheel: false, ageStatus: 'minor' }, async page => {
+  await settle(page);
+  check('Android never asks Apple', await page.evaluate(() => !S.ageBlock && !!me() && !__native.quota.some(q => q.fn === 'checkAge')));
+}, 'android');
+// A new account on an iPhone asks right before the setup screen finishes.
+await withNative({ session: { user: { id: 'u1' } }, noUsername: true, ageStatus: 'minor' }, async page => {
+  await settle(page);
+  check('  a new account is not asked before it has filled in the setup screen', await page.evaluate(() => !__native.quota.some(q => q.fn === 'checkAge')));
+  await page.locator('#app input[name=display_name]').fill('Ari');
+  await page.locator('#app input[name=username]').fill('ari_new');
+  await page.locator('#app input[name=birthday]').fill('2000-01-01');
+  await page.locator('#app form button.primary').click();
+  await page.waitForTimeout(600);
+  check('  and a minor there makes no account', await page.evaluate(() => S.ageBlock === 'minor' && me() === null
+    && !self.__edits.some(e => e.table === 'profiles' && e.username)));
 });
 
 // The page's own self-check still passes.

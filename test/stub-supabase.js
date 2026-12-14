@@ -114,7 +114,7 @@
     // tour_seen_at is only on the row once v55 is run, so it is only here when a case says
     // so; every other case is a project that has not run it yet.
     profiles: [{ id: 'u1', username: M().noUsername ? null : 'ari', display_name: M().noUsername ? null : 'Ari',
-      ...('tourSeen' in M() ? { tour_seen_at: M().tourSeen } : {}), ...(M().suspended ? { suspended_at: new Date().toISOString() } : {}) },
+      ...('tourSeen' in M() ? { tour_seen_at: M().tourSeen } : {}), ...('birthday' in M() ? { birthday: M().birthday } : {}), ...(M().suspended ? { suspended_at: new Date().toISOString() } : {}) },
       { id: 'u2', username: 'sam', display_name: 'Sam' },
       { id: 'u3', username: 'samwise', display_name: 'Sam Gamgee' }, { id: 'u4', username: 'rosie', display_name: 'Rosie Cotton' }],
     // Made by whoever the case says, and carrying a forfeit when the case gives one — read
@@ -254,6 +254,10 @@
         if (x) { x.body = st.row.body; x.edited_at = new Date().toISOString(); }
       }
       if (st.op === 'update' && t === 'profiles' && st.row && 'hide_seen' in st.row) self.__hideSeen = st.row.hide_seen;
+      // A birthday that cannot be saved, once, when a case says so (the one-time birthday screen).
+      if (st.op === 'update' && t === 'profiles' && st.row && 'birthday' in st.row && M().birthdayFails && !self.__bdFailed) {
+        self.__bdFailed = true; return { data: null, error: { message: 'TypeError: Load failed' } };
+      }
       if (st.op === 'update' && t === 'posts' && st.row && 'on_profile' in st.row && st.filters.id != null) {
         self.__onprofile[st.filters.id] = st.row.on_profile;
       }
