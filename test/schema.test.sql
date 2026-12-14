@@ -2359,3 +2359,14 @@ begin
   end if;
 end $$;
 \echo PASS: the night one, at 8 or 9, with the streak
+
+-- Ten pieces of media a post: the live take and up to nine extras, no more.
+do $$
+declare u uuid := '00000000-0000-0000-0000-0000000000e9';
+  nine jsonb := (select jsonb_agg(jsonb_build_object('key', '5/' || u || '/' || i || '.jpg', 'kind', 'photo')) from generate_series(1, 9) i);
+  ten jsonb := (select jsonb_agg(jsonb_build_object('key', '5/' || u || '/' || i || '.jpg', 'kind', 'photo')) from generate_series(1, 10) i);
+begin
+  if not public.extras_ok(nine, 5, u) then raise exception 'nine extras should be allowed'; end if;
+  if public.extras_ok(ten, 5, u) then raise exception 'ten extras should not be allowed'; end if;
+end $$;
+\echo PASS: up to nine extras on a post
