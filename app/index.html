@@ -2407,7 +2407,7 @@ if (typeof supabase === 'undefined') {
 // Kept in step with VERSION in sw.js, and checked by test/static.test.mjs. It is what
 // answers "which build is this phone actually running", which is the first thing worth
 // knowing about a fault that only happens on somebody's own device.
-const BUILD = 'quota-v207';
+const BUILD = 'quota-v208';
 const SUPABASE_URL = 'https://txvjakpeyfnzigtsvmja.supabase.co';
 const SUPABASE_KEY = 'eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBhYmFzZSIsInJlZiI6InR4dmpha3BleWZuemlndHN2bWphIiwicm9sZSI6ImFub24iLCJpYXQiOjE3ODgyOTgzMDgsImV4cCI6MjEwMzg3NDMwOH0.W5YleWkxqjWFN-V9THtpO7Jcwy6LalqIYyAblXjkb9c';
 // Max video size. 50 MB is the hard cap on Supabase's free plan (verified: 50 MB uploads, 51 MB rejected).
@@ -12101,7 +12101,7 @@ async function confirmEmail(f) {
 }
 // Where you were goes with you. Settings was left open behind the welcome screen, so the
 // next account to sign in on this phone opened on it, before it even had a group.
-async function logout() { ageAskedFor = null; try { await sb.auth.signOut({scope: 'local'}); } catch (e) {} clearDrafts(); SIGNED.clear(); dropSnap(); S.isMod = undefined; S.admin = null; S.reports = S.report = null; S.modCount = 0; VIEWER = null; S.me = null; S.auth = 'welcome'; clearTo('feed'); scrollTo(0, 0); syncPhone(); } // local scope: clears this device even if the server call fails
+async function logout() { ageAskedFor = null; pushKnown = false; await releasePhone(); try { await sb.auth.signOut({scope: 'local'}); } catch (e) {} clearDrafts(); SIGNED.clear(); dropSnap(); S.isMod = undefined; S.admin = null; S.reports = S.report = null; S.modCount = 0; VIEWER = null; S.me = null; S.auth = 'welcome'; clearTo('feed'); scrollTo(0, 0); syncPhone(); } // local scope: clears this device even if the server call fails
 // ---- finding somebody to add
 // Typing a username into a box and pressing Invite meant guessing: a name with a letter
 // out of place looked exactly like a name that was not there, and with more than a
@@ -12862,9 +12862,16 @@ function saveCard() {
   const m = me();
   if (!card || !cardSays || !m || !m.username || !countdownOn()) return;
   let tz = null; try { tz = Intl.DateTimeFormat().resolvedOptions().timeZone || null; } catch (e) {}
-  sb.from('live_activity_tokens').upsert({activity_id: card.id, user_id: m.id, token: card.token,
+  // Which phone it is on (v72), so signing out or in on it can take the card with it.
+  const said = pushSaid(), row = {activity_id: card.id, user_id: m.id, token: card.token,
     deadline: new Date(card.deadline * 1000).toISOString(), day: today(), tz, state: cardSays,
-    updated_at: new Date().toISOString()})
+    updated_at: new Date().toISOString(), endpoint: said.user === m.id && said.endpoint || null};
+  sb.from('live_activity_tokens').upsert(row)
+    .then(r => {
+      // Before v72 there is no endpoint column: saved without it, as it always was.
+      if (r.error && (r.error.code === 'PGRST204' || r.error.code === '42703')) { delete row.endpoint; return sb.from('live_activity_tokens').upsert(row); }
+      return r;
+    })
     .then(({error}) => error && console.warn('Quota: could not save the countdown token', error));
 }
 // Done, or not wanted any more: the server stops at once rather than on its next look.
@@ -15216,7 +15223,30 @@ const pushOK = () => 'serviceWorker' in navigator && 'PushManager' in window && 
 // In the native app a notification comes from Apple or Google directly rather than through
 // a service worker. The token goes in the same table, under an endpoint that says which
 // service it belongs to (apns: or fcm:), and the sender in push.ts reads that prefix.
-const PUSHKEY = 'quota.push';               // the endpoint this phone registered, if it did
+const PUSHKEY = 'quota.push';               // `user|endpoint`: what this phone registered, and for whom
+// A bare endpoint, with nobody before it, is how this was kept before, and what signing out
+// leaves: notifications are still on for the phone, but under nobody's name until the next
+// person to sign in claims it.
+function pushSaid() {
+  let v = ''; try { v = localStorage.getItem(PUSHKEY) || ''; } catch (e) {}
+  const i = v.indexOf('|');
+  return i < 0 ? {user: '', endpoint: v} : {user: v.slice(0, i), endpoint: v.slice(i + 1)};
+}
+function pushSay(user, endpoint) {
+  try { endpoint ? localStorage.setItem(PUSHKEY, user ? `${user}|${endpoint}` : endpoint) : localStorage.removeItem(PUSHKEY); } catch (e) {}
+}
+// A function the database does not have yet (v72 not run): PostgREST's PGRST202, or
+// Postgres's own 42883. The app then does what it did before.
+const noRpc = e => !!e && (e.code === 'PGRST202' || e.code === '42883');
+// This phone is the signed-in account's now, whoever had it before. Row level security alone
+// cannot do that (the row is the old owner's), so it is claim_push in the database.
+async function claimPush(endpoint, p256dh = '', auth = '') {
+  const {error} = await sb.rpc('claim_push', {p_endpoint: endpoint, p_p256dh: p256dh, p_auth: auth});
+  if (!error) return;
+  if (!noRpc(error)) throw error;
+  const r = await sb.from('push_subscriptions').upsert({endpoint, user_id: me().id, p256dh, auth});
+  if (r.error) throw r.error;
+}
 const nativeEndpoint = t => `${Capacitor.getPlatform() === 'ios' ? 'apns' : 'fcm'}:${t}`;
 function nativePushToken() {
   const p = plug('PushNotifications'), hs = [];
@@ -15228,15 +15258,29 @@ function nativePushToken() {
   });
 }
 // A token can change under an app (a restore, a reinstall), so an app that has them on
-// registers again each time it opens and keeps the row up to date.
+// registers again each time it opens and keeps the row up to date. So does a phone whose
+// token was registered for somebody else: the same token, a different account signed in.
 async function keepNativePush() {
   try {
-    const endpoint = nativeEndpoint(await nativePushToken()), was = localStorage.getItem(PUSHKEY);
-    if (endpoint === was) return;
-    await q(sb.from('push_subscriptions').upsert({endpoint, user_id: me().id, p256dh: '', auth: ''}));
-    if (was) await sb.from('push_subscriptions').delete().eq('endpoint', was);
-    localStorage.setItem(PUSHKEY, endpoint);
+    const m = me(); if (!m) return;
+    const endpoint = nativeEndpoint(await nativePushToken()), was = pushSaid();
+    if (endpoint === was.endpoint && was.user === m.id) return;
+    if (!me() || me().id !== m.id) return;   // signed out or switched while the phone answered
+    await claimPush(endpoint);
+    if (was.endpoint && was.endpoint !== endpoint) await sb.from('push_subscriptions').delete().eq('endpoint', was.endpoint);
+    pushSay(m.id, endpoint);
   } catch (e) { console.warn('Quota: could not refresh the push token', e); }
+}
+// The same on the web: a browser's subscription goes with whoever is signed in on it.
+async function keepWebPush(sub) {
+  try {
+    const m = me(); if (!m || !sub) return;
+    const was = pushSaid();
+    if (was.endpoint === sub.endpoint && was.user === m.id) return;
+    const k = (sub.toJSON && sub.toJSON().keys) || {};
+    await claimPush(sub.endpoint, k.p256dh || '', k.auth || '');
+    pushSay(m.id, sub.endpoint);
+  } catch (e) { console.warn('Quota: could not register this browser for notifications', e); }
 }
 // What the phone says about notifications. A check that cannot finish says off, so the way
 // to turn them on is still there.
@@ -15248,15 +15292,16 @@ async function askPush() {
     const p = plug('PushNotifications');
     if (!p) { S.push = 'unsupported'; return; }
     const {receive} = await p.checkPermissions();
-    let on = false; try { on = !!localStorage.getItem(PUSHKEY); } catch (e) {}
+    const on = !!pushSaid().endpoint;
     S.push = receive === 'denied' ? 'denied' : receive === 'granted' && on ? 'on' : 'off';
     if (S.push === 'on' && me()) keepNativePush();
     return;
   }
   if (!pushOK()) { S.push = isIOS() && !isStandalone() ? 'install' : 'unsupported'; return; }
   if (Notification.permission === 'denied') { S.push = 'denied'; return; }
-  const reg = await navigator.serviceWorker.ready;
-  S.push = await reg.pushManager.getSubscription() ? 'on' : 'off';
+  const reg = await navigator.serviceWorker.ready, sub = await reg.pushManager.getSubscription();
+  S.push = sub ? 'on' : 'off';
+  if (sub && me()) keepWebPush(sub);
 }
 
 async function enablePush() {
@@ -15265,8 +15310,8 @@ async function enablePush() {
       const {receive} = await plug('PushNotifications').requestPermissions();
       if (receive !== 'granted') { S.push = receive === 'denied' ? 'denied' : 'off'; return render(); }
       const endpoint = nativeEndpoint(await nativePushToken());
-      await q(sb.from('push_subscriptions').upsert({endpoint, user_id: me().id, p256dh: '', auth: ''}));
-      localStorage.setItem(PUSHKEY, endpoint);
+      await claimPush(endpoint);
+      pushSay(me().id, endpoint);
       S.push = 'on';
       try { localStorage.setItem(PUSHASK, String(Date.now())); } catch (e) {}
       return render();
@@ -15276,7 +15321,8 @@ async function enablePush() {
     const reg = await navigator.serviceWorker.ready;
     const sub = await reg.pushManager.subscribe({userVisibleOnly: true, applicationServerKey: urlB64(VAPID_PUBLIC_KEY)});
     const k = sub.toJSON().keys;
-    await q(sb.from('push_subscriptions').upsert({endpoint: sub.endpoint, user_id: me().id, p256dh: k.p256dh, auth: k.auth}));
+    await claimPush(sub.endpoint, k.p256dh, k.auth);
+    pushSay(me().id, sub.endpoint);
     S.push = 'on';
     try { localStorage.setItem(PUSHASK, String(Date.now())); } catch (e) {}
   } catch (e) { tell(friendlyError(e, "Couldn't turn on notifications. Check they're allowed for Quota in your phone's settings.")); await refreshPush(); }
@@ -15286,16 +15332,52 @@ async function enablePush() {
 async function disablePush() {
   try {
     if (NATIVE) {
-      const endpoint = localStorage.getItem(PUSHKEY);
-      localStorage.removeItem(PUSHKEY);
+      const {endpoint} = pushSaid();
+      pushSay('', '');
       if (endpoint) await q(sb.from('push_subscriptions').delete().eq('endpoint', endpoint));
       await plug('PushNotifications').unregister();
       S.push = 'off'; return render();
     }
     const sub = await (await navigator.serviceWorker.ready).pushManager.getSubscription();
+    pushSay('', '');
     if (sub) { await q(sb.from('push_subscriptions').delete().eq('endpoint', sub.endpoint)); await sub.unsubscribe(); }
   } catch (e) { /* leaving the row behind is harmless: the sender prunes dead endpoints */ }
   S.push = 'off'; render();
+}
+
+// Signing out: this phone stops being the account's. Its notifications, its countdown card
+// and its widgets are for whoever signs in next, and nothing of this account is left on
+// them. Done before the session goes, while there is still somebody to ask the database as.
+// The network part has three seconds: a bad connection never keeps anybody signed in, and
+// if it could not finish, claim_push at the next sign-in puts the row right.
+const RELEASE_MS = 3000;
+async function releasePhone() {
+  const m = me(), said = pushSaid(), id = card && card.id;
+  forgetPhone();
+  if (!m) return;
+  const net = (async () => {
+    let endpoint = said.endpoint;
+    if (!endpoint && !NATIVE && pushOK()) endpoint = (await (await navigator.serviceWorker.ready).pushManager.getSubscription())?.endpoint || '';
+    if (endpoint) {
+      const {error} = await sb.rpc('release_push', {p_endpoint: endpoint});
+      if (noRpc(error)) await sb.from('push_subscriptions').delete().eq('endpoint', endpoint).eq('user_id', m.id);
+      else if (error) throw error;
+    }
+    if (id) await sb.from('live_activity_tokens').delete().eq('user_id', m.id).eq('activity_id', id);
+  })().catch(e => console.warn('Quota: could not let go of this phone', e));
+  await Promise.race([net, new Promise(r => setTimeout(r, RELEASE_MS))]);
+}
+// The part that needs no network: the card ends, the widgets go to signed out, and the push
+// token stays on for the phone under nobody's name.
+function forgetPhone() {
+  const Q = plug('Quota');
+  pushSay('', pushSaid().endpoint);
+  card = null; cardSays = null; countdownSaid = 'off';
+  if (!Q) return;
+  Q.endCountdown({done: false}).catch(e => console.error('Countdown', e));
+  const out = {signedIn: false, posted: false};
+  phoneSaid = JSON.stringify(out);
+  Q.setWidget(out).catch(e => console.error('Widget', e));
 }
 
 // ---- the native app's own hooks
@@ -15518,7 +15600,7 @@ function takeDrop(go) {
 // in another tab. Without this the screen kept showing a signed-in app that no longer was.
 sb.auth.onAuthStateChange((event, session) => {
   if (event === 'INITIAL_SESSION') return;              // the first load() below covers this
-  if (!session) { S.me = null; S.auth = 'welcome'; S.booting = false; dropSnap(); hideErr(); dropLive(); clearTo('feed'); }
+  if (!session) { pushKnown = false; forgetPhone(); S.me = null; S.auth = 'welcome'; S.booting = false; dropSnap(); hideErr(); dropLive(); clearTo('feed'); }
   else if (!me()) load();                               // signed in, or a refresh recovered while we sat on the welcome screen
 });
 

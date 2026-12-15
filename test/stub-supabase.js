@@ -366,6 +366,22 @@
   };
   // What an rpc actually does. Standalone so rpc() can hand back a thenable that runs it.
   const rpcRun = async (fn, args) => {
+    // v72: a phone's push endpoint changes hands. noPushRpc is a project that has not run it
+    // yet (PostgREST's "no such function"); releaseHangs is a connection that never answers.
+    if ((fn === 'claim_push' || fn === 'release_push') && M().noPushRpc)
+      return { data: null, error: { code: 'PGRST202', message: `Could not find the function public.${fn}` } };
+    if (fn === 'claim_push') {
+      (self.__pushcalls = self.__pushcalls || []).push({ fn, ...args, uid: 'u1' });
+      self.__pushsubs = [...(self.__pushsubs || []).filter(x => x.endpoint !== args.p_endpoint),
+        { endpoint: args.p_endpoint, user_id: 'u1', p256dh: args.p_p256dh, auth: args.p_auth }];
+      return { data: null, error: null };
+    }
+    if (fn === 'release_push') {
+      (self.__pushcalls = self.__pushcalls || []).push({ fn, ...args, uid: 'u1' });
+      if (M().releaseHangs) return new Promise(() => {});
+      self.__pushsubs = (self.__pushsubs || []).filter(x => !(x.endpoint === args.p_endpoint && x.user_id === 'u1'));
+      return { data: null, error: null };
+    }
     // An invite that travels as a link. GOOD_CODE is the one the fixture group answers to;
     // anything else is a link that has been rotated out from under whoever forwarded it.
     if (fn === 'mute_group') { self.__muted[args.gid] = !!args.on_off; return { data: null, error: null }; }

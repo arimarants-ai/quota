@@ -8272,7 +8272,7 @@ await withNative(SIGNED_IN, async page => {
   await page.evaluate(() => enablePush()); await page.waitForTimeout(300);
   const subs = await page.evaluate(() => self.__pushsubs || []);
   check('  notifications register with Apple and keep the token', subs.some(x => x.endpoint === 'apns:tok123' && x.user_id === 'u1')
-    && await page.evaluate(() => S.push === 'on' && localStorage.getItem('quota.push') === 'apns:tok123'), JSON.stringify(subs));
+    && await page.evaluate(() => S.push === 'on' && localStorage.getItem('quota.push') === 'u1|apns:tok123'), JSON.stringify(subs));
   await page.evaluate(() => { openSettings(); }); await page.waitForTimeout(400);
   await page.evaluate(() => __native.fire('App.backButton')); await page.waitForTimeout(400);
   check("  Android's back button goes back rather than out", await page.evaluate(() => !S.settings));
@@ -8284,6 +8284,80 @@ await withNative(SIGNED_IN, async page => {
   await page.waitForTimeout(500);
   check('  a tapped notification takes you to what it was about', await page.evaluate(() => !S.settings && S.tab === 'feed' && location.hash === ''));
 }, 'ios');
+// Notifications follow the account (v72). A phone account A used, now signed in as B (u1
+// here): the same token is registered again under B, through claim_push, even though it has
+// not changed. Signing out lets go of it before the session goes, ends the card and clears
+// the widgets; the token stays on for the phone under nobody's name.
+const phonePush = page => page.evaluate(async () => {
+  Capacitor.Plugins.PushNotifications.checkPermissions = () => Promise.resolve({ receive: 'granted' });
+  await refreshPush(); await new Promise(r => setTimeout(r, 300));
+  return { calls: self.__pushcalls || [], subs: self.__pushsubs || [], said: localStorage.getItem('quota.push'), push: S.push };
+});
+const outWatch = page => page.evaluate(() => { __native.quota = []; self.__pushcalls = [];
+  const so = sb.auth.signOut; sb.auth.signOut = (...a) => { self.__pushcalls.push({ fn: 'signOut' }); return so(...a); }; });
+await withNative({ ...SIGNED_IN, wheel: false }, async page => {
+  await page.waitForTimeout(1600);
+  await page.evaluate(() => localStorage.setItem('quota.push', 'uA|apns:tok123'));
+  let r = await phonePush(page);
+  check('a phone A registered, signed in as B: the same token is claimed for B', r.push === 'on'
+    && r.calls.some(c => c.fn === 'claim_push' && c.p_endpoint === 'apns:tok123') && r.said === 'u1|apns:tok123'
+    && r.subs.filter(x => x.endpoint === 'apns:tok123').every(x => x.user_id === 'u1'), JSON.stringify(r));
+  await page.evaluate(() => { self.__pushcalls = []; });
+  r = await phonePush(page);
+  check('  and once it is B\'s, opening the app again does not claim it again', !r.calls.length, JSON.stringify(r.calls));
+  await page.evaluate(() => localStorage.setItem('quota.push', 'apns:tok123'));
+  r = await phonePush(page);
+  check('  a token kept the old way, with nobody\'s name on it, is claimed too', r.calls.some(c => c.fn === 'claim_push') && r.said === 'u1|apns:tok123', JSON.stringify(r));
+  await page.evaluate(() => { card = {id: 'card-1', token: 'x'.repeat(32), deadline: Date.now() / 1000 + 3600}; });
+  await outWatch(page);
+  await page.evaluate(() => logout());
+  await page.waitForTimeout(300);
+  const out = await page.evaluate(() => ({ calls: self.__pushcalls, quota: __native.quota, said: localStorage.getItem('quota.push'), me: !!S.me }));
+  const rel = out.calls.findIndex(c => c.fn === 'release_push' && c.p_endpoint === 'apns:tok123'), so = out.calls.findIndex(c => c.fn === 'signOut');
+  check('signing out releases this phone\'s token before the session goes', rel >= 0 && so > rel && !out.me, JSON.stringify(out.calls));
+  check('  ends the countdown card without a celebration', out.quota.some(x => x.fn === 'endCountdown' && x.a.done === false), JSON.stringify(out.quota));
+  check('  clears the widgets at once', out.quota.findIndex(x => x.fn === 'setWidget' && x.a.signedIn === false) >= 0
+    && !out.quota.some(x => x.fn === 'setWidget' && x.a.signedIn), JSON.stringify(out.quota));
+  check('  and keeps notifications on for the phone, under nobody\'s name', out.said === 'apns:tok123', out.said);
+});
+// The same, before v72 is run: the functions are not there, so it does what it did before
+// (an upsert, a delete) and nothing breaks.
+await withNative({ ...SIGNED_IN, wheel: false, noPushRpc: true, keepDeletes: ['push_subscriptions'] }, async page => {
+  await page.waitForTimeout(1600);
+  await page.evaluate(() => localStorage.setItem('quota.push', 'uA|apns:tok123'));
+  const r = await phonePush(page);
+  check('without v72 the claim falls back to the plain upsert, for B', r.subs.some(x => x.endpoint === 'apns:tok123' && x.user_id === 'u1')
+    && r.said === 'u1|apns:tok123' && await page.isHidden('#err'), JSON.stringify(r));
+  await outWatch(page);
+  await page.evaluate(() => logout());
+  await page.waitForTimeout(300);
+  const kept = await page.evaluate(() => ({ kept: self.__kept || [], me: !!S.me }));
+  check('  and sign-out falls back to deleting its own row', !kept.me
+    && kept.kept.some(x => x.t === 'push_subscriptions' && x.endpoint === 'apns:tok123' && x.user_id === 'u1'), JSON.stringify(kept));
+});
+// No connection at sign-out: three seconds, then signed out anyway.
+await withNative({ ...SIGNED_IN, wheel: false, releaseHangs: true }, async page => {
+  await page.waitForTimeout(1600);
+  await page.evaluate(() => localStorage.setItem('quota.push', 'u1|apns:tok123'));
+  const t = await page.evaluate(async () => { const t0 = Date.now(); await logout(); return { ms: Date.now() - t0, me: !!S.me, said: localStorage.getItem('quota.push') }; });
+  check('a sign-out that cannot reach the server still signs out, in about three seconds', !t.me && t.ms >= 2900 && t.ms < 4500 && t.said === 'apns:tok123', JSON.stringify(t));
+});
+// On the web, the browser's subscription goes with whoever is signed in the same way.
+await withPage(SIGNED_IN, async page => {
+  await settle(page);
+  const r = await page.evaluate(async () => {
+    localStorage.setItem('quota.push', 'uA|https://push.example/abc');
+    const sub = { endpoint: 'https://push.example/abc', toJSON: () => ({ keys: { p256dh: 'pk', auth: 'ak' } }) };
+    await keepWebPush(sub);
+    return { calls: self.__pushcalls || [], said: localStorage.getItem('quota.push') };
+  });
+  check('on the web, a browser A subscribed is claimed for B with its keys', r.said === 'u1|https://push.example/abc'
+    && r.calls.some(c => c.fn === 'claim_push' && c.p_endpoint === 'https://push.example/abc' && c.p_p256dh === 'pk' && c.p_auth === 'ak'), JSON.stringify(r));
+  await page.evaluate(() => { self.__pushcalls = []; return logout(); });
+  const out = await page.evaluate(() => ({ calls: self.__pushcalls, said: localStorage.getItem('quota.push') }));
+  check('  and signing out releases it', out.calls.some(c => c.fn === 'release_push' && c.p_endpoint === 'https://push.example/abc')
+    && out.said === 'https://push.example/abc', JSON.stringify(out));
+});
 // In the App Store app, front and back is both cameras at once, by the app's own camera:
 // the page finds it by itself, hands over to it in pictures and in clips, and takes back
 // what it gives as the take. Where the phone can't, it is the page's one-then-the-other.

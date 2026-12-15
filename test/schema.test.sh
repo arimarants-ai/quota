@@ -107,7 +107,9 @@ open(f'{w}/base.sql', 'w').write(
     s[s.index('create function public.is_member'):s.index('create function public.create_group')] +
     s[s.index('-- row level security'):s.index('-- video storage')] +
     s[s.index('-- v2 (redesign)'):s.index('-- v3 (profile)')] +
-    s[s.index('-- v3 (profile)'):s.index("insert into storage.buckets (id, name, public, file_size_limit, allowed_mime_types)\n  values ('avatars'")])
+    s[s.index('-- v3 (profile)'):s.index("insert into storage.buckets (id, name, public, file_size_limit, allowed_mime_types)\n  values ('avatars'")] +
+    # The push table and its policy, which v72's claim_push and release_push work on.
+    s[s.index('-- one row per installed app'):s.index('-- pg_net lets a trigger')])
 # Everything from the wheels block on, with every pg_cron scheduling block cut out of the
 # middle: that extension only exists on Supabase, and each one is a call into a function
 # above rather than logic of its own. What they schedule — wheel_due_now() — is covered
