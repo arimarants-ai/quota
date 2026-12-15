@@ -2370,3 +2370,63 @@ begin
   if public.extras_ok(ten, 5, u) then raise exception 'ten extras should not be allowed'; end if;
 end $$;
 \echo PASS: up to nine extras on a post
+
+-- v72: a phone's notifications follow whoever is signed in on it. Ari had the phone and
+-- its countdown card; Sam signs in on it and claims it; Sam signs out and releases it.
+set role app;
+do $$
+declare ari uuid := '11111111-1111-1111-1111-111111111111'; sam uuid := '22222222-2222-2222-2222-222222222222';
+  ep text := 'apns:00aa11bb22cc33dd44ee'; n int;
+begin
+  perform set_config('test.uid', ari::text, true);
+  perform public.claim_push(ep);
+  insert into public.live_activity_tokens (activity_id, user_id, token, deadline, day, endpoint)
+    values ('card-ari', ari, repeat('a', 32), now() + interval '2 hours', current_date, ep);
+  if (select user_id from public.push_subscriptions where endpoint = ep) is distinct from ari then
+    raise exception 'claim_push did not register the phone for ari';
+  end if;
+  -- Sam on the same phone: row level security alone would refuse this, which was the bug.
+  perform set_config('test.uid', sam::text, true);
+  begin
+    insert into public.push_subscriptions (endpoint, user_id, p256dh, auth) values (ep, sam, '', '')
+      on conflict (endpoint) do update set user_id = excluded.user_id;
+    raise exception 'row level security let sam take ari''s row by hand';
+  exception when insufficient_privilege then null;
+  end;
+  perform public.claim_push(ep);
+  reset role;
+  if (select user_id from public.push_subscriptions where endpoint = ep) is distinct from sam then
+    raise exception 'claim_push did not move the phone to sam';
+  end if;
+  select count(*) into n from public.live_activity_tokens where endpoint = ep;
+  if n <> 0 then raise exception 'ari''s countdown card stayed on sam''s phone'; end if;
+  set role app;
+  -- Claiming again changes nothing.
+  perform public.claim_push(ep, 'k', 'a');
+  -- Ari cannot release what is no longer theirs.
+  perform set_config('test.uid', ari::text, true);
+  perform public.release_push(ep);
+  reset role;
+  if (select user_id from public.push_subscriptions where endpoint = ep) is distinct from sam then
+    raise exception 'ari released sam''s phone';
+  end if;
+  set role app;
+  perform set_config('test.uid', sam::text, true);
+  perform public.release_push(ep);
+  reset role;
+  select count(*) into n from public.push_subscriptions where endpoint = ep;
+  if n <> 0 then raise exception 'release_push left the row behind'; end if;
+  set role app;
+  -- Signed out: neither does anything.
+  perform set_config('test.uid', '', true);
+  begin perform public.claim_push(ep); raise exception 'claimed while signed out';
+  exception when insufficient_privilege then null; end;
+end $$;
+reset role;
+do $$ begin
+  if has_function_privilege('anon', 'public.claim_push(text, text, text)', 'execute')
+     or has_function_privilege('anon', 'public.release_push(text)', 'execute') then
+    raise exception 'anon can call claim_push or release_push';
+  end if;
+end $$;
+\echo PASS: notifications follow whoever is signed in on the phone

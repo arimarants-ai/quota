@@ -5967,3 +5967,56 @@ select cron.schedule('live-activity-stages', '* * * * *', $cron$
   ) where exists (select 1 from private.config where key = 'hook_secret' and value <> '')
       and exists (select 1 from public.live_activity_tokens);
 $cron$);
+
+-- ============================================================
+-- v72 (notifications follow the account): safe to run on an existing project, and safe to
+-- run twice. No function to redeploy. The app works with or without it: until it is run,
+-- the app falls back to writing the row itself as it always did.
+--
+-- A phone's push endpoint is the primary key of push_subscriptions, so it belongs to one
+-- account at a time, and row level security only lets that account touch it. A phone that
+-- signed out of one account and into another kept getting the first one's notifications:
+-- the second could neither take the row over nor delete it. claim_push is "this phone is
+-- mine now": the row ends up the caller's whoever had it, and any countdown card the old
+-- owner had on that phone goes with it. release_push is sign-out: the caller's own row for
+-- that endpoint, and their cards on it, are deleted.
+--
+-- A countdown card now says which phone it is on (the same endpoint), so the server can
+-- find a phone's cards. Null for a card saved by an older app or with notifications off.
+-- ============================================================
+alter table public.live_activity_tokens add column if not exists endpoint text;
+do $c$ begin
+  if not exists (select 1 from pg_constraint where conname = 'live_activity_tokens_endpoint_len') then
+    alter table public.live_activity_tokens add constraint live_activity_tokens_endpoint_len
+      check (endpoint is null or length(endpoint) <= 1000);
+  end if;
+end $c$;
+create index if not exists live_activity_tokens_endpoint on public.live_activity_tokens (endpoint);
+
+create or replace function public.claim_push(p_endpoint text, p_p256dh text default '', p_auth text default '')
+returns void language plpgsql security definer set search_path = public as $$
+declare me uuid := auth.uid();
+begin
+  if me is null then raise exception 'not signed in' using errcode = '42501'; end if;
+  if p_endpoint is null or length(p_endpoint) not between 8 and 1000 then
+    raise exception 'not a push endpoint' using errcode = '22023';
+  end if;
+  insert into public.push_subscriptions (endpoint, user_id, p256dh, auth)
+    values (p_endpoint, me, coalesce(p_p256dh, ''), coalesce(p_auth, ''))
+  on conflict (endpoint) do update
+    set user_id = excluded.user_id, p256dh = excluded.p256dh, auth = excluded.auth;
+  delete from public.live_activity_tokens t where t.endpoint = p_endpoint and t.user_id <> me;
+end $$;
+revoke all on function public.claim_push(text, text, text) from public, anon;
+grant execute on function public.claim_push(text, text, text) to authenticated;
+
+create or replace function public.release_push(p_endpoint text)
+returns void language plpgsql security definer set search_path = public as $$
+declare me uuid := auth.uid();
+begin
+  if me is null then raise exception 'not signed in' using errcode = '42501'; end if;
+  delete from public.push_subscriptions s where s.endpoint = p_endpoint and s.user_id = me;
+  delete from public.live_activity_tokens t where t.endpoint = p_endpoint and t.user_id = me;
+end $$;
+revoke all on function public.release_push(text) from public, anon;
+grant execute on function public.release_push(text) to authenticated;
