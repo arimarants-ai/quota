@@ -1318,7 +1318,9 @@ if (typeof supabase === 'undefined') {
 // Kept in step with VERSION in sw.js, and checked by test/static.test.mjs. It is what
 // answers "which build is this phone actually running", which is the first thing worth
 // knowing about a fault that only happens on somebody's own device.
-const BUILD = 'quota-v110';
+const BUILD = 'quota-v111';
+// The native iPhone app. Offered after an invite is taken in a browser on iPhone.
+const APP_STORE_URL = 'https://apps.apple.com/app/id6845657208';
 const SUPABASE_URL = 'https://txvjakpeyfnzigtsvmja.supabase.co';
 const SUPABASE_KEY = 'eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBhYmFzZSIsInJlZiI6InR4dmpha3BleWZuemlndHN2bWphIiwicm9sZSI6ImFub24iLCJpYXQiOjE3ODgyOTgzMDgsImV4cCI6MjEwMzg3NDMwOH0.W5YleWkxqjWFN-V9THtpO7Jcwy6LalqIYyAblXjkb9c';
 // Max video size. 50 MB is the hard cap on Supabase's free plan (verified: 50 MB uploads, 51 MB rejected).
@@ -5247,25 +5249,27 @@ function welcomeView() {
       <p>For three to six friends and one habit. A photo or a few seconds of video, every day.</p>`}
     <button class="primary" onclick="S.auth='signup';render();scrollTo(0,0)">${inv ? 'Create your account' : 'Get started'}</button>
     <button class="ghost" onclick="S.auth='login';render();scrollTo(0,0)">I already have an account</button>
-    ${inv && !isStandalone() ? `<p class="invnext">You will add Quota to your home screen right after.</p>` : ''}
+    ${inv && !isStandalone() ? `<p class="invnext">${isIOS() ? 'You will get the Quota app from the App Store right after.' : 'You will add Quota to your home screen right after.'}</p>` : ''}
     ${legalLinks()}</div>`;
 }
-// Straight after an invite is taken in a browser. The only screen here that changes when
-// there is a native app: these steps become a button to the App Store.
+// Straight after an invite is taken in a browser. On iPhone that is a button to the App
+// Store; elsewhere, the steps for putting the web app on the home screen. Either way the
+// group and the friendship already exist on the account, so the app picks them up at login.
 function installView(a) {
   const g = S.groups.find(x => x.id === a.gid) || {name: 'the group'};
-  const safari = !/CriOS|FxiOS|EdgiOS|OPiOS|Chrome/.test(navigator.userAgent);
-  const steps = isIOS()
-    ? (safari ? ['Tap Share in the bar at the bottom', 'Choose \u201cAdd to Home Screen\u201d', `Open it and log in \u2014 ${esc(g.name)} will be there`]
-              : ['Open this page in Safari \u2014 only Safari can add it to your home screen', 'Tap Share, then \u201cAdd to Home Screen\u201d', `Open it and log in \u2014 ${esc(g.name)} will be there`])
-    : ['Open your browser menu', 'Choose \u201cInstall app\u201d or \u201cAdd to Home screen\u201d', `Open it and log in \u2014 ${esc(g.name)} will be there`];
-  return `<div class="welcome installed"><div class="tick">${'<svg viewBox="0 0 24 24"><path d="M5 12.5l4.5 4.5L19 7.5"/></svg>'}</div>
+  const head = `<div class="welcome installed"><div class="tick">${'<svg viewBox="0 0 24 24"><path d="M5 12.5l4.5 4.5L19 7.5"/></svg>'}</div>
     <h1>You are in ${esc(g.name)}</h1>
-    <p>${a.inviter ? `And you are friends with ${esc(a.inviter)}. ` : ''}It is all saved to your account.</p>
-    <div class="card steps"><b>Now put Quota on your home screen</b>
+    <p>${a.inviter ? `And you are friends with ${esc(a.inviter)}. ` : ''}It is all saved to your account.</p>`;
+  const stay = `<button class="ghost" onclick="S.installAfter=null;render();scrollTo(0,0)">Keep using it in the browser</button></div>`;
+  if (isIOS()) return head + `<div class="card steps"><b>Now get the Quota app</b>
+      <span class="muted">So reminders can reach you. Log in with the same account \u2014 ${esc(g.name)} will be there.</span></div>
+    <a class="btn primary textbtn appstore" href="${APP_STORE_URL}">Get Quota on the App Store</a>
+    ${stay}`;
+  const steps = ['Open your browser menu', 'Choose \u201cInstall app\u201d or \u201cAdd to Home screen\u201d', `Open it and log in \u2014 ${esc(g.name)} will be there`];
+  return head + `<div class="card steps"><b>Now put Quota on your home screen</b>
       <span class="muted">So it works like an app, and reminders can reach you.</span>
       <ol>${steps.map(t => `<li>${t}</li>`).join('')}</ol></div>
-    <button class="ghost" onclick="S.installAfter=null;render();scrollTo(0,0)">Keep using it in the browser</button></div>`;
+    ${stay}`;
 }
 function authView(mode) {
   const signup = mode === 'signup';
