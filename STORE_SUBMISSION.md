@@ -355,6 +355,19 @@ Enrol in **Play App Signing** when you upload (the default).
 
 ---
 
+## 7. 1.0.1
+
+**Invite hand-off by clipboard.** Tested on a real iPhone (17 December 2026): Quota deleted first, the App Store showed "Get", then install and open. There was no "paste from Safari" prompt and no invite. The JavaScript in Build 3 (quota-v208) has `pickUpInvite`, and the tests pass. So the clipboard plugin is most likely missing from the Build 3 binary: `plug('Clipboard')` finds nothing and `pickUpInvite` returns without a word. `CLIP_HANDOFF` stays `false` until a 1.0.1 build is on the store and has passed the same test.
+
+1. **Show why the check skipped.** `pickUpInvite` returns silently at each step: no plugin, not an iPhone, a load that failed, already looked, signed in, an invite already in hand, nothing on the clipboard, or text that isn't an invite. Keep the reason and show it on screen, next to the build name under Settings, so a test on a phone says which one it was.
+2. **Don't spend the one-time check when it can't read.** `localStorage.clipLooked` is set before the checks that follow. Set it only once the clipboard has actually been read, so a launch with no plugin, a failed load or somebody signed in leaves the check for the next launch.
+3. **A "Paste invite" button on the welcome screen.** It's a way in when the prompt was refused, the clipboard was overwritten, or the first-launch check was already used. Read the clipboard only when it's tapped, and accept a whole link, a bare code or `quota-invite:<code>` (`codeFrom`, `clipCode`).
+4. **Before archiving, check the plugin is in the build.** After `npx cap sync ios`, open `native/ios/App/App/capacitor.config.json` and check that `packageClassList` includes `ClipboardPlugin`. That file is generated and not in git, so nothing else will catch it. If it's missing, run `npm ci` in `native/` and sync again. Don't archive without it.
+
+Then: test the clean install on a phone with `CLIP_HANDOFF` on for the test only, and turn it on in `app/index.html` once the 1.0.1 build is live and the prompt and invite appear.
+
+---
+
 ## PWABuilder (optional)
 
 If you'd rather package the Android app with PWABuilder (a Trusted Web Activity) than use
