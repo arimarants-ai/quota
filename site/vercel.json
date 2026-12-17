@@ -1,5 +1,24 @@
 {
   "cleanUrls": true,
+  "redirects": [
+    {
+      "source": "/download",
+      "has": [
+        {
+          "type": "header",
+          "key": "user-agent",
+          "value": ".*(iPhone|iPad|iPod).*"
+        }
+      ],
+      "destination": "https://apps.apple.com/app/id6845657208",
+      "permanent": false
+    },
+    {
+      "source": "/download",
+      "destination": "https://app.hitquota.app",
+      "permanent": false
+    }
+  ],
   "rewrites": [
     {
       "source": "/guides",

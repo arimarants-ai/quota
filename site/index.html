@@ -110,6 +110,10 @@ h3{font-size:21px;letter-spacing:.011em;margin-bottom:8px}
 .badge small{display:block;font-size:11px;color:var(--mute);text-transform:uppercase;letter-spacing:.02em}
 .badge.soon{border-style:dashed;color:var(--mute)}
 a.badge{color:var(--ink)}a.badge:hover{text-decoration:none;border-color:var(--g1)}
+/* Apple's own badge, unmodified, at 44px tall (Apple's minimum is 40). The other badges
+   beside it take the same height so the row lines up. */
+.storebadge{display:inline-flex;line-height:0}.storebadge img{display:block;height:44px;width:auto}
+.badges .badge{height:44px;box-sizing:border-box;padding:0 16px;display:inline-flex;flex-direction:column;justify-content:center;border-radius:8px;line-height:1.15}
 .platform{display:grid;grid-template-columns:1fr 1fr;gap:24px;margin-top:48px;text-align:left}
 .platform div{background:var(--alt);border-radius:18px;padding:28px}
 .platform ol{margin:10px 0 0;padding-left:20px;color:var(--mute);font-size:15px}
@@ -848,7 +852,7 @@ h1.ph{font-size:clamp(32px,5vw,48px);letter-spacing:-.035em;line-height:1.08;mar
 
 <section><div class="wrap"><div class="split">
 <div><div class="eyebrow">Get the app</div><h2>Free, and the base version always will be.</h2><p class="lead">Quota is on the App Store for iPhone. On Android, it runs as a web app you add to your home screen, and Google Play is on the way.</p></div>
-<div class="getbox"><div class="badges"><a class="badge" href="https://apps.apple.com/app/id6845657208"><small>Download on the</small>App Store</a><a class="badge" href="https://app.hitquota.app"><small>Available now</small>Web app</a><span class="badge soon"><small>Coming soon</small>Google Play</span></div><div class="more"><a href="/get">How to install it</a></div></div>
+<div class="getbox"><div class="badges"><a class="storebadge" href="https://apps.apple.com/app/id6845657208"><img src="/badges/download-on-the-app-store.svg" alt="Download on the App Store" width="132" height="44"></a><a class="badge" href="https://app.hitquota.app"><small>Available now</small>Web app</a><span class="badge soon"><small>Coming soon</small>Google Play</span></div><div class="more"><a href="/get">How to install it</a></div></div>
 </div></div></section>
 </main>
 
