@@ -1,5 +1,28 @@
 apply plugin: 'com.android.application'
 
+// ---- Release signing
+// The upload key never lives in this repository. Locally it comes from native/android/keystore.properties
+// (git-ignored; copy keystore.properties.example), and on a build server from QUOTA_UPLOAD_* environment
+// variables. With neither, a release build is still made, just unsigned, which is what CI checks.
+def keystoreProps = new Properties()
+def keystorePropsFile = rootProject.file('keystore.properties')
+if (keystorePropsFile.exists()) keystorePropsFile.withInputStream { keystoreProps.load(it) }
+def signing = { String key, String envName -> keystoreProps.getProperty(key) ?: System.getenv(envName) }
+def uploadStoreFile = signing('storeFile', 'QUOTA_UPLOAD_STORE_FILE')
+
+// ---- Version
+// versionCode follows the page's BUILD ('quota-v208' in app/index.html) times ten, so every store build
+// made from a newer main is higher than the last, as Play requires. A second upload from the same main
+// passes -PquotaBuildSuffix=1 (up to 9). versionName is what people see: "1.0 (208)".
+def quotaBuild = {
+    def page = rootProject.file('../../app/index.html')
+    def m = (page.exists() ? page.text : '') =~ /const BUILD = 'quota-v(\d+)'/
+    if (!m.find()) throw new GradleException("No `const BUILD = 'quota-v<n>'` in ${page}: the versionCode comes from it")
+    return m.group(1).toInteger()
+}()
+def quotaBuildSuffix = (project.findProperty('quotaBuildSuffix') ?: '0').toString().toInteger()
+if (quotaBuildSuffix < 0 || quotaBuildSuffix > 9) throw new GradleException('quotaBuildSuffix is a single digit, 0 to 9')
+
 android {
     namespace = "app.hitquota.quota"
     compileSdk = rootProject.ext.compileSdkVersion
@@ -7,8 +30,8 @@ android {
         applicationId "app.hitquota.quota"
         minSdkVersion rootProject.ext.minSdkVersion
         targetSdkVersion rootProject.ext.targetSdkVersion
-        versionCode 1
-        versionName "1.0"
+        versionCode quotaBuild * 10 + quotaBuildSuffix
+        versionName "1.0 (${quotaBuild})"
         testInstrumentationRunner "androidx.test.runner.AndroidJUnitRunner"
         aaptOptions {
              // Files and dirs to omit from the packaged assets dir, modified to accommodate modern web apps.
@@ -16,8 +39,19 @@ android {
             ignoreAssetsPattern = '!.svn:!.git:!.ds_store:!*.scc:.*:!CVS:!thumbs.db:!picasa.ini:!*~'
         }
     }
+    signingConfigs {
+        if (uploadStoreFile) {
+            release {
+                storeFile rootProject.file(uploadStoreFile)
+                storePassword signing('storePassword', 'QUOTA_UPLOAD_STORE_PASSWORD')
+                keyAlias signing('keyAlias', 'QUOTA_UPLOAD_KEY_ALIAS')
+                keyPassword signing('keyPassword', 'QUOTA_UPLOAD_KEY_PASSWORD')
+            }
+        }
+    }
     buildTypes {
         release {
+            if (uploadStoreFile) signingConfig signingConfigs.release
             minifyEnabled true
             proguardFiles getDefaultProguardFile('proguard-android.txt'), 'proguard-rules.pro'
         }

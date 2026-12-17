@@ -7,6 +7,7 @@
 // in its layout, and the line of the day is the same fourteen lines, in the same order, on the
 // page and on both phones.
 import assert from 'node:assert/strict';
+import { execSync } from 'node:child_process';
 import { readFileSync, existsSync, readdirSync } from 'node:fs';
 import { join, dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -181,6 +182,20 @@ for (const [name, folder, targetId, groupId] of [['the app', 'App', '504EC3031FE
   // The plugin ships no privacy manifest and its Swift is linked into the app, so the app's says why it uses UserDefaults.
   ok(/NSPrivacyAccessedAPICategoryUserDefaults<\/string>\s*<key>NSPrivacyAccessedAPITypeReasons<\/key>\s*<array>\s*<string>CA92\.1<\/string>/.test(read('native/ios/App/App/PrivacyInfo.xcprivacy')),
     "  and the app's privacy manifest gives its UserDefaults reason (CA92.1)");
+}
+// The Play Store app: release signing and the version number.
+{
+  const gradle = read('native/android/app/build.gradle'), ignore = read('native/android/.gitignore');
+  ok(/versionCode quotaBuild \* 10 \+ quotaBuildSuffix/.test(gradle) && gradle.includes("const BUILD = 'quota-v(\\d+)'")
+    && /const BUILD = 'quota-v\d+'/.test(read('app/index.html')), "Android's versionCode comes from the page's BUILD, times ten");
+  ok(/if \(uploadStoreFile\) signingConfig signingConfigs\.release/.test(gradle) && gradle.includes("rootProject.file('keystore.properties')"),
+    '  and a release is signed from keystore.properties or QUOTA_UPLOAD_* only when one is given');
+  ok(['keystore.properties', '*.jks', '*.keystore'].every(l => ignore.split('\n').includes(l)), '  the upload key and its passwords are git-ignored');
+  const keys = execSync('git ls-files', { cwd: ROOT, encoding: 'utf8' }).split('\n').filter(f => /\.(jks|keystore)$|(^|\/)keystore\.properties$/.test(f));
+  ok(!keys.length, `  and none is in the repository${keys.length ? ': ' + keys.join(', ') : ''}`);
+  const web = /const GOOGLE_WEB_CLIENT_ID = '([^']+)'/.exec(read('app/index.html'))?.[1] || '';
+  ok(web === 'REPLACE_WITH_GOOGLE_WEB_CLIENT_ID' || (/^\d+-[a-z0-9]+\.apps\.googleusercontent\.com$/.test(web) && web !== /const GOOGLE_IOS_CLIENT_ID = '([^']+)'/.exec(read('app/index.html'))?.[1]),
+    'GOOGLE_WEB_CLIENT_ID is a placeholder or a Web client ID, never the iOS one');
 }
 // Declared Age Range: Quota is 18+, and where the law requires it the iPhone asks Apple.
 {
