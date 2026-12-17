@@ -181,7 +181,7 @@ const PAGES = [
     'Quota was made by Ari Marants and Justin Smith, two childhood best friends who wanted a real way to keep a daily quota together.',
     {jsonld: sub('About Quota', '/about', 'AboutPage')})],
   ['get.html', '/get', section('get', '/get', 'Get the app on iPhone, Android and the web · Quota',
-    'Quota is free and runs as a web app: open app.hitquota.app and add it to your home screen. Steps for iPhone and Android. Store listings are coming.',
+    'Quota is free: download it from the App Store on iPhone, or open app.hitquota.app and add it to your home screen on Android. Google Play is coming.',
     {jsonld: sub('Get the app', '/get'), band: false})],
   ['faq.html', '/faq', section('faq', '/faq', 'FAQ: proof, streaks, forfeits, privacy and cost · Quota',
     'Answers about Quota: what counts as proof, what happens when you miss a day, forfeits, challenge wheels, groups, accounts, privacy and cost.',
@@ -232,7 +232,7 @@ const FACTS = `- Quota is a free accountability app for small groups of friends,
 - Two people is enough for a group. You can be in several groups with a different quota in each.
 - Sign-up needs an email and a password; a code confirms the email, then you choose a username. Emails are never shown to anyone.
 - Price: the base version is free and always will be; a paid version with extra perks may come later.
-- Platforms: a web app at ${APP} that installs to the home screen on iPhone (Safari: Share, Add to Home Screen) and Android (Chrome: menu, Install app). App Store and Google Play listings are coming. Reminders only work once installed.
+- Platforms: a web app at ${APP} that installs to the home screen on iPhone (Safari: Share, Add to Home Screen) and Android (Chrome: menu, Install app), and a native iPhone app on the App Store: https://apps.apple.com/app/id6845657208. Google Play is coming. Reminders only work once installed.
 - Social: ${SOCIAL.map(s => `${s.name} ${s.handle} (${s.url})`).join(', ')}.
 - Contact: support@hitquota.app. Account deletion: in the app, Settings → Delete account.`;
 

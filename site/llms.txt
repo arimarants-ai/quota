@@ -17,7 +17,7 @@ Key facts:
 - Two people is enough for a group. You can be in several groups with a different quota in each.
 - Sign-up needs an email and a password; a code confirms the email, then you choose a username. Emails are never shown to anyone.
 - Price: the base version is free and always will be; a paid version with extra perks may come later.
-- Platforms: a web app at https://app.hitquota.app that installs to the home screen on iPhone (Safari: Share, Add to Home Screen) and Android (Chrome: menu, Install app). App Store and Google Play listings are coming. Reminders only work once installed.
+- Platforms: a web app at https://app.hitquota.app that installs to the home screen on iPhone (Safari: Share, Add to Home Screen) and Android (Chrome: menu, Install app), and a native iPhone app on the App Store: https://apps.apple.com/app/id6845657208. Google Play is coming. Reminders only work once installed.
 - Social: TikTok @quota.app (https://www.tiktok.com/@quota.app), Instagram @thequota_app (https://www.instagram.com/thequota_app/), Facebook @quota_app (https://www.facebook.com/profile.php?id=61594829766331).
 - Contact: support@hitquota.app. Account deletion: in the app, Settings → Delete account.
 
@@ -53,7 +53,7 @@ Key facts:
 - [40 daily challenge ideas for friend groups](https://hitquota.app/guides/group-challenge-ideas): Daily challenge ideas for friend groups across fitness, mind, skills and health, each with a simple way to prove it.
 - [Forfeit ideas for missing a group goal](https://hitquota.app/guides/forfeit-ideas): Friendly, low-stakes forfeits for friend groups when someone misses a daily goal, plus how to set them so they stay fun.
 - [How to set up your first Quota group](https://hitquota.app/guides/set-up-your-first-group): Step by step: install Quota, make a group, set its daily quota and active days, invite friends and post your first proof before midnight.
-- [How to install Quota on iPhone and Android](https://hitquota.app/guides/install-quota): Quota is a web app: open app.hitquota.app and add it to your home screen. Steps for iPhone (Safari) and Android (Chrome), plus why installing matters.
+- [How to install Quota on iPhone and Android](https://hitquota.app/guides/install-quota): Quota is on the App Store for iPhone, and on Android it is a web app you add to your home screen from Chrome. Steps for both, plus why installing matters.
 - [How streaks work in Quota](https://hitquota.app/guides/how-quota-streaks-work): Your streak, the group streak, active days, the monthly pass, midnight in your own time zone, and what happens when someone misses.
 - [How the challenge wheel works in Quota](https://hitquota.app/guides/challenge-wheel): Add variety on top of a daily goal: everyone in the group spins a wheel on a schedule to land on a challenge and how many days to do it.
 - [How flags and disputed proof work in Quota](https://hitquota.app/guides/flags-and-disputed-proof): What happens when a post doesn't show the goal: anyone in the group can flag it, the group votes, and an upheld flag means the day counts as if it wasn't posted.

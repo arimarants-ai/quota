@@ -6631,32 +6631,56 @@ await withPage(NO_WHEEL, async page => {
 // is for: an invite, in Safari, on an iPhone, without the app.
 const IPHONE = `Object.defineProperty(navigator, 'userAgent', {get: () => 'Mozilla/5.0 (iPhone; CPU iPhone OS 18_0 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.0 Mobile/15E148 Safari/604.1'});`;
 await withPage({ wheel: false, initScript: IPHONE }, async page => {
-  await page.goto(`${base}/?local#join-samSAM123456`, { waitUntil: 'domcontentloaded' });
+  await page.route(u => u.pathname === '/' && u.searchParams.has('nostore'), async r => {
+    const res = await r.fetch();
+    r.fulfill({ response: res, body: (await res.text()).replace("const APP_STORE_URL = 'https://apps.apple.com/app/id6845657208';", "const APP_STORE_URL = '';") });
+  });
+  await page.goto(`${base}/?local&nostore#join-samSAM123456`, { waitUntil: 'domcontentloaded' });
   await page.waitForTimeout(1400);
   const html = await page.innerHTML('#app');
   check('with APP_STORE_URL empty an invite in Safari on an iPhone looks as it always did',
     await page.evaluate(() => APP_STORE_URL === '' && isIOS() && !storeHandoff())
     && /Sam invited you to Mornings/.test(html) && /Continue with email/.test(html) && !/Get the Quota app|Continue on the web|App Store/.test(html), html.slice(0, 400));
+  check('  and after joining it is the home screen steps, not the App Store',
+    await page.evaluate(() => !/App Store/.test(installView({gid: 'x', inviter: 'Sam'})) && /Add to Home Screen/.test(installView({gid: 'x', inviter: 'Sam'}))));
 });
 // And with it set, the same person gets the app first, with the code on the clipboard.
 let copied = '';
 await withPage({ wheel: false, initScript: IPHONE + `navigator.clipboard.writeText = t => self.__copy(t);` }, async page => {
   await page.exposeFunction('__copy', t => { copied = t; });
-  await page.route(u => u.pathname === '/' && u.searchParams.has('store'), async r => {
-    const res = await r.fetch();
-    r.fulfill({ response: res, body: (await res.text()).replace("const APP_STORE_URL = '';", "const APP_STORE_URL = 'https://apps.apple.com/app/id6845657208';") });
-  });
   let went = '';
   await page.route('https://apps.apple.com/**', r => { went = r.request().url(); r.fulfill({ body: 'store' }); });
-  await page.goto(`${base}/?local&store#join-samSAM123456`, { waitUntil: 'domcontentloaded' });
+  await page.goto(`${base}/?local#join-samSAM123456`, { waitUntil: 'domcontentloaded' });
   await page.waitForTimeout(1400);
   const html = await page.innerHTML('#app');
+  check('APP_STORE_URL is the real listing', await page.evaluate(() => APP_STORE_URL) === 'https://apps.apple.com/app/id6845657208');
   check('with APP_STORE_URL set the invite offers the app first and the web second',
     /class="primary"[^>]*>Get the Quota app/.test(html) && /class="alt"[^>]*>Continue on the web/.test(html), html.slice(0, 600));
+  check('  and says the App Store comes after joining on the web', /App Store right after/.test(html) && !/home screen right after/.test(html));
+  const after = await page.evaluate(() => installView({gid: 'x', inviter: 'Sam'}));
+  check('  and after joining in Safari the next step is a button to the App Store',
+    /href="https:\/\/apps\.apple\.com\/app\/id6845657208"[^>]*>Get Quota on the App Store/.test(after) && !/Add to Home Screen/.test(after), after.slice(0, 600));
   await page.locator('button:has-text("Get the Quota app")').click();
   await page.waitForTimeout(600);
   check('  and the tap puts the code on the clipboard and goes to the App Store',
     went === 'https://apps.apple.com/app/id6845657208' && copied === 'quota-invite:samSAM123456', `${went} ${copied}`);
+});
+
+// Inside the App Store app itself, nothing ever sends anybody to the App Store: not the
+// invite, not the line under it, not the step after joining. Even with an iPhone's own
+// user agent and an invite waiting.
+await withNative({ session: null }, async page => {
+  await settle(page);
+  const got = await page.evaluate(ua => {
+    Object.defineProperty(navigator, 'userAgent', {get: () => ua});
+    setPending('samSAM123456'); S.invited = {name: 'Mornings', inviter: 'Sam', quotas: [], members: 2};
+    S.groups = [{id: 'x', name: 'Mornings'}];
+    const w = welcomeView(), iv = installView({gid: 'x', inviter: 'Sam'});
+    setPending(''); S.invited = undefined;
+    return {ios: isIOS(), native: NATIVE, handoff: storeHandoff(), next: appStoreNext(), store: /App Store|apps\.apple\.com/.test(w + iv), line: /right after/.test(w)};
+  }, 'Mozilla/5.0 (iPhone; CPU iPhone OS 18_0 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Mobile/15E148');
+  check('inside the iPhone app an invite never offers the App Store',
+    got.ios && got.native && !got.handoff && !got.next && !got.store && !got.line, JSON.stringify(got));
 });
 
 // The code survives the trip through the address bar, which is where it arrives.

@@ -46,10 +46,11 @@ export default [
 {
   slug: 'install-quota',
   title: 'How to install Quota on iPhone and Android',
-  description: 'Quota is a web app: open app.hitquota.app and add it to your home screen. Steps for iPhone (Safari) and Android (Chrome), plus why installing matters.',
-  answer: 'Quota runs as a web app. On iPhone, open app.hitquota.app in Safari, tap Share, then Add to Home Screen. On Android, open it in Chrome, tap the three-dot menu, then Install app or Add to Home screen. App Store and Google Play listings are coming.',
+  description: 'Quota is on the App Store for iPhone, and on Android it is a web app you add to your home screen from Chrome. Steps for both, plus why installing matters.',
+  answer: 'On iPhone, download Quota from the App Store. On Android, open app.hitquota.app in Chrome, tap the three-dot menu, then Install app or Add to Home screen. Google Play is on the way.',
   body: `
 <h2>iPhone</h2>
+<p><a href="https://apps.apple.com/app/id6845657208">Download Quota from the App Store</a>, open it and log in. If you would rather use the web app:</p>
 <ol>
 <li>Open <a href="https://app.hitquota.app">app.hitquota.app</a> in Safari. It has to be Safari.</li>
 <li>Tap the Share button at the bottom of the screen.</li>
@@ -78,11 +79,11 @@ export default [
 </ul>
 
 <h2>Is it on the App Store or Google Play?</h2>
-<p>Not yet. Store listings are coming, and the links will appear on the <a href="/get">Get the app</a> page when they're ready. The web app is the full app, and it's free.</p>
+<p>Quota is on the App Store: <a href="https://apps.apple.com/app/id6845657208">download it for iPhone</a>. Google Play is on the way; until then the web app is the full app on Android, and it's free.</p>
 `,
   faq: [
-    ['Is Quota on the App Store?', 'Not yet. Quota runs as a web app at app.hitquota.app that you add to your home screen. App Store and Google Play listings are coming.'],
-    ['How do I install Quota on iPhone?', 'Open app.hitquota.app in Safari, tap the Share button, then Add to Home Screen, then Add.'],
+    ['Is Quota on the App Store?', 'Yes. Download Quota for iPhone from the App Store at https://apps.apple.com/app/id6845657208. On Android it runs as a web app at app.hitquota.app, and Google Play is on the way.'],
+    ['How do I install Quota on iPhone?', 'Download Quota from the App Store. Or open app.hitquota.app in Safari, tap the Share button, then Add to Home Screen, then Add.'],
     ['How do I install Quota on Android?', 'Open app.hitquota.app in Chrome, tap the three-dot menu, then Install app or Add to Home screen.'],
     ['Why don\'t I get Quota reminders?', 'Reminders only arrive when Quota is installed to your home screen and notifications are allowed. In a plain browser tab they won\'t arrive.'],
   ],

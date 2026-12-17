@@ -17,7 +17,7 @@
 - Two people is enough for a group. You can be in several groups with a different quota in each.
 - Sign-up needs an email and a password; a code confirms the email, then you choose a username. Emails are never shown to anyone.
 - Price: the base version is free and always will be; a paid version with extra perks may come later.
-- Platforms: a web app at https://app.hitquota.app that installs to the home screen on iPhone (Safari: Share, Add to Home Screen) and Android (Chrome: menu, Install app). App Store and Google Play listings are coming. Reminders only work once installed.
+- Platforms: a web app at https://app.hitquota.app that installs to the home screen on iPhone (Safari: Share, Add to Home Screen) and Android (Chrome: menu, Install app), and a native iPhone app on the App Store: https://apps.apple.com/app/id6845657208. Google Play is coming. Reminders only work once installed.
 - Social: TikTok @quota.app (https://www.tiktok.com/@quota.app), Instagram @thequota_app (https://www.instagram.com/thequota_app/), Facebook @quota_app (https://www.facebook.com/profile.php?id=61594829766331).
 - Contact: support@hitquota.app. Account deletion: in the app, Settings → Delete account.
 
@@ -97,7 +97,7 @@ The base version is free and always will be. A paid version with extra perks wil
 
 ### Is it on the App Store?
 
-Not yet. Today Quota runs as a web app you add to your home screen. Store links will appear on the Get the app page when they're ready.
+Yes. Download Quota on the App Store for iPhone. On Android, it runs as a web app you add to your home screen, and Google Play is on the way.
 
 ### How do I delete my account?
 
@@ -1165,9 +1165,11 @@ Do the goal, then post a photo or a clip of up to ten seconds with Quota's camer
 
 Source: https://hitquota.app/guides/install-quota
 
-**Short answer:** Quota runs as a web app. On iPhone, open app.hitquota.app in Safari, tap Share, then Add to Home Screen. On Android, open it in Chrome, tap the three-dot menu, then Install app or Add to Home screen. App Store and Google Play listings are coming.
+**Short answer:** On iPhone, download Quota from the App Store. On Android, open app.hitquota.app in Chrome, tap the three-dot menu, then Install app or Add to Home screen. Google Play is on the way.
 
 ### iPhone
+
+Download Quota from the App Store, open it and log in. If you would rather use the web app:
 
 - Open app.hitquota.app in Safari. It has to be Safari.
 
@@ -1203,11 +1205,11 @@ Notifications and the camera work once the app is installed. If you skip the ins
 
 ### Is it on the App Store or Google Play?
 
-Not yet. Store listings are coming, and the links will appear on the Get the app page when they're ready. The web app is the full app, and it's free.
+Quota is on the App Store: download it for iPhone. Google Play is on the way; until then the web app is the full app on Android, and it's free.
 
-**Is Quota on the App Store?** Not yet. Quota runs as a web app at app.hitquota.app that you add to your home screen. App Store and Google Play listings are coming.
+**Is Quota on the App Store?** Yes. Download Quota for iPhone from the App Store at https://apps.apple.com/app/id6845657208. On Android it runs as a web app at app.hitquota.app, and Google Play is on the way.
 
-**How do I install Quota on iPhone?** Open app.hitquota.app in Safari, tap the Share button, then Add to Home Screen, then Add.
+**How do I install Quota on iPhone?** Download Quota from the App Store. Or open app.hitquota.app in Safari, tap the Share button, then Add to Home Screen, then Add.
 
 **How do I install Quota on Android?** Open app.hitquota.app in Chrome, tap the three-dot menu, then Install app or Add to Home screen.
 
