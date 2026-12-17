@@ -2407,7 +2407,7 @@ if (typeof supabase === 'undefined') {
 // Kept in step with VERSION in sw.js, and checked by test/static.test.mjs. It is what
 // answers "which build is this phone actually running", which is the first thing worth
 // knowing about a fault that only happens on somebody's own device.
-const BUILD = 'quota-v211';
+const BUILD = 'quota-v212';
 const SUPABASE_URL = 'https://txvjakpeyfnzigtsvmja.supabase.co';
 const SUPABASE_KEY = 'eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBhYmFzZSIsInJlZiI6InR4dmpha3BleWZuemlndHN2bWphIiwicm9sZSI6ImFub24iLCJpYXQiOjE3ODgyOTgzMDgsImV4cCI6MjEwMzg3NDMwOH0.W5YleWkxqjWFN-V9THtpO7Jcwy6LalqIYyAblXjkb9c';
 // Max video size. 50 MB is the hard cap on Supabase's free plan (verified: 50 MB uploads, 51 MB rejected).
@@ -5718,10 +5718,12 @@ const clipCode = t => {
   const s = String(t || '');
   return s.startsWith(CLIP_PREFIX) && BARE_RE.test(s.slice(CLIP_PREFIX.length)) ? s.slice(CLIP_PREFIX.length) : '';
 };
-// CLIP_HANDOFF: on, because the App Store app (Build 3) is quota-v208, which has
-// pickUpInvite (added in v191). Turned off, an invite in Safari joins on the web first and
-// the App Store comes after (installView). "Continue on the web" is that same path when on.
-const CLIP_HANDOFF = true;
+// CLIP_HANDOFF: off. On a real iPhone the App Store build (Build 3, quota-v208) never
+// picked the code up: no paste prompt, no invite. Until a build that does is on the store
+// (1.0.1), an invite in Safari joins on the web first and the App Store comes after
+// (installView), which cannot lose it. Turned on, "Get the Quota app" comes first and
+// "Continue on the web" is the fallback.
+const CLIP_HANDOFF = false;
 const storeHandoff = () => !!(CLIP_HANDOFF && APP_STORE_URL && pendingJoin() && !NATIVE && isIOS() && !isStandalone());
 // Called straight from the tap: iOS lets a page write to the clipboard only while a tap is
 // being handled, so nothing is awaited before the write starts.
