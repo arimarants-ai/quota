@@ -3198,11 +3198,11 @@ await withPage({ session: { user: { id: 'u1' } }, noUsername: true, meta: { full
   check('  a finished account asks for its welcome email',
     (await page.evaluate(() => self.__invokes || [])).some(x => x.name === 'welcome'), JSON.stringify(await page.evaluate(() => self.__invokes)));
 });
-// Apple and Google: only the ones Supabase has switched on, and Apple only on an iPhone.
+// Apple and Google in a browser: none for now (WEB_OAUTH is off), whatever Supabase says.
 const asPhone = ua => page => page.addInitScript(u => Object.defineProperty(navigator, 'userAgent', { get: () => u }), ua);
 const IPHONE_UA = 'Mozilla/5.0 (iPhone; CPU iPhone OS 18_0 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.0 Mobile/15E148 Safari/604.1';
 const SAMSUNG_UA = 'Mozilla/5.0 (Linux; Android 15; SM-S928B) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/129.0 Mobile Safari/537.36';
-for (const [label, ua, want] of [['an iPhone', IPHONE_UA, 'apple,google'], ['a Samsung', SAMSUNG_UA, 'google']]) {
+for (const [label, ua, want] of [['an iPhone', IPHONE_UA, ''], ['a Samsung', SAMSUNG_UA, '']]) {
   await withPage(null, async page => {
     await asPhone(ua)(page);
     await page.route(LIB, r => r.fulfill({ contentType: 'text/javascript', body: STUB }));
@@ -3211,7 +3211,7 @@ for (const [label, ua, want] of [['an iPhone', IPHONE_UA, 'apple,google'], ['a S
     await page.goto(`${base}/?local`, { waitUntil: 'domcontentloaded' });
     await settle(page);
     const got = await page.evaluate(() => [...document.querySelectorAll('#app .oauth')].map(b => b.classList[1]).join());
-    check(`${label} is offered ${want}`, got === want, got);
+    check(`${label} in a browser is offered no Apple or Google, even switched on`, got === want && await page.evaluate(() => !WEB_OAUTH), got);
   });
 }
 await withPage({ session: null }, async page => {
@@ -3221,17 +3221,17 @@ await withPage({ session: null }, async page => {
 });
 await withPage({ session: null, providers: { google: true } }, async page => {
   await settle(page);
-  check('Google on is a Google button on the welcome screen', await page.locator('#app .oauth.google').count() === 1);
-  check('  and email becomes the other way in', await page.locator('#app button:has-text("Continue with email")').count() === 1);
-  await page.locator('#app .oauth.google').click();
+  check('Google on in Supabase is still no Google button in a browser', await page.locator('#app .oauth').count() === 0);
+  check('  and email is the way in', await page.locator('#app button.primary:has-text("Continue with email")').count() === 1);
+  // oauth() itself still works, for when WEB_OAUTH is turned back on.
+  await page.evaluate(() => oauth('google'));
   await page.waitForTimeout(200);
   const o = await page.evaluate(() => self.__oauth || []);
   check('  tapping it goes to Google and back to this page', o.length === 1 && o[0].provider === 'google'
     && o[0].options.redirectTo === await page.evaluate(() => location.origin + '/'), JSON.stringify(o));
   await page.evaluate(() => { S.auth = 'login'; render(); });
   await page.waitForTimeout(200);
-  check('  the log-in screen offers it too, above the password', await page.locator('#app .oauth.google').count() === 1
-    && /or/i.test(await page.locator('#app .or').innerText()));
+  check('  nor on the log-in screen', await page.locator('#app .oauth').count() === 0);
   // Coming back from Google with a refusal in the address says so in words.
   await page.evaluate(() => { self.__alerts = [];
     history.replaceState(null, '', '#error=access_denied&error_description=denied'); goToHash(); });
@@ -6644,8 +6644,31 @@ await withPage({ wheel: false, initScript: IPHONE }, async page => {
   check('  and after joining it is the home screen steps, not the App Store',
     await page.evaluate(() => !/App Store/.test(installView({gid: 'x', inviter: 'Sam'})) && /Add to Home Screen/.test(installView({gid: 'x', inviter: 'Sam'}))));
 });
-// And with it set, the same person gets the app first, with the code on the clipboard.
+// With it set, and CLIP_HANDOFF turned off, the same person joins on the web first and gets
+// the App Store after: one button, and nothing on the clipboard.
 let copied = '';
+await withPage({ wheel: false, initScript: IPHONE + `navigator.clipboard.writeText = t => self.__copy(t);` }, async page => {
+  await page.exposeFunction('__copy', t => { copied = t; });
+  let went = '';
+  await page.route('https://apps.apple.com/**', r => { went = r.request().url(); r.fulfill({ body: 'store' }); });
+  await page.route(u => u.pathname === '/' && u.searchParams.has('noclip'), async r => {
+    const res = await r.fetch();
+    r.fulfill({ response: res, body: (await res.text()).replace('const CLIP_HANDOFF = true;', 'const CLIP_HANDOFF = false;') });
+  });
+  await page.goto(`${base}/?local&noclip#join-samSAM123456`, { waitUntil: 'domcontentloaded' });
+  await page.waitForTimeout(1400);
+  const html = await page.innerHTML('#app');
+  check('APP_STORE_URL is the real listing', await page.evaluate(() => APP_STORE_URL) === 'https://apps.apple.com/app/id6845657208');
+  check('with CLIP_HANDOFF off the invite has one way in, by email, and no App Store button yet',
+    await page.evaluate(() => !CLIP_HANDOFF && !storeHandoff()) && /class="primary"[^>]*>Continue with email/.test(html)
+    && !/Get the Quota app|Continue on the web|class="oauth/.test(html), html.slice(0, 600));
+  check('  and says the app comes next, without repeating a button', /Then download the app\. Your group will be waiting\./.test(html)
+    && !/right after|home screen/.test(html), html.slice(0, 600));
+  const after = await page.evaluate(() => installView({gid: 'x', inviter: 'Sam'}));
+  check('  and after joining in Safari the next step is a button to the App Store',
+    /href="https:\/\/apps\.apple\.com\/app\/id6845657208"[^>]*>Get Quota on the App Store/.test(after) && !/Add to Home Screen/.test(after), after.slice(0, 600));
+});
+// CLIP_HANDOFF as shipped, on: the app first, with the code on the clipboard, and no line under it.
 await withPage({ wheel: false, initScript: IPHONE + `navigator.clipboard.writeText = t => self.__copy(t);` }, async page => {
   await page.exposeFunction('__copy', t => { copied = t; });
   let went = '';
@@ -6653,13 +6676,10 @@ await withPage({ wheel: false, initScript: IPHONE + `navigator.clipboard.writeTe
   await page.goto(`${base}/?local#join-samSAM123456`, { waitUntil: 'domcontentloaded' });
   await page.waitForTimeout(1400);
   const html = await page.innerHTML('#app');
-  check('APP_STORE_URL is the real listing', await page.evaluate(() => APP_STORE_URL) === 'https://apps.apple.com/app/id6845657208');
-  check('with APP_STORE_URL set the invite offers the app first and the web second',
-    /class="primary"[^>]*>Get the Quota app/.test(html) && /class="alt"[^>]*>Continue on the web/.test(html), html.slice(0, 600));
-  check('  and says the App Store comes after joining on the web', /App Store right after/.test(html) && !/home screen right after/.test(html));
-  const after = await page.evaluate(() => installView({gid: 'x', inviter: 'Sam'}));
-  check('  and after joining in Safari the next step is a button to the App Store',
-    /href="https:\/\/apps\.apple\.com\/app\/id6845657208"[^>]*>Get Quota on the App Store/.test(after) && !/Add to Home Screen/.test(after), after.slice(0, 600));
+  check('with CLIP_HANDOFF on the invite offers the app first and the web second, and nothing else big',
+    await page.evaluate(() => CLIP_HANDOFF && storeHandoff()) && (html.match(/class="primary"/g) || []).length === 1
+    && /class="primary"[^>]*>Get the Quota app/.test(html) && /class="alt"[^>]*>Continue on the web/.test(html) && !/class="oauth/.test(html), html.slice(0, 600));
+  check('  with no line under them saying the same again', !/class="invnext"/.test(html), html.slice(0, 600));
   await page.locator('button:has-text("Get the Quota app")').click();
   await page.waitForTimeout(600);
   check('  and the tap puts the code on the clipboard and goes to the App Store',
@@ -6677,7 +6697,7 @@ await withNative({ session: null }, async page => {
     S.groups = [{id: 'x', name: 'Mornings'}];
     const w = welcomeView(), iv = installView({gid: 'x', inviter: 'Sam'});
     setPending(''); S.invited = undefined;
-    return {ios: isIOS(), native: NATIVE, handoff: storeHandoff(), next: appStoreNext(), store: /App Store|apps\.apple\.com/.test(w + iv), line: /right after/.test(w)};
+    return {ios: isIOS(), native: NATIVE, handoff: storeHandoff(), next: appStoreNext(), store: /App Store|apps\.apple\.com/.test(w + iv), line: /class="invnext"/.test(w)};
   }, 'Mozilla/5.0 (iPhone; CPU iPhone OS 18_0 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Mobile/15E148');
   check('inside the iPhone app an invite never offers the App Store',
     got.ios && got.native && !got.handoff && !got.next && !got.store && !got.line, JSON.stringify(got));
@@ -7283,7 +7303,7 @@ await withPage({ wheel: false }, async page => {
   check('a link from somebody names them on the way in', /Sam invited you to Mornings/i.test(html), html.slice(0, 300));
   check('  with what the group does', />50 pushups a day</.test(html));
   check('  and says the friendship comes with it', /friends with Sam/.test(html));
-  check('  and that the home screen comes after', /home screen right after/i.test(html));
+  check('  and that the home screen comes after', /Then add Quota to your home screen/.test(html));
 });
 
 // Taking it in a browser. The install step comes after the account, not before: on iPhone the
