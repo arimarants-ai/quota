@@ -2407,7 +2407,7 @@ if (typeof supabase === 'undefined') {
 // Kept in step with VERSION in sw.js, and checked by test/static.test.mjs. It is what
 // answers "which build is this phone actually running", which is the first thing worth
 // knowing about a fault that only happens on somebody's own device.
-const BUILD = 'quota-v209';
+const BUILD = 'quota-v210';
 const SUPABASE_URL = 'https://txvjakpeyfnzigtsvmja.supabase.co';
 const SUPABASE_KEY = 'eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBhYmFzZSIsInJlZiI6InR4dmpha3BleWZuemlndHN2bWphIiwicm9sZSI6ImFub24iLCJpYXQiOjE3ODgyOTgzMDgsImV4cCI6MjEwMzg3NDMwOH0.W5YleWkxqjWFN-V9THtpO7Jcwy6LalqIYyAblXjkb9c';
 // Max video size. 50 MB is the hard cap on Supabase's free plan (verified: 50 MB uploads, 51 MB rejected).
@@ -5718,7 +5718,11 @@ const clipCode = t => {
   const s = String(t || '');
   return s.startsWith(CLIP_PREFIX) && BARE_RE.test(s.slice(CLIP_PREFIX.length)) ? s.slice(CLIP_PREFIX.length) : '';
 };
-const storeHandoff = () => !!(APP_STORE_URL && pendingJoin() && !NATIVE && isIOS() && !isStandalone());
+// CLIP_HANDOFF: off until the App Store app is a build that has pickUpInvite (quota-v191
+// or later; the build name is under Settings in the app). Until then an invite in Safari
+// joins on the web first and the App Store comes after (installView), which cannot lose it.
+const CLIP_HANDOFF = false;
+const storeHandoff = () => !!(CLIP_HANDOFF && APP_STORE_URL && pendingJoin() && !NATIVE && isIOS() && !isStandalone());
 // Called straight from the tap: iOS lets a page write to the clipboard only while a tap is
 // being handled, so nothing is awaited before the write starts.
 function toAppStore() {
@@ -9153,7 +9157,7 @@ function welcomeView() {
     <div class="ways">${storeHandoff() ? `<button class="primary" onclick="toAppStore()">Get the Quota app</button>` : ''}${oauthButtons()}
     <button class="${storeHandoff() ? 'alt' : 'primary'}" onclick="S.auth='signup';render();scrollTo(0,0)">${storeHandoff() ? 'Continue on the web' : 'Continue with email'}</button></div>
     <div class="switch">Have an account? <button onclick="S.auth='login';render();scrollTo(0,0)">Log in</button></div>
-    ${inv && !isStandalone() ? `<p class="invnext">${appStoreNext() ? "You'll get the Quota app from the App Store right after." : "You'll add Quota to your home screen right after."}</p>` : ''}
+    ${inv && !isStandalone() && !storeHandoff() ? `<p class="invnext">${appStoreNext() ? 'Then download the app. Your group will be waiting.' : 'Then add Quota to your home screen.'}</p>` : ''}
     ${finePrint()}</div>`;
 }
 // The way back, at the top left where every other app keeps it.
@@ -9173,8 +9177,12 @@ const finePrint = () => `<p class="fine">By continuing you agree to Quota's ${['
 // Whether a provider is switched on is Supabase's to say, not this file's, so turning
 // Apple on once the developer account exists is a dashboard switch and not a release.
 const device = () => NATIVE ? Capacitor.getPlatform() : isIOS() ? 'ios' : /Android/i.test(navigator.userAgent) ? 'android' : 'web';
+// In a browser, email only for now (WEB_OAUTH): Quota 1.0 signs people up by email, and
+// nobody has come in through Apple or Google on the web. The buttons stay hidden there
+// whatever Supabase says, until this is true and the web redirect has been tried on a phone.
+const WEB_OAUTH = false;
 const offers = () => !S.providers ? [] : NATIVE ? nativeOffers(S.providers, device(), !!plug('SocialLogin'), GOOGLE_IOS_CLIENT_ID)
-  : [device() === 'ios' && S.providers.apple && 'apple', S.providers.google && 'google'].filter(Boolean);
+  : !WEB_OAUTH ? [] : [device() === 'ios' && S.providers.apple && 'apple', S.providers.google && 'google'].filter(Boolean);
 
 // ---- Apple and Google inside the App Store app
 // The phone's own sheets (@capgo/capacitor-social-login), never a browser, and the ID token
