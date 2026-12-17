@@ -99,6 +99,10 @@ h3{font-size:21px;letter-spacing:.011em;margin-bottom:8px}
 .badge small{display:block;font-size:11px;color:var(--mute);text-transform:uppercase;letter-spacing:.02em}
 .badge.soon{border-style:dashed;color:var(--mute)}
 a.badge{color:var(--ink)}a.badge:hover{text-decoration:none;border-color:var(--g1)}
+/* Apple's own badge, unmodified, at 44px tall (Apple's minimum is 40). The other badges
+   beside it take the same height so the row lines up. */
+.storebadge{display:inline-flex;line-height:0}.storebadge img{display:block;height:44px;width:auto}
+.badges .badge{height:44px;box-sizing:border-box;padding:0 16px;display:inline-flex;flex-direction:column;justify-content:center;border-radius:8px;line-height:1.15}
 .platform{display:grid;grid-template-columns:1fr 1fr;gap:24px;margin-top:48px;text-align:left}
 .platform div{background:var(--alt);border-radius:18px;padding:28px}
 .platform ol{margin:10px 0 0;padding-left:20px;color:var(--mute);font-size:15px}
@@ -831,8 +835,8 @@ h1.ph{font-size:clamp(32px,5vw,48px);letter-spacing:-.035em;line-height:1.08;mar
 </div></div></section>
 
 <section><div class="wrap"><div class="split">
-<div><div class="eyebrow">Get the app</div><h2>Free, and the base version always will be.</h2><p class="lead">Quota runs as a web app today. App Store and Google Play listings are on the way.</p></div>
-<div class="getbox"><div class="badges"><a class="badge" href="https://app.hitquota.app"><small>Available now</small>Web app</a><span class="badge soon"><small>Coming soon</small>App Store</span><span class="badge soon"><small>Coming soon</small>Google Play</span></div><div class="more"><a href="/get">How to install it</a></div></div>
+<div><div class="eyebrow">Get the app</div><h2>Free, and the base version always will be.</h2><p class="lead">Quota is on the App Store for iPhone. On Android, it runs as a web app you add to your home screen, and Google Play is on the way.</p></div>
+<div class="getbox"><div class="badges"><a class="storebadge" href="https://apps.apple.com/app/id6845657208"><img src="/badges/download-on-the-app-store.svg" alt="Download on the App Store" width="132" height="44"></a><a class="badge" href="https://app.hitquota.app"><small>Available now</small>Web app</a><span class="badge soon"><small>Coming soon</small>Google Play</span></div><div class="more"><a href="/get">How to install it</a></div></div>
 </div></div></section>
 </div>
 
@@ -980,15 +984,15 @@ h1.ph{font-size:clamp(32px,5vw,48px);letter-spacing:-.035em;line-height:1.08;mar
 
 <!-- GET -->
 <div class="page" id="p-get">
-<section><div class="wrap center"><div class="eyebrow">Get the app</div><h2>Three steps to your first post.</h2><p class="lead">Quota runs as a web app you add to your home screen. It installs in under a minute and behaves like any other app.</p>
+<section><div class="wrap center"><div class="eyebrow">Get the app</div><h2>Three steps to your first post.</h2><p class="lead">Get Quota from the App Store on iPhone, or add the web app to your home screen on Android. Either way it takes under a minute.</p>
 <div class="steps">
-<div class="step"><h3>Install Quota</h3><p>Open <a href="https://app.hitquota.app">app.hitquota.app</a> in Safari or Chrome and add it to your home screen. Store listings are coming; the links will appear here.</p></div>
+<div class="step"><h3>Install Quota</h3><p>On iPhone, <a href="https://apps.apple.com/app/id6845657208">download Quota from the App Store</a>. On Android, open <a href="https://app.hitquota.app">app.hitquota.app</a> in Chrome and add it to your home screen.</p></div>
 <div class="step"><h3>Join or start a group</h3><p>Open the invite link a friend sent you, or make a group and share yours. Two people is enough.</p></div>
 <div class="step"><h3>Set your quota</h3><p>Name the goal, pick the days it applies to, and post your first proof before midnight.</p></div>
 </div>
 <div class="more"><a class="navcta big" href="https://app.hitquota.app">Open Quota</a></div>
-<div class="qr"><div class="qrbox" role="img" aria-label="QR code that opens app.hitquota.app"><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 25 25" shape-rendering="crispEdges" aria-hidden="true"><path stroke="#111" d="M0 0.5h7m1 0h2m1 0h1m1 0h1m2 0h1m1 0h7m-25 1h1m5 0h1m1 0h2m2 0h2m2 0h1m1 0h1m5 0h1m-25 1h1m1 0h3m1 0h1m2 0h2m2 0h2m3 0h1m1 0h3m1 0h1m-25 1h1m1 0h3m1 0h1m1 0h1m1 0h2m1 0h4m1 0h1m1 0h3m1 0h1m-25 1h1m1 0h3m1 0h1m8 0h2m1 0h1m1 0h3m1 0h1m-25 1h1m5 0h1m2 0h1m3 0h2m3 0h1m5 0h1m-25 1h7m1 0h1m1 0h1m1 0h1m1 0h1m1 0h1m1 0h7m-17 1h2m1 0h2m1 0h1m-15 1h1m1 0h2m1 0h3m3 0h1m2 0h1m3 0h1m2 0h1m1 0h2m-25 1h1m1 0h1m9 0h1m3 0h2m1 0h1m3 0h1m-24 1h4m1 0h3m2 0h1m3 0h1m2 0h1m1 0h2m-19 1h2m1 0h1m2 0h1m2 0h1m1 0h2m4 0h1m1 0h2m-23 1h2m2 0h4m2 0h1m1 0h2m1 0h4m1 0h1m1 0h3m-20 1h1m1 0h1m3 0h6m1 0h3m3 0h1m-24 1h3m2 0h1m3 0h2m2 0h1m5 0h1m1 0h2m-24 1h1m2 0h1m1 0h1m1 0h1m3 0h1m3 0h1m2 0h3m3 0h1m-23 1h2m2 0h3m4 0h1m1 0h10m-17 1h3m2 0h1m2 0h1m3 0h1m1 0h1m1 0h1m-25 1h7m1 0h2m2 0h1m3 0h1m1 0h1m1 0h1m1 0h3m-25 1h1m5 0h1m1 0h1m1 0h2m3 0h2m3 0h1m2 0h1m-24 1h1m1 0h3m1 0h1m2 0h1m4 0h1m1 0h6m2 0h1m-25 1h1m1 0h3m1 0h1m1 0h1m1 0h1m1 0h1m1 0h2m2 0h1m1 0h5m-25 1h1m1 0h3m1 0h1m1 0h1m2 0h1m2 0h1m1 0h3m1 0h1m1 0h2m-24 1h1m5 0h1m6 0h1m3 0h2m1 0h1m1 0h1m-23 1h7m1 0h1m4 0h2m4 0h6"/></svg></div><div><b>On a computer?</b><span>Scan this with your phone's camera to open Quota there.</span><small>It opens app.hitquota.app</small></div></div>
-<div class="badges"><span class="badge soon"><small>Coming soon</small>App Store</span><span class="badge soon"><small>Coming soon</small>Google Play</span><a class="badge" href="https://app.hitquota.app"><small>Available now</small>Web app</a></div>
+<div class="qr"><div class="qrbox" role="img" aria-label="QR code that opens hitquota.app/download"><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 29 29" shape-rendering="crispEdges" aria-hidden="true"><path stroke="#111" d="M0 0.5h7m1 0h1m1 0h2m1 0h3m2 0h1m3 0h7M0 1.5h1m5 0h1m1 0h1m1 0h1m1 0h4m1 0h1m1 0h2m1 0h1m5 0h1M0 2.5h1m1 0h3m1 0h1m1 0h1m1 0h1m2 0h2m4 0h2m1 0h1m1 0h3m1 0h1M0 3.5h1m1 0h3m1 0h1m3 0h3m1 0h2m1 0h1m2 0h1m1 0h1m1 0h3m1 0h1M0 4.5h1m1 0h3m1 0h1m1 0h1m4 0h1m1 0h1m1 0h1m1 0h1m2 0h1m1 0h3m1 0h1M0 5.5h1m5 0h1m3 0h1m2 0h2m5 0h1m1 0h1m5 0h1M0 6.5h7m1 0h1m1 0h1m1 0h1m1 0h1m1 0h1m1 0h1m1 0h1m1 0h7M10 7.5h1m3 0h1M0 8.5h1m2 0h6m1 0h8m3 0h1m2 0h1m1 0h3M0 9.5h3m1 0h1m2 0h4m1 0h1m1 0h1m2 0h5m1 0h2m1 0h2M2 10.5h1m3 0h5m3 0h1m5 0h1m3 0h1m1 0h1M1 11.5h2m1 0h2m3 0h2m1 0h1m1 0h2m1 0h2m2 0h5m2 0h1M2 12.5h2m2 0h3m2 0h1m1 0h2m4 0h1m2 0h1m5 0h1M2 13.5h4m1 0h1m1 0h1m2 0h1m4 0h2m3 0h7M0 14.5h2m3 0h3m3 0h1m2 0h2m3 0h1m4 0h1m1 0h1m1 0h1M0 15.5h1m1 0h1m1 0h2m1 0h1m1 0h1m1 0h4m1 0h1m1 0h1m1 0h2m1 0h2m1 0h1m1 0h1M2 16.5h5m3 0h1m4 0h1m9 0h1M0 17.5h2m2 0h2m1 0h2m2 0h2m5 0h4m2 0h1m1 0h2M0 18.5h4m2 0h2m1 0h1m1 0h4m1 0h1m2 0h1m2 0h1m1 0h2m2 0h1M0 19.5h2m3 0h1m3 0h1m2 0h2m1 0h2m2 0h2m4 0h2M0 20.5h2m3 0h2m1 0h1m2 0h1m1 0h1m3 0h1m1 0h9M8 21.5h3m2 0h1m2 0h1m1 0h1m1 0h1m3 0h2M0 22.5h7m1 0h2m2 0h2m1 0h6m1 0h1m1 0h2M0 23.5h1m5 0h1m1 0h1m2 0h3m2 0h2m1 0h2m3 0h1m2 0h2M0 24.5h1m1 0h3m1 0h1m1 0h1m1 0h4m1 0h2m2 0h7M0 25.5h1m1 0h3m1 0h1m1 0h1m1 0h3m1 0h1m1 0h1m1 0h2m1 0h1m5 0h1M0 26.5h1m1 0h3m1 0h1m3 0h1m1 0h3m1 0h1m3 0h2m1 0h2m1 0h3M0 27.5h1m5 0h1m3 0h4m1 0h1m2 0h1m3 0h1m1 0h3m1 0h1M0 28.5h7m1 0h1m1 0h2m2 0h1m2 0h2m1 0h1m2 0h1"/></svg></div><div><b>On a computer?</b><span>Scan this with your phone's camera to get Quota. An iPhone goes to the App Store, any other phone to the web app.</span><small>It opens hitquota.app/download</small></div></div>
+<div class="badges"><a class="storebadge" href="https://apps.apple.com/app/id6845657208"><img src="/badges/download-on-the-app-store.svg" alt="Download on the App Store" width="132" height="44"></a><span class="badge soon"><small>Coming soon</small>Google Play</span><a class="badge" href="https://app.hitquota.app"><small>Available now</small>Web app</a></div>
 </div></section>
 <section class="alt"><div class="wrap center"><h2>Installing the web app.</h2>
 <div class="platform" id="platform">
@@ -1078,7 +1082,7 @@ h1.ph{font-size:clamp(32px,5vw,48px);letter-spacing:-.035em;line-height:1.08;mar
 <details><summary>Who makes Quota?</summary><p>Two childhood best friends, Ari Marants and Justin Smith, who built it for their own daily pushup quota. Read more on the <a href="/about">About us</a> page.</p></details>
 <details><summary>Who can see my posts?</summary><p>Your group. There is no public feed, no explore page, no strangers.</p></details>
 <details><summary>How much does it cost?</summary><p>The base version is free and always will be. A paid version with extra perks will come eventually.</p></details>
-<details><summary>Is it on the App Store?</summary><p>Not yet. Today Quota runs as a web app you add to your home screen. Store links will appear on the Get the app page when they're ready.</p></details>
+<details><summary>Is it on the App Store?</summary><p>Yes. <a href="https://apps.apple.com/app/id6845657208">Download Quota on the App Store</a> for iPhone. On Android, it runs as a web app you add to your home screen, and Google Play is on the way.</p></details>
 <details><summary>How do I delete my account?</summary><p>In the app, Settings → Delete account. Everything in it is deleted straight away. Can't get in? Email us and it's done within 30 days. You can also ask for a copy of everything we hold first.</p></details>
 <details><summary>Does Quota show ads or track me?</summary><p>No. There are no ads, no analytics, no trackers, and no cookies. Nothing is sold.</p></details>
 <details><summary>How do I get in touch?</summary><p>Email support@hitquota.app, or see the <a href="/contact">Contact</a> page. You'll hear back from one of the two of us.</p></details>
@@ -1087,7 +1091,7 @@ h1.ph{font-size:clamp(32px,5vw,48px);letter-spacing:-.035em;line-height:1.08;mar
 </div></div></section>
 </div>
 
-<section class="dlband" id="dlband"><div class="wrap"><div><h2>Ready when you are.</h2><p>Free on any phone. App Store and Google Play coming soon.</p></div><a class="navcta big" href="/get">Get the app</a></div></section>
+<section class="dlband" id="dlband"><div class="wrap"><div><h2>Ready when you are.</h2><p>Free on any phone. On the App Store now, Google Play coming soon.</p></div><a class="navcta big" href="/get">Get the app</a></div></section>
 <footer><div class="wrap">
 <div class="fbrand"><a class="logo" href="/"><svg viewBox="0 0 132 132" aria-hidden="true"><use href="#mark"/></svg><span>Quota</span></a><p>Proof or it didn't happen.</p><!--social--></div>
 <ul><li><a href="/what">What it is</a></li><li><a href="/approach">Our approach</a></li><li><a href="/about">About us</a></li><li><a href="/get">Get the app</a></li><li><a href="/faq">FAQ</a></li><li><a href="/guides">Guides</a></li><li><a href="/contact">Contact</a></li><li><a href="/privacy-summary">Privacy</a></li><li><a href="/terms">Terms</a></li><li><a href="/support">Support</a></li></ul>
