@@ -6686,23 +6686,20 @@ await withPage({ wheel: false, initScript: IPHONE }, async page => {
   check('  and after joining it is the home screen steps, not the App Store',
     await page.evaluate(() => !/App Store/.test(installView({gid: 'x', inviter: 'Sam'})) && /Add to Home Screen/.test(installView({gid: 'x', inviter: 'Sam'}))));
 });
-// With it set, and CLIP_HANDOFF turned off, the same person joins on the web first and gets
-// the App Store after: one button, and nothing on the clipboard.
+// With it set, and CLIP_HANDOFF off as shipped, the same person joins on the web first and
+// gets the App Store after: one button, and nothing on the clipboard.
 let copied = '';
 await withPage({ wheel: false, initScript: IPHONE + `navigator.clipboard.writeText = t => self.__copy(t);` }, async page => {
   await page.exposeFunction('__copy', t => { copied = t; });
   let went = '';
   await page.route('https://apps.apple.com/**', r => { went = r.request().url(); r.fulfill({ body: 'store' }); });
-  await page.route(u => u.pathname === '/' && u.searchParams.has('noclip'), async r => {
-    const res = await r.fetch();
-    r.fulfill({ response: res, body: (await res.text()).replace('const CLIP_HANDOFF = true;', 'const CLIP_HANDOFF = false;') });
-  });
-  await page.goto(`${base}/?local&noclip#join-samSAM123456`, { waitUntil: 'domcontentloaded' });
+  await page.goto(`${base}/?local#join-samSAM123456`, { waitUntil: 'domcontentloaded' });
   await page.waitForTimeout(1400);
   const html = await page.innerHTML('#app');
   check('APP_STORE_URL is the real listing', await page.evaluate(() => APP_STORE_URL) === 'https://apps.apple.com/app/id6845657208');
   check('with CLIP_HANDOFF off the invite has one way in, by email, and no App Store button yet',
     await page.evaluate(() => !CLIP_HANDOFF && !storeHandoff()) && /class="primary"[^>]*>Continue with email/.test(html)
+    && (html.match(/class="primary"/g) || []).length === 1
     && !/Get the Quota app|Continue on the web|class="oauth/.test(html), html.slice(0, 600));
   check('  and says the app comes next, without repeating a button', /Then download the app\. Your group will be waiting\./.test(html)
     && !/right after|home screen/.test(html), html.slice(0, 600));
@@ -6710,12 +6707,16 @@ await withPage({ wheel: false, initScript: IPHONE + `navigator.clipboard.writeTe
   check('  and after joining in Safari the next step is a button to the App Store',
     /href="https:\/\/apps\.apple\.com\/app\/id6845657208"[^>]*>Get Quota on the App Store/.test(after) && !/Add to Home Screen/.test(after), after.slice(0, 600));
 });
-// CLIP_HANDOFF as shipped, on: the app first, with the code on the clipboard, and no line under it.
+// CLIP_HANDOFF turned on: the app first, with the code on the clipboard, and no line under it.
 await withPage({ wheel: false, initScript: IPHONE + `navigator.clipboard.writeText = t => self.__copy(t);` }, async page => {
   await page.exposeFunction('__copy', t => { copied = t; });
   let went = '';
   await page.route('https://apps.apple.com/**', r => { went = r.request().url(); r.fulfill({ body: 'store' }); });
-  await page.goto(`${base}/?local#join-samSAM123456`, { waitUntil: 'domcontentloaded' });
+  await page.route(u => u.pathname === '/' && u.searchParams.has('clip'), async r => {
+    const res = await r.fetch();
+    r.fulfill({ response: res, body: (await res.text()).replace('const CLIP_HANDOFF = false;', 'const CLIP_HANDOFF = true;') });
+  });
+  await page.goto(`${base}/?local&clip#join-samSAM123456`, { waitUntil: 'domcontentloaded' });
   await page.waitForTimeout(1400);
   const html = await page.innerHTML('#app');
   check('with CLIP_HANDOFF on the invite offers the app first and the web second, and nothing else big',
