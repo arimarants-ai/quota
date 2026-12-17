@@ -1318,7 +1318,7 @@ if (typeof supabase === 'undefined') {
 // Kept in step with VERSION in sw.js, and checked by test/static.test.mjs. It is what
 // answers "which build is this phone actually running", which is the first thing worth
 // knowing about a fault that only happens on somebody's own device.
-const BUILD = 'quota-v111';
+const BUILD = 'quota-v112';
 // The native iPhone app. Offered after an invite is taken in a browser on iPhone.
 const APP_STORE_URL = 'https://apps.apple.com/app/id6845657208';
 const SUPABASE_URL = 'https://txvjakpeyfnzigtsvmja.supabase.co';
@@ -3324,11 +3324,12 @@ async function takePendingJoin() {
     setPending('');
     if (gid) {
       await load(); openGroup(gid);
-      // In a browser, the next thing is putting the app on the home screen. It comes after
+      // In a browser, the next thing is putting the app on the home screen. Not in the native
+      // app, which is already installed: there it goes straight to the group. It comes after
       // the account rather than before, on purpose: on iPhone an installed app cannot see
       // anything Safari stored, so a code saved before installing would be lost on the way.
       // By now the group and the friendship are facts on the server, and survive the move.
-      if (!isStandalone()) S.installAfter = {gid, inviter: (S.invited && S.invited.inviter) || ''};
+      if (!isStandalone() && !isNative()) S.installAfter = {gid, inviter: (S.invited && S.invited.inviter) || ''};
     }
   } catch (e) {
     setPending('');                        // a dead link is not something to carry around
@@ -5249,7 +5250,7 @@ function welcomeView() {
       <p>For three to six friends and one habit. A photo or a few seconds of video, every day.</p>`}
     <button class="primary" onclick="S.auth='signup';render();scrollTo(0,0)">${inv ? 'Create your account' : 'Get started'}</button>
     <button class="ghost" onclick="S.auth='login';render();scrollTo(0,0)">I already have an account</button>
-    ${inv && !isStandalone() ? `<p class="invnext">${isIOS() ? 'You will get the Quota app from the App Store right after.' : 'You will add Quota to your home screen right after.'}</p>` : ''}
+    ${inv && !isStandalone() && !isNative() ? `<p class="invnext">${isIOS() ? 'You will get the Quota app from the App Store right after.' : 'You will add Quota to your home screen right after.'}</p>` : ''}
     ${legalLinks()}</div>`;
 }
 // Straight after an invite is taken in a browser. On iPhone that is a button to the App
@@ -5261,7 +5262,7 @@ function installView(a) {
     <h1>You are in ${esc(g.name)}</h1>
     <p>${a.inviter ? `And you are friends with ${esc(a.inviter)}. ` : ''}It is all saved to your account.</p>`;
   const stay = `<button class="ghost" onclick="S.installAfter=null;render();scrollTo(0,0)">Keep using it in the browser</button></div>`;
-  if (isIOS()) return head + `<div class="card steps"><b>Now get the Quota app</b>
+  if (isIOS() && !isNative()) return head + `<div class="card steps"><b>Now get the Quota app</b>
       <span class="muted">So reminders can reach you. Log in with the same account \u2014 ${esc(g.name)} will be there.</span></div>
     <a class="btn primary textbtn appstore" href="${APP_STORE_URL}">Get Quota on the App Store</a>
     ${stay}`;
@@ -7569,6 +7570,16 @@ document.addEventListener('visibilitychange', () => {
 if ('serviceWorker' in navigator) addEventListener('load', () => navigator.serviceWorker.register('/sw.js').catch(e => console.warn('Service worker did not register:', e)));
 function dismissA2HS() { $('#a2hs').hidden = true; try { localStorage.a2hs = '1'; } catch (e) {} }
 const isStandalone = () => matchMedia('(display-mode: standalone)').matches || navigator.standalone === true;
+// Inside the native app (Capacitor's WebView), where there is nothing to install and no App
+// Store to send anybody to. Three signals, because Capacitor's docs warn that a service
+// worker can stop its script being injected: the global it injects, the scheme it serves a
+// bundled copy from, and the message handler its iOS shell registers on the WebView itself.
+const isNative = () => {
+  const C = window.Capacitor;
+  if (C && typeof C.isNativePlatform === 'function' ? C.isNativePlatform() : C && C.isNative) return true;
+  if (/^(capacitor|ionic):$/.test(location.protocol)) return true;
+  return !!(window.webkit && window.webkit.messageHandlers && window.webkit.messageHandlers.bridge);
+};
 const isIOS = () => /iPad|iPhone|iPod/.test(navigator.userAgent) || (/Macintosh/.test(navigator.userAgent) && navigator.maxTouchPoints > 1);
 function maybeShowA2HS() {
   const safari = !/CriOS|FxiOS|EdgiOS|OPiOS|Chrome/.test(navigator.userAgent); // only Safari can add to the home screen
