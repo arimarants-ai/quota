@@ -2730,3 +2730,3293 @@ language sql security definer stable set search_path = public as $$
 $$;
 revoke all on function public.code_group(text) from public;
 grant execute on function public.code_group(text) to anon, authenticated;
+
+-- ============================================================
+-- v46 (what the app stores need): safe to run on an existing project. Run it before the
+-- app that uses it goes out, and redeploy notify after it (it adds the `report` kind).
+--
+-- Four things Apple and Google ask of an app where people post to each other: a way to
+-- report something, a way to block somebody, a way for a group to take a post down, and a
+-- way to delete your own account from inside the app.
+-- ============================================================
+
+-- A report. Written by the person reporting and read by nobody through the API: there is
+-- no select policy, so only the owner (the SQL editor) sees them, in private.open_reports.
+-- The reported person is a plain uuid, not a reference, so the report outlives an account
+-- deleted to get away from it. body and media_path are what was on screen when it was
+-- reported, because the thing itself may be deleted before anybody looks.
+create table if not exists public.reports (
+  id bigint generated always as identity primary key,
+  by_user uuid not null default auth.uid() references public.profiles on delete cascade,
+  user_id uuid not null,
+  what text not null check (what in ('post', 'story', 'comment', 'message', 'user')),
+  thing_id bigint,
+  group_id bigint,
+  reason text not null check (reason in ('spam', 'harassment', 'hate', 'sexual', 'violence', 'self_harm', 'fake', 'other')),
+  details text not null default '' check (char_length(details) <= 500),
+  body text not null default '' check (char_length(body) <= 1000),
+  media_path text,
+  created_at timestamptz not null default now(),
+  resolved_at timestamptz,
+  resolution text,
+  check ((what = 'user') = (thing_id is null))
+);
+alter table public.reports enable row level security;
+drop policy if exists "file a report" on public.reports;
+create policy "file a report" on public.reports for insert
+  with check (by_user = auth.uid() and user_id <> auth.uid() and resolved_at is null and resolution is null);
+
+-- Who hears about a report the moment it is filed. Nothing reads this but the notify
+-- function, which runs as the service role. Add yourself once:
+--   insert into public.moderators select id from public.profiles where username = 'ari';
+create table if not exists public.moderators (
+  user_id uuid primary key references public.profiles on delete cascade
+);
+alter table public.moderators enable row level security;
+
+drop trigger if exists reports_notify on public.reports;
+create trigger reports_notify after insert on public.reports
+  for each row execute function public.notify_hook('report');
+
+-- A block is one person's decision about another. The app hides everything the blocked
+-- person made from the one who blocked them; the database ends any friendship between
+-- them and cancels invites both ways, so neither can be pulled back into the other's list.
+create table if not exists public.blocks (
+  by_user uuid not null default auth.uid() references public.profiles on delete cascade,
+  user_id uuid not null references public.profiles on delete cascade,
+  created_at timestamptz not null default now(),
+  primary key (by_user, user_id),
+  check (by_user <> user_id)
+);
+alter table public.blocks enable row level security;
+drop policy if exists "own blocks" on public.blocks;
+create policy "own blocks" on public.blocks for all
+  using (by_user = auth.uid()) with check (by_user = auth.uid());
+
+create or replace function public.block_cleanup() returns trigger
+language plpgsql security definer set search_path = public as $$
+begin
+  delete from public.friendships where a = least(new.by_user, new.user_id) and b = greatest(new.by_user, new.user_id);
+  delete from public.invites where (from_user = new.by_user and to_user = new.user_id)
+                               or (from_user = new.user_id and to_user = new.by_user);
+  return new;
+end $$;
+drop trigger if exists blocks_cleanup on public.blocks;
+create trigger blocks_cleanup after insert on public.blocks
+  for each row execute function public.block_cleanup();
+
+-- Whoever made a group can take any post out of it: the row, and the file behind it.
+drop policy if exists "the group's maker removes posts" on public.posts;
+create policy "the group's maker removes posts" on public.posts for delete
+  using (exists (select 1 from public.groups g where g.id = posts.group_id and g.created_by = auth.uid()));
+drop policy if exists "the group's maker removes proof" on storage.objects;
+create policy "the group's maker removes proof" on storage.objects for delete
+  using (bucket_id = 'proof' and exists (select 1 from public.groups g
+    where g.id::text = (storage.foldername(name))[1] and g.created_by = auth.uid()));
+
+-- Every file somebody uploaded, including proof in groups they have since left (which the
+-- posts policy no longer lets them read). The app deletes these through Storage before it
+-- deletes the account, because Storage keeps files a database delete cannot reach.
+create or replace function public.my_files()
+returns table (bucket text, path text)
+language sql security definer stable set search_path = public as $$
+  select 'proof', video_path from public.posts where user_id = auth.uid()
+  union all
+  select 'stories', media_path from public.stories where user_id = auth.uid() and media_path is not null;
+$$;
+revoke all on function public.my_files() from public, anon, authenticated;
+grant execute on function public.my_files() to authenticated;
+
+-- Deleting your own account. Everything is keyed on the account with on delete cascade,
+-- so removing the auth user removes the profile and every row that hangs off it. A group
+-- you made that nobody else is in goes as well; one with other people in it stays theirs.
+-- A file still owned by the account (a group picture) is let go of first, since Storage
+-- will not let an account that owns files be deleted.
+create or replace function public.delete_account() returns void
+language plpgsql security definer set search_path = public as $$
+declare uid uuid := auth.uid();
+begin
+  if uid is null then raise exception 'not signed in'; end if;
+  delete from public.groups g where g.created_by = uid
+    and not exists (select 1 from public.group_members m where m.group_id = g.id and m.user_id <> uid);
+  begin update storage.objects set owner = null where owner = uid; exception when others then null; end;
+  begin update storage.objects set owner_id = null where owner_id = uid::text; exception when others then null; end;
+  delete from auth.users where id = uid;
+end $$;
+revoke all on function public.delete_account() from public, anon, authenticated;
+grant execute on function public.delete_account() to authenticated;
+
+-- What is waiting for a decision, oldest first, with who is who. In `private`, like
+-- private.people, so the API never serves it. MODERATION.md says what to do with each.
+drop view if exists private.open_reports;
+create view private.open_reports as
+  select r.id, now() - r.created_at as waiting, r.what, r.reason, r.details,
+         who.username as reported, who.email as reported_email, r.user_id as reported_id,
+         r.body, r.media_path, r.thing_id, g.name as group_name,
+         by_.username as reported_by, r.created_at
+    from public.reports r
+    left join private.people who on who.id = r.user_id
+    left join private.people by_ on by_.id = r.by_user
+    left join public.groups g on g.id = r.group_id
+   where r.resolved_at is null
+   order by r.created_at;
+
+-- ============================================================
+-- v47 (the welcome email): safe to run on an existing project. Deploy the `welcome`
+-- function and give it a RESEND_API_KEY secret after it.
+--
+-- When the welcome email went out, so it goes out once. The function claims the row with
+-- this before sending and hands it back if Resend refuses. Accounts that already exist
+-- are left null on purpose: they only reach the function by finishing setup, and an
+-- account finished long ago never does that again.
+-- ============================================================
+alter table public.profiles add column if not exists welcomed_at timestamptz;
+
+-- ============================================================
+-- v48 (editing a comment or a message): safe to run on an existing project. No redeploy.
+--
+-- Your own comment or message can be edited for 15 minutes after it was sent: long enough
+-- to fix the typo you notice once it is up, short enough that nobody can rewrite what
+-- was said after the conversation has moved on. An edited one says so. Only the words
+-- change; who said it, where and when stay exactly as they were. The window is kept here
+-- as well as in the app, because a rule only an app keeps is a suggestion.
+-- ============================================================
+alter table public.comments add column if not exists edited_at timestamptz;
+alter table public.messages add column if not exists edited_at timestamptz;
+
+create or replace function public.words_edit_guard() returns trigger
+language plpgsql security definer set search_path = public as $$
+begin
+  -- Nothing about where it was said, by whom or when can change.
+  new.id := old.id; new.user_id := old.user_id; new.created_at := old.created_at;
+  if tg_table_name = 'comments' then
+    new.post_id := old.post_id;
+  else
+    new.group_id := old.group_id; new.a := old.a; new.b := old.b;
+  end if;
+  -- The one other change: a reply lets go of what it answered when that is deleted, which
+  -- the database does itself through the foreign key.
+  new.reply_to := case when new.reply_to is null then null else old.reply_to end;
+  if new.body is distinct from old.body then
+    if old.created_at < now() - interval '15 minutes' then
+      raise exception 'too late to edit' using errcode = 'P0001', hint = 'edits close 15 minutes after sending';
+    end if;
+    new.edited_at := now();
+  else
+    new.edited_at := old.edited_at;
+  end if;
+  return new;
+end $$;
+
+drop trigger if exists comments_edit_guard on public.comments;
+create trigger comments_edit_guard before update on public.comments
+  for each row execute function public.words_edit_guard();
+drop trigger if exists messages_edit_guard on public.messages;
+create trigger messages_edit_guard before update on public.messages
+  for each row execute function public.words_edit_guard();
+
+drop policy if exists "edit own comments" on public.comments;
+create policy "edit own comments" on public.comments for update
+  using (user_id = auth.uid()) with check (user_id = auth.uid());
+drop policy if exists "edit own messages" on public.messages;
+create policy "edit own messages" on public.messages for update
+  using (user_id = auth.uid()) with check (user_id = auth.uid());
+
+-- ============================================================
+-- v49 (private profile fields): a profile is for the people using Quota, and only the
+-- parts of it that are meant to be seen. Safe to run on an existing project.
+-- ============================================================
+
+-- The anon key ships inside the app and the website on purpose, and RLS is what stands
+-- behind it. Profiles were the one table it opened to anybody at all: "usernames are
+-- public" had no role on it, so a visitor who never signed up could read every account,
+-- birthday and time zone included. Now it is signed-in accounts only.
+drop policy if exists "usernames are public" on public.profiles;
+create policy "usernames are public" on public.profiles for select to authenticated
+  using (username is not null or id = auth.uid());
+
+-- And of a row they can see, only what the app shows about somebody: who they are, their
+-- picture, their bio and which groups they put on their profile. A birthday, a gender, a
+-- time zone and when somebody last opened the app are nobody else's. A policy picks rows,
+-- not columns, so this is a column grant: the API serves only what is granted.
+revoke select on public.profiles from anon, authenticated;
+grant select (id, username, display_name, avatar_path, bio, shown_groups, created_at)
+  on public.profiles to authenticated;
+
+-- Your own row, all of it, which the app needs to know whether you have accepted the
+-- terms and what time zone it last saw you in.
+create or replace function public.my_profile() returns public.profiles
+language sql stable security definer set search_path = public as $$
+  select * from public.profiles where id = auth.uid();
+$$;
+revoke all on function public.my_profile() from public, anon, authenticated;
+grant execute on function public.my_profile() to authenticated;
+
+-- ============================================================
+-- v50 (proof on Cloudflare R2): safe to run on an existing project. Deploy the `media`
+-- function and redeploy `wheelday` before the app that uses them goes out; the order
+-- against this block does not matter, since every column here is new and nullable.
+--
+-- Clips and pictures move off Supabase Storage to R2, where serving them costs nothing.
+-- Both places are live while that happens: a row says which one holds its file, and a
+-- row that says nothing is where every file always was. Nothing is deleted from Supabase
+-- here or by the copy; that waits until everything is seen playing from R2.
+--
+--   video_store        'r2', or null / 'supabase' for the bucket called proof
+--   legacy_video_path  where the file was in that bucket before it was copied across
+--
+-- Stories get the same pair for media_path.
+-- ============================================================
+alter table public.posts add column if not exists video_store text;
+alter table public.posts add column if not exists legacy_video_path text;
+alter table public.posts drop constraint if exists posts_video_store;
+alter table public.posts add constraint posts_video_store
+  check (video_store is null or video_store in ('supabase', 'r2'));
+alter table public.stories add column if not exists media_store text;
+alter table public.stories add column if not exists legacy_media_path text;
+alter table public.stories drop constraint if exists stories_media_store;
+alter table public.stories add constraint stories_media_store
+  check (media_store is null or media_store in ('supabase', 'r2'));
+
+-- Who is asking, as the API says. The edge functions and the copy script run as the
+-- service role; everybody using the app is `authenticated`.
+create or replace function public.via_service_role() returns boolean
+language sql stable set search_path = public as $$
+  select coalesce(nullif(current_setting('request.jwt.claim.role', true), ''),
+                  nullif(current_setting('request.jwt.claims', true), '')::jsonb ->> 'role', '') = 'service_role';
+$$;
+
+-- Moving a file is not editing a post. The copy to R2 has to point the row at the new
+-- file and say where the old one was; anybody else still cannot move a file at all, so
+-- what the group saw stays what it saw.
+create or replace function public.post_edit_guard() returns trigger
+language plpgsql security definer set search_path = public as $$
+begin
+  new.id := old.id; new.user_id := old.user_id; new.group_id := old.group_id;
+  new.metric := old.metric; new.amount := old.amount; new.day := old.day;
+  new.created_at := old.created_at;
+  new.challenge := old.challenge; new.spin_id := old.spin_id;
+  if not public.via_service_role() then
+    new.video_path := old.video_path; new.video_store := old.video_store;
+    new.legacy_video_path := old.legacy_video_path;
+  end if;
+  return new;
+end $$;
+
+create or replace function public.story_edit_guard() returns trigger
+language plpgsql security definer set search_path = public as $$
+begin
+  new.user_id    := old.user_id;
+  new.kind       := old.kind;
+  new.created_at := old.created_at;
+  if not public.via_service_role() then
+    new.media_path := old.media_path; new.media_store := old.media_store;
+    new.legacy_media_path := old.legacy_media_path;
+  end if;
+  return new;
+end $$;
+
+-- Deleting your account lists your files so the app can remove them first. One on R2 is
+-- removed through the media function rather than Storage, so it says which it is.
+create or replace function public.my_files()
+returns table (bucket text, path text)
+language sql security definer stable set search_path = public as $$
+  select case when video_store = 'r2' then 'r2' else 'proof' end, video_path
+    from public.posts where user_id = auth.uid()
+  union all
+  select case when media_store = 'r2' then 'r2' else 'stories' end, media_path
+    from public.stories where user_id = auth.uid() and media_path is not null;
+$$;
+revoke all on function public.my_files() from public, anon, authenticated;
+grant execute on function public.my_files() to authenticated;
+
+-- ============================================================
+-- v51 (a record of agreeing): every time somebody agrees to the terms, guidelines and
+-- privacy policy, a row that nobody can change or delete. Safe to run on an existing
+-- project. No redeploy.
+-- ============================================================
+
+-- The profile's terms_accepted_at was the only record, and it was the wrong kind: written
+-- with the phone's clock, overwritten by the next agreement, editable by the account it
+-- was about, and gone with the account. None of that is proof of anything. This is.
+--
+-- One row per agreement, written by the database itself: its own clock, who it was by
+-- (with their username and email as they were then, so the row still says who after the
+-- account is gone), which version of the documents, a fingerprint of the exact wording the
+-- app showed, how it came about (signing up, agreeing again after a change, or carried
+-- over from before this existed), and the network address and browser it came from.
+-- No foreign key to the account, on purpose: deleting an account leaves its agreements,
+-- which the privacy policy says.
+create table if not exists public.consents (
+  id bigint generated always as identity primary key,
+  user_id uuid not null,
+  username text,
+  email text,
+  terms_version text not null,
+  documents text[] not null default array['terms', 'guidelines', 'privacy'],
+  wording_sha256 text,
+  method text not null check (method in ('signup', 'reaccept', 'backfill')),
+  app_build text,
+  ip text,
+  user_agent text,
+  accepted_at timestamptz not null default now()
+);
+create index if not exists consents_user on public.consents (user_id, accepted_at);
+alter table public.consents enable row level security;
+
+-- You can see your own; nobody can write one except through record_consent below, and
+-- nothing — not the account, not the app, not a service key — can change or remove one.
+drop policy if exists "see own agreements" on public.consents;
+create policy "see own agreements" on public.consents for select to authenticated using (user_id = auth.uid());
+revoke insert, update, delete, truncate on public.consents from anon, authenticated, service_role;
+revoke select on public.consents from anon;
+
+create or replace function public.consents_append_only() returns trigger
+language plpgsql as $$
+begin
+  raise exception 'agreements are kept as they were written' using errcode = 'P0001';
+end $$;
+drop trigger if exists consents_append_only on public.consents;
+create trigger consents_append_only before update or delete on public.consents
+  for each row execute function public.consents_append_only();
+drop trigger if exists consents_no_truncate on public.consents;
+create trigger consents_no_truncate before truncate on public.consents
+  for each statement execute function public.consents_append_only();
+
+-- Agreeing. Who, when and where come from the request, not from the app, so a phone with
+-- its clock wrong or an app that was tampered with cannot write somebody else's agreement
+-- or a date it chose. The profile's columns follow it, so the app knows what was agreed.
+create or replace function public.record_consent(p_version text, p_method text, p_sha256 text default null, p_build text default null)
+returns timestamptz
+language plpgsql security definer set search_path = public as $$
+declare
+  uid uuid := auth.uid();
+  h json := nullif(current_setting('request.headers', true), '')::json;
+  at timestamptz := now();
+begin
+  if uid is null then raise exception 'not signed in'; end if;
+  if p_method not in ('signup', 'reaccept') then raise exception 'not a way of agreeing'; end if;
+  insert into public.consents (user_id, username, email, terms_version, wording_sha256, method, app_build, ip, user_agent, accepted_at)
+  select uid, p.username, u.email, left(p_version, 40), left(p_sha256, 64), p_method, left(p_build, 40),
+         left(split_part(coalesce(h->>'x-forwarded-for', h->>'x-real-ip', ''), ',', 1), 64),
+         left(h->>'user-agent', 400), at
+    from (select 1) one
+    left join public.profiles p on p.id = uid
+    left join auth.users u on u.id = uid;
+  update public.profiles set terms_accepted_at = at, terms_version = left(p_version, 40) where id = uid;
+  return at;
+end $$;
+revoke all on function public.record_consent(text, text, text, text) from public, anon, authenticated;
+grant execute on function public.record_consent(text, text, text, text) to authenticated;
+
+-- Everybody who agreed before this existed, from what the profile says, marked as carried
+-- over so it is never mistaken for a record made at the time. Only once per account.
+insert into public.consents (user_id, username, email, terms_version, method, accepted_at)
+select p.id, p.username, u.email, coalesce(p.terms_version, 'unknown'), 'backfill', p.terms_accepted_at
+  from public.profiles p left join auth.users u on u.id = p.id
+ where p.terms_accepted_at is not null
+   and not exists (select 1 from public.consents c where c.user_id = p.id);
+
+-- Pulling it up: everything on record for somebody, newest first, by email or username,
+-- whether or not the account still exists. In `private`, like the moderation views, so the
+-- API never serves it. From the SQL editor:
+--   select * from private.agreements where email = 'someone@example.com';
+--   select * from private.agreements where username = 'someone';
+drop view if exists private.agreements;
+create view private.agreements as
+  select c.accepted_at, c.username, c.email, c.terms_version, c.documents, c.method,
+         c.ip, c.user_agent, c.app_build, c.wording_sha256, c.user_id,
+         exists (select 1 from auth.users u where u.id = c.user_id) as account_exists, c.id
+    from public.consents c
+   order by c.accepted_at desc;
+
+-- ============================================================
+-- v52 (the agreements screen): every account and what it has agreed to, for moderators
+-- only, so pulling up proof is a screen in the app rather than a query. Safe to run on an
+-- existing project. No redeploy.
+-- ============================================================
+
+-- Whether the signed-in account is a moderator. The app asks this to decide whether to
+-- show the screen at all; the screen's data is refused to anybody else regardless.
+create or replace function public.am_moderator() returns boolean
+language sql stable security definer set search_path = public as $$
+  select exists (select 1 from public.moderators where user_id = auth.uid());
+$$;
+revoke all on function public.am_moderator() from public, anon, authenticated;
+grant execute on function public.am_moderator() to authenticated;
+
+-- One row per person: every account there is, and every account that is gone but agreed
+-- to something while it existed. With their latest agreement and the whole history of
+-- them, newest first. Email is in here, which is why nobody but a moderator gets it.
+create or replace function public.admin_agreements()
+returns table (user_id uuid, username text, display_name text, email text, joined timestamptz,
+               account_exists boolean, last_version text, last_at timestamptz, last_method text,
+               records int, history jsonb)
+language plpgsql stable security definer set search_path = public as $$
+begin
+  if not exists (select 1 from public.moderators m where m.user_id = auth.uid()) then
+    raise exception 'only a moderator can see this' using errcode = '42501';
+  end if;
+  return query
+  with people as (
+    select u.id from auth.users u
+    union
+    select c.user_id from public.consents c
+  ), recs as (
+    select c.user_id,
+           count(*)::int as n,
+           jsonb_agg(jsonb_build_object('at', c.accepted_at, 'version', c.terms_version, 'method', c.method,
+             'ip', c.ip, 'device', c.user_agent, 'build', c.app_build, 'sha256', c.wording_sha256,
+             'username', c.username, 'email', c.email) order by c.accepted_at desc) as h,
+           (array_agg(c.terms_version order by c.accepted_at desc))[1] as v,
+           max(c.accepted_at) as at,
+           (array_agg(c.method order by c.accepted_at desc))[1] as how,
+           (array_agg(c.username order by c.accepted_at desc))[1] as was_username,
+           (array_agg(c.email order by c.accepted_at desc))[1] as was_email
+      from public.consents c group by c.user_id
+  )
+  select p.id, coalesce(pr.username, r.was_username), pr.display_name, coalesce(u.email, r.was_email)::text,
+         u.created_at, u.id is not null, r.v, r.at, r.how, coalesce(r.n, 0), coalesce(r.h, '[]'::jsonb)
+    from people p
+    left join auth.users u on u.id = p.id
+    left join public.profiles pr on pr.id = p.id
+    left join recs r on r.user_id = p.id
+   order by u.created_at desc nulls last;
+end $$;
+revoke all on function public.admin_agreements() from public, anon, authenticated;
+grant execute on function public.admin_agreements() to authenticated;
+
+-- ============================================================
+-- v53 (live numbers): posts and people, counted live, for a private page on the website
+-- rather than a query. Safe to run on an existing project. No redeploy.
+-- ============================================================
+
+-- When each account last had the app open. One row per person, written by the app as it
+-- loads and every couple of minutes while it is in front, so "active" means somebody
+-- actually opened Quota, not merely that they have an account. Nobody reads this table
+-- directly: no policies, no grants. Only the two functions below touch it.
+create table if not exists public.last_seen (
+  user_id uuid primary key references auth.users on delete cascade,
+  at timestamptz not null default now()
+);
+alter table public.last_seen enable row level security;
+revoke all on public.last_seen from public, anon, authenticated;
+
+-- "I am here." At most one write a minute per person, however often it is called.
+create or replace function public.seen() returns void
+language sql volatile security definer set search_path = public as $$
+  insert into public.last_seen (user_id, at)
+  select auth.uid(), now() where auth.uid() is not null
+  on conflict (user_id) do update set at = now() where last_seen.at < now() - interval '1 minute';
+$$;
+revoke all on function public.seen() from public, anon, authenticated;
+grant execute on function public.seen() to authenticated;
+
+-- The numbers, for the private numbers page on the website (site/n/). Counts only: no
+-- names, no emails, nothing about anybody in particular, so the page needs no sign-in and
+-- this is open to the public key; the page's address being unguessable is what keeps it
+-- out of the way. "Today" starts at the viewer's own midnight, which the page sends;
+-- anything that is not a time within the last day and a half is taken as the server's
+-- midnight instead.
+drop function if exists public.admin_stats(timestamptz);
+create or replace function public.quota_numbers(p_since timestamptz default null)
+returns jsonb
+language plpgsql stable security definer set search_path = public as $$
+declare since timestamptz := p_since;
+begin
+  if since is null or since > now() or since < now() - interval '36 hours' then
+    since := date_trunc('day', now());
+  end if;
+  return jsonb_build_object(
+    'posts_total',    (select count(*) from public.posts),
+    'posts_today',    (select count(*) from public.posts where created_at >= since),
+    'posters_today',  (select count(distinct user_id) from public.posts where created_at >= since),
+    'users_total',    (select count(*) from public.profiles),
+    'users_new_today',(select count(*) from public.profiles where created_at >= since),
+    'active_today',   (select count(*) from public.last_seen where at >= since),
+    'active_now',     (select count(*) from public.last_seen where at >= now() - interval '5 minutes'),
+    'at', now());
+end $$;
+revoke all on function public.quota_numbers(timestamptz) from public;
+grant execute on function public.quota_numbers(timestamptz) to anon, authenticated;
+
+-- ============================================================
+-- v54 (mutual friends, and "Seen"): safe to run on an existing project. No redeploy.
+-- ============================================================
+
+-- Whether you let people see that you have read what they sent. On by default, and private:
+-- the column is not in the grant v49 gives the app to read other people's profiles, so
+-- nobody can tell who has turned it off. Your own row comes back through my_profile().
+alter table public.profiles add column if not exists hide_seen boolean not null default false;
+
+-- When you read a chat is the server's to say: "Seen" compares it with when a message was
+-- sent, which the server stamps, and a phone whose clock is a few minutes out would
+-- otherwise say a message was seen before it was sent, or not seen at all.
+create or replace function public.chat_reads_stamp() returns trigger
+language plpgsql as $$
+begin
+  new.seen_at := now();
+  return new;
+end $$;
+drop trigger if exists chat_reads_stamp on public.chat_reads;
+create trigger chat_reads_stamp before insert or update on public.chat_reads
+  for each row execute function public.chat_reads_stamp();
+
+-- The friends you have in common with each of some people: who they are, so a search
+-- result or a profile can show their faces. Only friends you have yourself ever come back,
+-- so nobody's friend list is any more open than it was: what you learn is which of your own
+-- friends know them. At most 50 people at a time.
+create or replace function public.mutual_friends(p_ids uuid[])
+returns table (id uuid, friends uuid[])
+language sql stable security definer set search_path = public as $$
+  with mine as (
+    select case when f.a = auth.uid() then f.b else f.a end as f
+      from public.friendships f where auth.uid() in (f.a, f.b)),
+  them as (select distinct x as id from unnest(p_ids[1:50]) x where x is not null and x <> auth.uid())
+  select t.id, array_agg(m.f order by m.f)
+    from them t
+    join public.friendships fr on t.id in (fr.a, fr.b)
+    join mine m on m.f = case when fr.a = t.id then fr.b else fr.a end
+   group by t.id;
+$$;
+revoke all on function public.mutual_friends(uuid[]) from public, anon, authenticated;
+grant execute on function public.mutual_friends(uuid[]) to authenticated;
+
+-- Who else is in a chat and when they last read it, for "Seen" under your messages. Only a
+-- chat you are in; only the people in it who let others see that; and nobody's at all if
+-- you have turned it off yourself, the same trade every app with read receipts makes. A
+-- person who has never opened the chat comes back with no time.
+create or replace function public.chat_seen(p_chat text)
+returns table (user_id uuid, seen_at timestamptz)
+language plpgsql stable security definer set search_path = public as $$
+declare
+  me uuid := auth.uid();
+  gid bigint;
+  other uuid;
+begin
+  if me is null or exists (select 1 from public.profiles p where p.id = me and p.hide_seen) then return; end if;
+  if p_chat ~ '^g:[0-9]{1,18}$' then
+    gid := substring(p_chat from 3)::bigint;
+    if not exists (select 1 from public.group_members gm where gm.group_id = gid and gm.user_id = me) then return; end if;
+    return query
+      select gm.user_id, r.seen_at
+        from public.group_members gm
+        join public.profiles p on p.id = gm.user_id and not p.hide_seen
+        left join public.chat_reads r on r.user_id = gm.user_id and r.chat = p_chat
+       where gm.group_id = gid and gm.user_id <> me;
+  elsif p_chat ~ '^u:[0-9a-f-]{36}$' then
+    other := substring(p_chat from 3)::uuid;
+    if other = me then return; end if;
+    -- Their side of the same conversation is keyed by you.
+    return query
+      select p.id, r.seen_at
+        from public.profiles p
+        left join public.chat_reads r on r.user_id = p.id and r.chat = 'u:' || me::text
+       where p.id = other and not p.hide_seen;
+  end if;
+end $$;
+revoke all on function public.chat_seen(text) from public, anon, authenticated;
+grant execute on function public.chat_seen(text) to authenticated;
+
+-- ============================================================
+-- v55 (the walkthrough, once per account): safe to run on an existing project, and safe to
+-- run twice. No redeploy. Run it before or after the app that reads it goes out, in either
+-- order: until it is run, the app keeps deciding the way it did, on the phone alone.
+-- ============================================================
+
+-- When somebody was first shown the walkthrough. On the account rather than on the phone,
+-- because the phone is the wrong place: somebody who joins from a link in Safari and then
+-- opens the app they installed is on a phone that has never heard of them. Null means not
+-- yet. Private the same way hide_seen is: not in the column grant v49 gives the app for
+-- other people's profiles, so only your own row, through my_profile(), says it. Writing it
+-- is an edit of your own row, which "edit own profile" already allows.
+--
+-- Everybody already here when this is run has been using Quota without it, so they are
+-- counted as having seen it: the walkthrough is for people who are new. Only when the column
+-- is being added, so running this a second time does not sweep up the accounts made since.
+do $$
+begin
+  if not exists (select 1 from information_schema.columns
+                  where table_schema = 'public' and table_name = 'profiles' and column_name = 'tour_seen_at') then
+    alter table public.profiles add column tour_seen_at timestamptz;
+    update public.profiles set tour_seen_at = now();
+  end if;
+end $$;
+
+-- ============================================================
+-- v56 (moderation from the app): safe to run on an existing project, and safe to run twice.
+-- Deploy the `moderation` function and redeploy `notify`, `media` and `wheelday` after it.
+-- MODERATION.md says how it is used.
+--
+-- A report hides what it is about at once, from everybody but whoever posted it and the
+-- moderators. A moderator then keeps it up (it comes back, nothing else happens) or takes
+-- it down (it stays out of sight for good, the poster gets a strike and an email). Three
+-- strikes in six months, or one serious one, suspends the account: it can still sign in and
+-- look, but cannot post, story, comment or message until a moderator lifts it.
+--
+-- Hidden is not removed. While a report waits, the post still counts for its owner's day
+-- and streak; once it is taken down it counts for nothing, anywhere.
+-- ============================================================
+
+alter table public.posts    add column if not exists hidden_at timestamptz, add column if not exists removed_at timestamptz;
+alter table public.stories  add column if not exists hidden_at timestamptz, add column if not exists removed_at timestamptz;
+alter table public.comments add column if not exists hidden_at timestamptz, add column if not exists removed_at timestamptz;
+alter table public.messages add column if not exists hidden_at timestamptz, add column if not exists removed_at timestamptz;
+
+alter table public.profiles add column if not exists suspended_at timestamptz;
+alter table public.profiles add column if not exists suspended_by uuid references public.profiles on delete set null;
+
+alter table public.reports add column if not exists raw_reason text;
+alter table public.reports add column if not exists polished_reason text;
+alter table public.reports add column if not exists decided_by uuid references public.profiles on delete set null;
+alter table public.reports add column if not exists strike_no int;
+alter table public.reports add column if not exists suspended boolean not null default false;
+alter table public.reports add column if not exists email_sent_at timestamptz;
+alter table public.reports add column if not exists email_error text;
+alter table public.reports drop constraint if exists reports_resolution;
+alter table public.reports add constraint reports_resolution check (resolution is null or resolution in ('kept', 'removed'));
+create index if not exists reports_open on public.reports (what, thing_id) where resolved_at is null;
+create index if not exists reports_by_recent on public.reports (by_user, created_at desc);
+
+-- A strike is one take-down. Only take-downs make them, and only the last 180 days count.
+create table if not exists public.strikes (
+  id bigint generated always as identity primary key,
+  user_id uuid not null references public.profiles on delete cascade,
+  report_id bigint references public.reports on delete set null,
+  created_at timestamptz not null default now(),
+  created_by uuid references public.profiles on delete set null
+);
+create index if not exists strikes_user on public.strikes (user_id, created_at desc);
+alter table public.strikes enable row level security;
+drop policy if exists "moderators read strikes" on public.strikes;
+create policy "moderators read strikes" on public.strikes for select using ((select public.am_moderator()));
+
+-- Whether an account is suspended. Security definer because suspended_at is not in the
+-- column grant other people's profiles are read through (v49).
+create or replace function public.is_suspended(uid uuid) returns boolean
+language sql stable security definer set search_path = public as $$
+  select coalesce((select suspended_at is not null from public.profiles where id = uid), false);
+$$;
+revoke all on function public.is_suspended(uuid) from public, anon, authenticated;
+grant execute on function public.is_suspended(uuid) to authenticated;
+
+-- Who is acting as a moderator right now. Set, for the rest of one transaction, by the
+-- functions below and nothing else: there is no way to set it through the API. The guards
+-- read it to decide whether hidden_at, removed_at and a suspension may change.
+create or replace function public.moderating() returns boolean
+language sql stable set search_path = public as $$
+  select coalesce(current_setting('quota.moderating', true), '') = 'on' or public.via_service_role();
+$$;
+
+-- Your own post is yours to edit, but whether it is hidden or taken down is not.
+create or replace function public.moderation_guard() returns trigger
+language plpgsql set search_path = public as $$
+begin
+  if not public.moderating() then
+    new.hidden_at := old.hidden_at; new.removed_at := old.removed_at;
+  end if;
+  return new;
+end $$;
+drop trigger if exists posts_moderation_guard on public.posts;
+create trigger posts_moderation_guard before update on public.posts for each row execute function public.moderation_guard();
+drop trigger if exists stories_moderation_guard on public.stories;
+create trigger stories_moderation_guard before update on public.stories for each row execute function public.moderation_guard();
+drop trigger if exists comments_moderation_guard on public.comments;
+create trigger comments_moderation_guard before update on public.comments for each row execute function public.moderation_guard();
+drop trigger if exists messages_moderation_guard on public.messages;
+create trigger messages_moderation_guard before update on public.messages for each row execute function public.moderation_guard();
+-- Nor is coming out of a suspension. Nor, for that matter, going into one.
+create or replace function public.suspension_guard() returns trigger
+language plpgsql set search_path = public as $$
+begin
+  if not public.moderating() then
+    new.suspended_at := old.suspended_at; new.suspended_by := old.suspended_by;
+  end if;
+  return new;
+end $$;
+drop trigger if exists profiles_suspension_guard on public.profiles;
+create trigger profiles_suspension_guard before update on public.profiles for each row execute function public.suspension_guard();
+create or replace function public.suspension_insert_guard() returns trigger
+language plpgsql set search_path = public as $$
+begin
+  if not public.moderating() then new.suspended_at := null; new.suspended_by := null; end if;
+  return new;
+end $$;
+drop trigger if exists profiles_suspension_insert_guard on public.profiles;
+create trigger profiles_suspension_insert_guard before insert on public.profiles for each row execute function public.suspension_insert_guard();
+
+-- Who can see what. A hidden row is its owner's and the moderators' until somebody
+-- decides; a removed row is the moderators' alone. Everything else is as it was.
+-- Moderators reach a hidden or removed row because of what it is, not because they are in
+-- the group: the rest of the group's rows stay the group's.
+drop policy if exists "members see posts" on public.posts;
+create policy "members see posts" on public.posts for select
+  using ((removed_at is null and (hidden_at is null or user_id = auth.uid())
+          and (user_id = auth.uid() or public.is_member(group_id) or (on_profile and public.can_see_user(user_id))))
+      or ((hidden_at is not null or removed_at is not null) and (select public.am_moderator())));
+drop policy if exists "see stories from people you know" on public.stories;
+create policy "see stories from people you know" on public.stories for select
+  using ((removed_at is null and (hidden_at is null or user_id = auth.uid())
+          and public.can_see_user(user_id) and created_at > now() - interval '24 hours')
+      or ((hidden_at is not null or removed_at is not null) and (select public.am_moderator())));
+drop policy if exists "members see comments" on public.comments;
+create policy "members see comments" on public.comments for select
+  using ((removed_at is null and (hidden_at is null or user_id = auth.uid())
+          and public.is_member((select posts.group_id from public.posts where posts.id = comments.post_id)))
+      or ((hidden_at is not null or removed_at is not null) and (select public.am_moderator())));
+drop policy if exists "read the chats you are in" on public.messages;
+create policy "read the chats you are in" on public.messages for select
+  using ((removed_at is null and (hidden_at is null or user_id = auth.uid())
+          and ((group_id is not null and public.is_member(group_id)) or (a is not null and auth.uid() in (a, b))))
+      or ((hidden_at is not null or removed_at is not null) and (select public.am_moderator())));
+
+-- A suspended account makes nothing new. In the policies, not just the app.
+drop policy if exists "members post" on public.posts;
+create policy "members post" on public.posts for insert
+  with check (user_id = auth.uid() and public.is_member(group_id) and not public.is_suspended(auth.uid())
+    and (spin_id is null or exists (select 1 from public.spins s where s.id = posts.spin_id and s.user_id = auth.uid())));
+drop policy if exists "post your own stories" on public.stories;
+create policy "post your own stories" on public.stories for insert
+  with check (user_id = auth.uid() and not public.is_suspended(auth.uid()));
+drop policy if exists "members comment" on public.comments;
+create policy "members comment" on public.comments for insert
+  with check (user_id = auth.uid() and not public.is_suspended(auth.uid())
+    and public.is_member((select posts.group_id from public.posts where posts.id = comments.post_id)));
+drop policy if exists "say something where you can read" on public.messages;
+create policy "say something where you can read" on public.messages for insert
+  with check (user_id = auth.uid() and not public.is_suspended(auth.uid())
+    and ((group_id is not null and public.is_member(group_id))
+      or (a is not null and (auth.uid() = a or auth.uid() = b) and public.are_friends(a, b))));
+
+-- Files still in Supabase Storage (proof from before R2) are watched by moderators too.
+drop policy if exists "moderators watch reported files" on storage.objects;
+create policy "moderators watch reported files" on storage.objects for select
+  using (bucket_id in ('proof', 'stories') and (select public.am_moderator()));
+
+-- Moderators read reports. Nobody else does, still.
+drop policy if exists "moderators read reports" on public.reports;
+create policy "moderators read reports" on public.reports for select using ((select public.am_moderator()));
+
+-- Ten reports a day is plenty for anybody acting in good faith, and a ceiling on how much
+-- one person can hide by reporting it.
+create or replace function public.report_limit() returns trigger
+language plpgsql security definer set search_path = public as $$
+begin
+  if (select count(*) from public.reports where by_user = new.by_user and created_at > now() - interval '24 hours') >= 10 then
+    raise exception 'You''ve sent a lot of reports today. Try again tomorrow, or write to safety@hitquota.app.'
+      using errcode = 'P0001', hint = 'report_limit';
+  end if;
+  return new;
+end $$;
+drop trigger if exists reports_limit on public.reports;
+create trigger reports_limit before insert on public.reports for each row execute function public.report_limit();
+
+-- A report hides what it is about, straight away. Only something the reporter could
+-- actually see, and only if it belongs to whoever they say it does: the id in a report is
+-- the reporter's word, and a report must not be a way to hide anybody's post by number.
+create or replace function public.report_hide() returns trigger
+language plpgsql security definer set search_path = public as $$
+begin
+  if new.what = 'user' or new.thing_id is null then return new; end if;
+  perform set_config('quota.moderating', 'on', true);
+  if new.what = 'post' then
+    update public.posts p set hidden_at = coalesce(p.hidden_at, now())
+     where p.id = new.thing_id and p.user_id = new.user_id and p.removed_at is null
+       and (public.is_member(p.group_id) or (p.on_profile and public.can_see_user(p.user_id)));
+  elsif new.what = 'story' then
+    update public.stories s set hidden_at = coalesce(s.hidden_at, now())
+     where s.id = new.thing_id and s.user_id = new.user_id and s.removed_at is null and public.can_see_story(s.id);
+  elsif new.what = 'comment' then
+    update public.comments c set hidden_at = coalesce(c.hidden_at, now())
+     where c.id = new.thing_id and c.user_id = new.user_id and c.removed_at is null and public.can_see_comment(c.id);
+  elsif new.what = 'message' then
+    update public.messages m set hidden_at = coalesce(m.hidden_at, now())
+     where m.id = new.thing_id and m.user_id = new.user_id and m.removed_at is null and public.can_see_message(m.id);
+  end if;
+  perform set_config('quota.moderating', 'off', true);
+  return new;
+end $$;
+drop trigger if exists reports_hide on public.reports;
+create trigger reports_hide after insert on public.reports for each row execute function public.report_hide();
+-- Trigger functions are not something to call over the API. A trigger still fires whatever
+-- the grants say: EXECUTE is checked when the trigger is made, not each time it runs.
+revoke all on function public.report_hide() from public, anon, authenticated;
+revoke all on function public.report_limit() from public, anon, authenticated;
+revoke all on function public.moderation_guard() from public, anon, authenticated;
+revoke all on function public.suspension_guard() from public, anon, authenticated;
+revoke all on function public.suspension_insert_guard() from public, anon, authenticated;
+
+-- Active strikes: the last 180 days.
+create or replace function public.active_strikes(uid uuid) returns int
+language sql stable security definer set search_path = public as $$
+  select count(*)::int from public.strikes where user_id = uid and created_at > now() - interval '180 days';
+$$;
+revoke all on function public.active_strikes(uuid) from public, anon, authenticated;
+
+-- What a strike leads to. Kept apart so the rule is one place, and testable on its own:
+-- the first is a warning, the second a final warning, the third suspends. Serious skips
+-- the count. A self-harm report never strikes anybody.
+create or replace function public.strike_outcome(prior int, serious boolean, self_harm boolean,
+  out strike boolean, out strike_no int, out suspend boolean)
+language sql immutable as $$
+  select not self_harm,
+         case when self_harm then null else prior + 1 end,
+         (not self_harm) and (serious or prior + 1 >= 3);
+$$;
+revoke all on function public.strike_outcome(int, boolean, boolean) from public, anon, authenticated;
+alter function public.strike_outcome(int, boolean, boolean) set search_path = public;
+
+-- The row a report is about, as a moderator needs it: who made it, where, when, and what it
+-- said or showed. Reads the live row if it is still there and falls back on what the report
+-- kept, because a deleted post is still a report.
+create or replace function public.report_thing(r public.reports) returns jsonb
+language plpgsql stable security definer set search_path = public as $$
+declare out jsonb;
+begin
+  if r.what = 'post' then
+    select jsonb_build_object('owner', p.user_id, 'group_id', p.group_id, 'posted_at', p.created_at,
+             'caption', p.caption, 'metric', p.metric, 'amount', p.amount, 'challenge', p.challenge,
+             'path', p.video_path, 'store', p.video_store, 'hidden_at', p.hidden_at, 'removed_at', p.removed_at)
+      into out from public.posts p where p.id = r.thing_id;
+  elsif r.what = 'story' then
+    select jsonb_build_object('owner', s.user_id, 'group_id', null, 'posted_at', s.created_at, 'caption', coalesce(s.body, ''),
+             'kind', s.kind, 'path', s.media_path, 'store', s.media_store, 'hidden_at', s.hidden_at, 'removed_at', s.removed_at)
+      into out from public.stories s where s.id = r.thing_id;
+  elsif r.what = 'comment' then
+    select jsonb_build_object('owner', c.user_id, 'group_id', p.group_id, 'posted_at', c.created_at, 'caption', c.body,
+             'post_id', c.post_id, 'hidden_at', c.hidden_at, 'removed_at', c.removed_at)
+      into out from public.comments c left join public.posts p on p.id = c.post_id where c.id = r.thing_id;
+  elsif r.what = 'message' then
+    select jsonb_build_object('owner', m.user_id, 'group_id', m.group_id, 'posted_at', m.created_at, 'caption', m.body,
+             'hidden_at', m.hidden_at, 'removed_at', m.removed_at)
+      into out from public.messages m where m.id = r.thing_id;
+  end if;
+  return coalesce(out, jsonb_build_object('owner', r.user_id, 'group_id', r.group_id, 'posted_at', null,
+    'caption', r.body, 'path', r.media_path, 'gone', r.what <> 'user'));
+end $$;
+revoke all on function public.report_thing(public.reports) from public, anon, authenticated;
+
+-- What the Reports screen draws: one card per thing, with every open report on it folded in.
+-- Names, never emails. 'open' is oldest first, 'done' newest first.
+create or replace function public.mod_reports(status text default 'open') returns jsonb
+language plpgsql stable security definer set search_path = public as $$
+declare out jsonb;
+begin
+  if not public.am_moderator() then
+    raise exception 'only a moderator can see this' using errcode = '42501';
+  end if;
+  with base as (
+    select r.*, r.what || ':' || coalesce(r.thing_id::text, r.user_id::text) as k, public.report_thing(r) as t
+      from public.reports r
+     where case when status = 'done' then r.resolved_at is not null else r.resolved_at is null end
+  ), grouped as (
+    select b.k,
+           case when status = 'done' then b.resolved_at else null end as decided_at,
+           (array_agg(b.id order by b.created_at))[1] as id,
+           count(*)::int as n,
+           min(b.created_at) as first_at,
+           jsonb_agg(jsonb_build_object('id', b.id, 'reason', b.reason, 'details', b.details, 'at', b.created_at,
+             'name', coalesce(nullif(rp.display_name, ''), rp.username), 'username', rp.username) order by b.created_at) as reporters
+      from base b left join public.profiles rp on rp.id = b.by_user
+     group by b.k, case when status = 'done' then b.resolved_at else null end
+  ), cards as (
+    select g.*, r.what, r.thing_id, r.reason, r.details, r.body, r.media_path, r.resolution, r.resolved_at,
+           r.polished_reason, r.strike_no, r.suspended as did_suspend, r.email_sent_at, r.email_error,
+           r.t, coalesce((r.t->>'owner')::uuid, r.user_id) as owner,
+           coalesce((r.t->>'group_id')::bigint, r.group_id) as gid, r.decided_by
+      from grouped g join base r on r.id = g.id
+  )
+  select coalesce(jsonb_agg(jsonb_build_object(
+           'id', c.id, 'what', c.what, 'thing_id', c.thing_id, 'reason', c.reason, 'details', c.details,
+           'body', c.body, 'n', c.n, 'reported_at', c.first_at, 'reporters', c.reporters,
+           'poster_id', c.owner, 'poster_name', coalesce(nullif(po.display_name, ''), po.username),
+           'poster_username', po.username, 'poster_avatar', po.avatar_path,
+           'group_id', c.gid, 'group_name', gr.name,
+           'posted_at', c.t->'posted_at', 'caption', coalesce(c.t->>'caption', c.body), 'metric', c.t->>'metric',
+           'amount', c.t->'amount', 'challenge', c.t->>'challenge', 'kind', c.t->>'kind', 'post_id', c.t->'post_id',
+           'path', coalesce(c.t->>'path', c.media_path), 'store', c.t->>'store', 'gone', coalesce((c.t->>'gone')::boolean, false),
+           'hidden', c.t->>'hidden_at' is not null, 'removed', c.t->>'removed_at' is not null,
+           'strikes', public.active_strikes(c.owner), 'suspended', po.suspended_at is not null,
+           'resolution', c.resolution, 'resolved_at', c.resolved_at,
+           'decided_by_name', coalesce(nullif(dp.display_name, ''), dp.username),
+           'polished_reason', c.polished_reason, 'strike_no', c.strike_no, 'did_suspend', c.did_suspend,
+           'email_sent_at', c.email_sent_at, 'email_error', c.email_error)
+         order by c.sort), '[]'::jsonb)
+    into out
+    from (select cards.*, case when status = 'done' then -extract(epoch from cards.resolved_at)
+                               else extract(epoch from cards.first_at) end as sort
+            from cards order by sort limit 200) c
+    left join public.profiles po on po.id = c.owner
+    left join public.profiles dp on dp.id = c.decided_by
+    left join public.groups gr on gr.id = c.gid;
+  return out;
+end $$;
+revoke all on function public.mod_reports(text) from public, anon, authenticated;
+grant execute on function public.mod_reports(text) to authenticated;
+
+-- How many things are waiting, for the badge. Zero for anybody who is not a moderator.
+create or replace function public.mod_open_count() returns int
+language sql stable security definer set search_path = public as $$
+  select case when public.am_moderator()
+    then (select count(distinct what || ':' || coalesce(thing_id::text, user_id::text))::int
+            from public.reports where resolved_at is null)
+    else 0 end;
+$$;
+revoke all on function public.mod_open_count() from public, anon, authenticated;
+grant execute on function public.mod_open_count() to authenticated;
+
+-- The other moderators, by name, for "Only you and Justin can see this".
+create or replace function public.mod_names() returns text[]
+language sql stable security definer set search_path = public as $$
+  select case when public.am_moderator() then coalesce(array_agg(coalesce(nullif(p.display_name, ''), p.username) order by p.created_at), '{}')
+    else '{}' end
+    from public.moderators m join public.profiles p on p.id = m.user_id where m.user_id <> auth.uid();
+$$;
+revoke all on function public.mod_names() from public, anon, authenticated;
+grant execute on function public.mod_names() to authenticated;
+
+-- The decision, all of it in one transaction: every open report on the same thing closes
+-- together, the thing comes back or goes for good, the strike and any suspension are
+-- written, and who decided is recorded. Returns what the email needs.
+create or replace function public.moderate_report(p_report_id bigint, p_decision text, p_raw text default null,
+  p_polished text default null, p_serious boolean default false) returns jsonb
+language plpgsql security definer set search_path = public as $$
+declare
+  r public.reports;
+  t jsonb;
+  owner uuid;
+  gname text;
+  self_harm boolean;
+  v_strike boolean := false;
+  v_no int;
+  v_suspend boolean := false;
+  prior int;
+  -- The real time, not the transaction's: two decisions on one thing are two rows in Done.
+  v_now timestamptz := clock_timestamp();
+  ids bigint[];
+  reporters uuid[];
+  sid bigint;
+begin
+  if not public.am_moderator() then raise exception 'only a moderator can do this' using errcode = '42501'; end if;
+  if p_decision not in ('kept', 'removed') then raise exception 'decision must be kept or removed'; end if;
+  select * into r from public.reports where id = p_report_id for update;
+  if not found then raise exception 'no such report'; end if;
+  if r.resolved_at is not null then raise exception 'that report has already been decided' using errcode = 'P0001', hint = 'decided'; end if;
+
+  t := public.report_thing(r);
+  owner := coalesce((t->>'owner')::uuid, r.user_id);
+  select name into gname from public.groups where id = coalesce((t->>'group_id')::bigint, r.group_id);
+  self_harm := r.reason = 'self_harm';
+
+  -- Every open report on the same thing, decided once.
+  select array_agg(id), array_agg(distinct by_user) into ids, reporters
+    from public.reports
+   where resolved_at is null and what = r.what
+     and (case when r.what = 'user' then thing_id is null and user_id = r.user_id else thing_id = r.thing_id end);
+
+  perform set_config('quota.moderating', 'on', true);
+  if r.thing_id is not null then
+    if p_decision = 'kept' then
+      if r.what = 'post' then update public.posts set hidden_at = null where id = r.thing_id and removed_at is null;
+      elsif r.what = 'story' then update public.stories set hidden_at = null where id = r.thing_id and removed_at is null;
+      elsif r.what = 'comment' then update public.comments set hidden_at = null where id = r.thing_id and removed_at is null;
+      elsif r.what = 'message' then update public.messages set hidden_at = null where id = r.thing_id and removed_at is null;
+      end if;
+    else
+      if r.what = 'post' then update public.posts set removed_at = coalesce(removed_at, now()), hidden_at = coalesce(hidden_at, now()) where id = r.thing_id;
+      elsif r.what = 'story' then update public.stories set removed_at = coalesce(removed_at, now()), hidden_at = coalesce(hidden_at, now()) where id = r.thing_id;
+      elsif r.what = 'comment' then update public.comments set removed_at = coalesce(removed_at, now()), hidden_at = coalesce(hidden_at, now()) where id = r.thing_id;
+      elsif r.what = 'message' then update public.messages set removed_at = coalesce(removed_at, now()), hidden_at = coalesce(hidden_at, now()) where id = r.thing_id;
+      end if;
+    end if;
+  end if;
+
+  if p_decision = 'removed' then
+    prior := public.active_strikes(owner);
+    select x.strike, x.strike_no, x.suspend into v_strike, v_no, v_suspend
+      from public.strike_outcome(prior, coalesce(p_serious, false), self_harm) x;
+    if v_strike then
+      insert into public.strikes (user_id, report_id, created_by) values (owner, r.id, auth.uid()) returning id into sid;
+    end if;
+    if v_suspend then
+      update public.profiles set suspended_at = coalesce(suspended_at, now()), suspended_by = auth.uid() where id = owner;
+    end if;
+  end if;
+
+  update public.reports
+     set resolved_at = v_now, resolution = p_decision, decided_by = auth.uid(),
+         raw_reason = case when p_decision = 'removed' then nullif(trim(coalesce(p_raw, '')), '') end,
+         polished_reason = case when p_decision = 'removed' then nullif(trim(coalesce(p_polished, '')), '') end,
+         strike_no = v_no,
+         suspended = v_suspend
+   where id = any (ids);
+  perform set_config('quota.moderating', 'off', true);
+
+  return jsonb_build_object('report_id', r.id, 'report_ids', to_jsonb(ids), 'decision', p_decision,
+    'what', r.what, 'thing_id', r.thing_id, 'poster_id', owner, 'group_name', gname,
+    'posted_at', t->'posted_at', 'self_harm', self_harm,
+    'strike_no', v_no, 'suspended', v_suspend,
+    'reporters', to_jsonb(reporters));
+end $$;
+revoke all on function public.moderate_report(bigint, text, text, text, boolean) from public, anon, authenticated;
+grant execute on function public.moderate_report(bigint, text, text, text, boolean) to authenticated;
+
+create or replace function public.lift_suspension(p_user uuid) returns void
+language plpgsql security definer set search_path = public as $$
+begin
+  if not public.am_moderator() then raise exception 'only a moderator can do this' using errcode = '42501'; end if;
+  perform set_config('quota.moderating', 'on', true);
+  update public.profiles set suspended_at = null, suspended_by = null where id = p_user;
+  perform set_config('quota.moderating', 'off', true);
+end $$;
+revoke all on function public.lift_suspension(uuid) from public, anon, authenticated;
+grant execute on function public.lift_suspension(uuid) to authenticated;
+
+-- A post waiting on a decision is hidden from the group, but it still counts for its owner's
+-- day and streak, and the group counts days too. So the group gets the numbers and nothing
+-- else: no file, no caption, only what the totals are made of.
+create or replace function public.held_posts()
+returns table (id bigint, group_id bigint, user_id uuid, day date, metric text, amount int, spin_id bigint, challenge text, created_at timestamptz)
+language sql stable security definer set search_path = public as $$
+  select p.id, p.group_id, p.user_id, p.day, p.metric, p.amount, p.spin_id, p.challenge, p.created_at
+    from public.posts p
+   where p.hidden_at is not null and p.removed_at is null and p.user_id <> auth.uid() and public.is_member(p.group_id);
+$$;
+revoke all on function public.held_posts() from public, anon, authenticated;
+grant execute on function public.held_posts() to authenticated;
+
+-- Taken down counts for nothing: not the evening reminder, not a challenge's days, not the
+-- numbers page. These are the same functions as before with that one line added.
+create or replace function public.challenge_day_count(p_spin bigint, p_today date)
+returns int language sql stable set search_path = public as $$
+  with s as (
+    select sp.id, sp.user_id, sp.cycle, w.every_days, w.starts_on, g.quotas
+      from public.spins sp
+      join public.wheels w on w.id = sp.wheel_id
+      join public.groups g on g.id = w.group_id
+     where sp.id = p_spin
+  ), span as (
+    select s.*, (s.starts_on + (s.cycle * s.every_days))::date as c0,
+                least((s.starts_on + ((s.cycle + 1) * s.every_days - 1))::date, p_today) as c1
+      from s
+  ), d as (
+    select span.*, gs::date as day
+      from span, lateral generate_series(span.c0, span.c1, interval '1 day') gs
+     where span.c1 >= span.c0
+  )
+  select count(*)::int from d
+   where jsonb_array_length(coalesce(d.quotas, '[]'::jsonb)) > 0
+     and not exists (
+       select 1 from jsonb_array_elements(d.quotas) q
+        where coalesce((
+                select sum(po.amount) from public.posts po
+                 where po.spin_id = d.id and po.user_id = d.user_id and po.day = d.day
+                   and po.metric = q->>'metric' and po.removed_at is null
+                   and not exists (select 1 from public.flags f where f.post_id = po.id and f.outcome = 'upheld')
+              ), 0) < (q->>'target')::numeric);
+$$;
+revoke all on function public.challenge_day_count(bigint, date) from public, anon, authenticated;
+
+create or replace function public.notices_due_now()
+returns table (user_id uuid, kind text, hours int, group_name text, others int, mates int,
+               line text, done int, needs int)
+language sql security definer set search_path = public as $$
+  with folk as (
+    select p.id, coalesce(nullif(p.tz, ''), 'UTC') as zone, p.created_at
+      from public.profiles p
+     where coalesce(nullif(p.tz, ''), 'UTC') in (select name from pg_timezone_names)
+       and exists (select 1 from public.group_members gm where gm.user_id = p.id)
+  ), whenIs as (
+    select id, zone, created_at,
+           (now() at time zone zone)::date as day,
+           extract(hour from (now() at time zone zone))::int as hr
+      from folk
+  ), plan as (
+    select w.*,
+           public.slot_hour(w.id, w.day) as slot,
+           public.lastcall_hour(public.slot_hour(w.id, w.day)) as lc,
+           (w.created_at < now() - interval '3 days'
+            and not exists (select 1 from public.posts po
+                             where po.user_id = w.id and po.day > w.day - 3 and po.removed_at is null)) as lapsed
+      from whenIs w
+  ), short as (
+    select pl.id as uid, pl.day, g.id as gid, g.name as gname,
+           q->>'metric' as metric,
+           ((q->>'target')::numeric - coalesce((
+              select sum(po.amount) from public.posts po
+               where po.group_id = g.id and po.user_id = pl.id and po.day = pl.day
+                 and po.metric = q->>'metric' and po.removed_at is null
+                 and not exists (select 1 from public.flags f where f.post_id = po.id and f.outcome = 'upheld')
+            ), 0))::bigint as owed
+      from plan pl
+      join public.group_members gm on gm.user_id = pl.id
+      join public.groups g on g.id = gm.group_id
+      cross join lateral jsonb_array_elements(coalesce(g.quotas, '[]'::jsonb)) q
+     where (g.active_days is null or array_length(g.active_days, 1) is null
+            or extract(dow from pl.day)::int = any (g.active_days))
+  ), behind as (
+    select uid, day, string_agg(distinct owed::text || ' ' || metric, ', ') as line
+      from short where owed > 0 group by uid, day
+  ), closing as (
+    select pl.id as uid, pl.day, w.name as wname,
+           public.challenge_day_count(sp.id, pl.day) as done,
+           public.challenge_required(sp.id) as needs
+      from plan pl
+      join public.group_members gm on gm.user_id = pl.id
+      join public.wheels w on w.group_id = gm.group_id and w.active
+      join public.spins sp on sp.wheel_id = w.id and sp.user_id = pl.id
+                          and sp.cycle = public.wheel_cycle(w, pl.day)
+     where not sp.sat_out
+       and (w.starts_on + ((sp.cycle + 1) * w.every_days - 1))::date = pl.day
+  ), closingNow as (
+    select distinct on (uid) uid, day, wname, done, needs
+      from closing where done < needs order by uid, needs - done desc, wname
+  ), want as (
+    select id, day, 'lapsed'::text as kind, 0 as hours from plan where hr = slot and lapsed
+    union all
+    select id, day, 'open'::text, 24 - slot from plan where hr = slot and not lapsed
+    union all
+    select pl.id, pl.day, 'challenge'::text, 24 - pl.hr from plan pl
+      join closingNow c on c.uid = pl.id where pl.hr = pl.lc and not pl.lapsed
+    union all
+    select pl.id, pl.day, 'lastcall'::text, 24 - pl.hr from plan pl
+      join behind b on b.uid = pl.id
+     where pl.hr = pl.lc and not pl.lapsed
+       and not exists (select 1 from closingNow c where c.uid = pl.id)
+  ), pick as (
+    select w.id, w.day, w.kind, w.hours, x.gname, x.others, x.mates,
+           b.line, c.done, c.needs, c.wname
+      from want w
+      left join behind b on b.uid = w.id and b.day = w.day
+      left join closingNow c on c.uid = w.id and c.day = w.day
+      left join lateral (
+        select g.name as gname,
+               count(*) filter (where exists (
+                 select 1 from public.posts po
+                  where po.group_id = g.id and po.user_id = gm2.user_id and po.day = w.day and po.removed_at is null)) as others,
+               count(*) as mates
+          from public.group_members gm
+          join public.groups g on g.id = gm.group_id
+          join public.group_members gm2 on gm2.group_id = g.id and gm2.user_id <> w.id
+         where gm.user_id = w.id
+         group by g.id, g.name
+         order by 2 desc, g.id
+         limit 1
+      ) x on true
+  ), claimed as (
+    insert into public.day_reminders (user_id, day, kind)
+    select id, day, kind from pick
+    on conflict do nothing
+    returning day_reminders.user_id as uid, day_reminders.kind as k
+  )
+  select p.id, p.kind, p.hours,
+         coalesce(nullif(p.wname, ''), p.gname, ''), coalesce(p.others, 0)::int, coalesce(p.mates, 0)::int,
+         coalesce(p.line, ''), coalesce(p.done, 0)::int, coalesce(p.needs, 0)::int
+    from pick p join claimed c on c.uid = p.id and c.k = p.kind;
+$$;
+revoke all on function public.notices_due_now() from public, anon, authenticated;
+grant execute on function public.notices_due_now() to service_role;
+
+create or replace function public.quota_numbers(p_since timestamptz default null)
+returns jsonb language plpgsql stable security definer set search_path = public as $$
+declare since timestamptz := p_since;
+begin
+  if since is null or since > now() or since < now() - interval '36 hours' then
+    since := date_trunc('day', now());
+  end if;
+  return jsonb_build_object(
+    'posts_total',    (select count(*) from public.posts where removed_at is null),
+    'posts_today',    (select count(*) from public.posts where created_at >= since and removed_at is null),
+    'posters_today',  (select count(distinct user_id) from public.posts where created_at >= since and removed_at is null),
+    'users_total',    (select count(*) from public.profiles),
+    'users_new_today',(select count(*) from public.profiles where created_at >= since),
+    'active_today',   (select count(*) from public.last_seen where at >= since),
+    'active_now',     (select count(*) from public.last_seen where at >= now() - interval '5 minutes'),
+    'at', now());
+end $$;
+revoke all on function public.quota_numbers(timestamptz) from public;
+grant execute on function public.quota_numbers(timestamptz) to anon, authenticated;
+
+-- The dashboard view, unchanged, recreated here so it is known to still build on top of the
+-- new columns. Settings → Reports in the app is the way in now; this stays for the SQL editor.
+drop view if exists private.open_reports;
+create view private.open_reports as
+  select r.id, now() - r.created_at as waiting, r.what, r.reason, r.details,
+         who.username as reported, who.email as reported_email, r.user_id as reported_id,
+         r.body, r.media_path, r.thing_id, g.name as group_name,
+         by_.username as reported_by, r.created_at
+    from public.reports r
+    left join private.people who on who.id = r.user_id
+    left join private.people by_ on by_.id = r.by_user
+    left join public.groups g on g.id = r.group_id
+   where r.resolved_at is null
+   order by r.created_at;
+
+-- ============================================================
+-- v57 (moderation, three follow-ups): safe to run on an existing project, and safe to run
+-- twice. Redeploy `moderation` after it (the email dates).
+--
+-- A moderator has a name of their own, which is what the Reports screen calls them: "Only
+-- you and Justin can see this", and who decided something on Done. A display name is
+-- whatever somebody picked for their posts, which is not the same thing.
+--
+-- And something under review can't be deleted by whoever posted it until it is decided: a
+-- report has to be judged on what was posted, and a delete was a way to make the evidence
+-- go away. Decided either way, the usual rules are back.
+-- ============================================================
+
+alter table public.moderators add column if not exists name text;
+update public.moderators m set name = 'Ari'
+  from public.profiles p where p.id = m.user_id and p.username = 'amarants' and m.name is distinct from 'Ari';
+update public.moderators m set name = 'Justin'
+  from public.profiles p where p.id = m.user_id and p.username = 'jsmith' and m.name is distinct from 'Justin';
+
+create or replace function public.mod_names() returns text[]
+language sql stable security definer set search_path = public as $$
+  select case when public.am_moderator()
+    then coalesce(array_agg(coalesce(nullif(m.name, ''), nullif(p.display_name, ''), p.username) order by p.created_at), '{}')
+    else '{}' end
+    from public.moderators m join public.profiles p on p.id = m.user_id where m.user_id <> auth.uid();
+$$;
+revoke all on function public.mod_names() from public, anon, authenticated;
+grant execute on function public.mod_names() to authenticated;
+
+create or replace function public.mod_reports(status text default 'open') returns jsonb
+language plpgsql stable security definer set search_path = public as $$
+declare out jsonb;
+begin
+  if not public.am_moderator() then
+    raise exception 'only a moderator can see this' using errcode = '42501';
+  end if;
+  with base as (
+    select r.*, r.what || ':' || coalesce(r.thing_id::text, r.user_id::text) as k, public.report_thing(r) as t
+      from public.reports r
+     where case when status = 'done' then r.resolved_at is not null else r.resolved_at is null end
+  ), grouped as (
+    select b.k,
+           case when status = 'done' then b.resolved_at else null end as decided_at,
+           (array_agg(b.id order by b.created_at))[1] as id,
+           count(*)::int as n,
+           min(b.created_at) as first_at,
+           jsonb_agg(jsonb_build_object('id', b.id, 'reason', b.reason, 'details', b.details, 'at', b.created_at,
+             'name', coalesce(nullif(rp.display_name, ''), rp.username), 'username', rp.username) order by b.created_at) as reporters
+      from base b left join public.profiles rp on rp.id = b.by_user
+     group by b.k, case when status = 'done' then b.resolved_at else null end
+  ), cards as (
+    select g.*, r.what, r.thing_id, r.reason, r.details, r.body, r.media_path, r.resolution, r.resolved_at,
+           r.polished_reason, r.strike_no, r.suspended as did_suspend, r.email_sent_at, r.email_error,
+           r.t, coalesce((r.t->>'owner')::uuid, r.user_id) as owner,
+           coalesce((r.t->>'group_id')::bigint, r.group_id) as gid, r.decided_by
+      from grouped g join base r on r.id = g.id
+  )
+  select coalesce(jsonb_agg(jsonb_build_object(
+           'id', c.id, 'what', c.what, 'thing_id', c.thing_id, 'reason', c.reason, 'details', c.details,
+           'body', c.body, 'n', c.n, 'reported_at', c.first_at, 'reporters', c.reporters,
+           'poster_id', c.owner, 'poster_name', coalesce(nullif(po.display_name, ''), po.username),
+           'poster_username', po.username, 'poster_avatar', po.avatar_path,
+           'group_id', c.gid, 'group_name', gr.name,
+           'posted_at', c.t->'posted_at', 'caption', coalesce(c.t->>'caption', c.body), 'metric', c.t->>'metric',
+           'amount', c.t->'amount', 'challenge', c.t->>'challenge', 'kind', c.t->>'kind', 'post_id', c.t->'post_id',
+           'path', coalesce(c.t->>'path', c.media_path), 'store', c.t->>'store', 'gone', coalesce((c.t->>'gone')::boolean, false),
+           'hidden', c.t->>'hidden_at' is not null, 'removed', c.t->>'removed_at' is not null,
+           'strikes', public.active_strikes(c.owner), 'suspended', po.suspended_at is not null,
+           'resolution', c.resolution, 'resolved_at', c.resolved_at,
+           'decided_by_name', coalesce(nullif(dm.name, ''), nullif(dp.display_name, ''), dp.username),
+           'polished_reason', c.polished_reason, 'strike_no', c.strike_no, 'did_suspend', c.did_suspend,
+           'email_sent_at', c.email_sent_at, 'email_error', c.email_error)
+         order by c.sort), '[]'::jsonb)
+    into out
+    from (select cards.*, case when status = 'done' then -extract(epoch from cards.resolved_at)
+                               else extract(epoch from cards.first_at) end as sort
+            from cards order by sort limit 200) c
+    left join public.profiles po on po.id = c.owner
+    left join public.profiles dp on dp.id = c.decided_by
+    left join public.moderators dm on dm.user_id = c.decided_by
+    left join public.groups gr on gr.id = c.gid;
+  return out;
+end $$;
+revoke all on function public.mod_reports(text) from public, anon, authenticated;
+grant execute on function public.mod_reports(text) to authenticated;
+
+-- Whether something has a report still waiting on it. Security definer because nobody but a
+-- moderator can read reports; the answer is only ever yes or no.
+create or replace function public.under_review(p_what text, p_id bigint) returns boolean
+language sql stable security definer set search_path = public as $$
+  select exists (select 1 from public.reports r where r.what = p_what and r.thing_id = p_id and r.resolved_at is null);
+$$;
+revoke all on function public.under_review(text, bigint) from public, anon, authenticated;
+grant execute on function public.under_review(text, bigint) to authenticated;
+
+-- The delete policies, each with the one condition added. hidden_at is checked first so the
+-- report lookup only runs for the rare row that is hidden at all.
+drop policy if exists "delete own posts" on public.posts;
+create policy "delete own posts" on public.posts for delete
+  using (user_id = auth.uid() and not (hidden_at is not null and public.under_review('post', id)));
+drop policy if exists "the group's maker removes posts" on public.posts;
+create policy "the group's maker removes posts" on public.posts for delete
+  using (exists (select 1 from public.groups g where g.id = posts.group_id and g.created_by = auth.uid())
+    and not (hidden_at is not null and public.under_review('post', id)));
+drop policy if exists "take down your own story" on public.stories;
+create policy "take down your own story" on public.stories for delete
+  using (user_id = auth.uid() and not (hidden_at is not null and public.under_review('story', id)));
+drop policy if exists "delete own comments" on public.comments;
+create policy "delete own comments" on public.comments for delete
+  using (user_id = auth.uid() and not (hidden_at is not null and public.under_review('comment', id)));
+drop policy if exists "take back your own message" on public.messages;
+create policy "take back your own message" on public.messages for delete
+  using (user_id = auth.uid() and not (hidden_at is not null and public.under_review('message', id)));
+
+-- ============================================================
+-- v58 (a report outlives what it is about): safe to run on an existing project, and safe to
+-- run twice. Redeploy `moderation` after it.
+--
+-- Deleting a post deletes the comments under it, and a reply goes with the comment it
+-- answers. That is left as it is. A report has no key to what it is about, so it is never
+-- deleted along with it: it stays open, and the Reports screen shows the copy it saved.
+-- Taking it down still strikes, emails and thanks the reporter; there is just no row left
+-- to remove.
+--
+-- So the copy has to be worth keeping. It used to be whatever the reporter's app said was
+-- on screen; now the database takes it from the row itself as the report goes in, when the
+-- row is there and belongs to whoever is being reported.
+-- ============================================================
+
+alter table public.reports add column if not exists media_store text;
+alter table public.reports add column if not exists thing_posted_at timestamptz;
+
+create or replace function public.report_snapshot() returns trigger
+language plpgsql security definer set search_path = public as $$
+declare t record;
+begin
+  if new.what = 'user' or new.thing_id is null then return new; end if;
+  if new.what = 'post' then
+    select p.user_id, p.group_id, p.created_at, p.caption as body, p.video_path as path, p.video_store as store
+      into t from public.posts p where p.id = new.thing_id;
+  elsif new.what = 'story' then
+    select s.user_id, null::bigint as group_id, s.created_at, coalesce(s.body, '') as body, s.media_path as path, s.media_store as store
+      into t from public.stories s where s.id = new.thing_id;
+  elsif new.what = 'comment' then
+    select c.user_id, p.group_id, c.created_at, c.body, null::text as path, null::text as store
+      into t from public.comments c left join public.posts p on p.id = c.post_id where c.id = new.thing_id;
+  elsif new.what = 'message' then
+    select m.user_id, m.group_id, m.created_at, m.body, null::text as path, null::text as store
+      into t from public.messages m where m.id = new.thing_id;
+  end if;
+  if t.user_id is not null and t.user_id = new.user_id then
+    new.body := left(coalesce(t.body, ''), 1000);
+    new.media_path := t.path;
+    new.media_store := t.store;
+    new.thing_posted_at := t.created_at;
+    new.group_id := coalesce(t.group_id, new.group_id);
+  end if;
+  return new;
+end $$;
+drop trigger if exists reports_snapshot on public.reports;
+create trigger reports_snapshot before insert on public.reports for each row execute function public.report_snapshot();
+revoke all on function public.report_snapshot() from public, anon, authenticated;
+
+create or replace function public.report_thing(r public.reports) returns jsonb
+language plpgsql stable security definer set search_path = public as $$
+declare out jsonb;
+begin
+  if r.what = 'post' then
+    select jsonb_build_object('owner', p.user_id, 'group_id', p.group_id, 'posted_at', p.created_at,
+             'caption', p.caption, 'metric', p.metric, 'amount', p.amount, 'challenge', p.challenge,
+             'path', p.video_path, 'store', p.video_store, 'hidden_at', p.hidden_at, 'removed_at', p.removed_at)
+      into out from public.posts p where p.id = r.thing_id;
+  elsif r.what = 'story' then
+    select jsonb_build_object('owner', s.user_id, 'group_id', null, 'posted_at', s.created_at, 'caption', coalesce(s.body, ''),
+             'kind', s.kind, 'path', s.media_path, 'store', s.media_store, 'hidden_at', s.hidden_at, 'removed_at', s.removed_at)
+      into out from public.stories s where s.id = r.thing_id;
+  elsif r.what = 'comment' then
+    select jsonb_build_object('owner', c.user_id, 'group_id', p.group_id, 'posted_at', c.created_at, 'caption', c.body,
+             'post_id', c.post_id, 'hidden_at', c.hidden_at, 'removed_at', c.removed_at)
+      into out from public.comments c left join public.posts p on p.id = c.post_id where c.id = r.thing_id;
+  elsif r.what = 'message' then
+    select jsonb_build_object('owner', m.user_id, 'group_id', m.group_id, 'posted_at', m.created_at, 'caption', m.body,
+             'hidden_at', m.hidden_at, 'removed_at', m.removed_at)
+      into out from public.messages m where m.id = r.thing_id;
+  end if;
+  -- Gone (deleted, or taken with the post it was under): the copy the report saved.
+  return coalesce(out, jsonb_build_object('owner', r.user_id, 'group_id', r.group_id, 'posted_at', r.thing_posted_at,
+    'caption', r.body, 'path', r.media_path, 'store', r.media_store, 'gone', r.what <> 'user'));
+end $$;
+revoke all on function public.report_thing(public.reports) from public, anon, authenticated;
+
+-- ============================================================
+-- v59 (a report outlives its reporter too): safe to run on an existing project, and safe to
+-- run twice. No redeploy needed.
+--
+-- Deleting an account used to delete the reports it had filed. Whatever they were about
+-- stayed hidden from its group, with no card left for anybody to decide. Now the report keeps
+-- going without a reporter: by_user is let go of rather than taking the report with it,
+-- Reports says "Reporter deleted their account" where the name would be, and the decision
+-- thanks nobody. Filing still needs a live account (the insert policy is unchanged: by_user
+-- has to be you), so the ten-a-day limit counts exactly what it counted before.
+-- ============================================================
+
+alter table public.reports alter column by_user drop not null;
+alter table public.reports drop constraint if exists reports_by_user_fkey;
+alter table public.reports add constraint reports_by_user_fkey
+  foreign key (by_user) references public.profiles on delete set null;
+
+create or replace function public.moderate_report(p_report_id bigint, p_decision text, p_raw text default null,
+  p_polished text default null, p_serious boolean default false) returns jsonb
+language plpgsql security definer set search_path = public as $$
+declare
+  r public.reports;
+  t jsonb;
+  owner uuid;
+  gname text;
+  self_harm boolean;
+  v_strike boolean := false;
+  v_no int;
+  v_suspend boolean := false;
+  prior int;
+  -- The real time, not the transaction's: two decisions on one thing are two rows in Done.
+  v_now timestamptz := clock_timestamp();
+  ids bigint[];
+  reporters uuid[];
+  sid bigint;
+begin
+  if not public.am_moderator() then raise exception 'only a moderator can do this' using errcode = '42501'; end if;
+  if p_decision not in ('kept', 'removed') then raise exception 'decision must be kept or removed'; end if;
+  select * into r from public.reports where id = p_report_id for update;
+  if not found then raise exception 'no such report'; end if;
+  if r.resolved_at is not null then raise exception 'that report has already been decided' using errcode = 'P0001', hint = 'decided'; end if;
+
+  t := public.report_thing(r);
+  owner := coalesce((t->>'owner')::uuid, r.user_id);
+  select name into gname from public.groups where id = coalesce((t->>'group_id')::bigint, r.group_id);
+  self_harm := r.reason = 'self_harm';
+
+  -- Every open report on the same thing, decided once.
+  -- Who to thank: everybody who reported it and still has an account. A report whose
+  -- reporter has since deleted theirs is decided like any other, and thanks nobody.
+  select array_agg(id), coalesce(array_agg(distinct by_user) filter (where by_user is not null), '{}') into ids, reporters
+    from public.reports
+   where resolved_at is null and what = r.what
+     and (case when r.what = 'user' then thing_id is null and user_id = r.user_id else thing_id = r.thing_id end);
+
+  perform set_config('quota.moderating', 'on', true);
+  if r.thing_id is not null then
+    if p_decision = 'kept' then
+      if r.what = 'post' then update public.posts set hidden_at = null where id = r.thing_id and removed_at is null;
+      elsif r.what = 'story' then update public.stories set hidden_at = null where id = r.thing_id and removed_at is null;
+      elsif r.what = 'comment' then update public.comments set hidden_at = null where id = r.thing_id and removed_at is null;
+      elsif r.what = 'message' then update public.messages set hidden_at = null where id = r.thing_id and removed_at is null;
+      end if;
+    else
+      if r.what = 'post' then update public.posts set removed_at = coalesce(removed_at, now()), hidden_at = coalesce(hidden_at, now()) where id = r.thing_id;
+      elsif r.what = 'story' then update public.stories set removed_at = coalesce(removed_at, now()), hidden_at = coalesce(hidden_at, now()) where id = r.thing_id;
+      elsif r.what = 'comment' then update public.comments set removed_at = coalesce(removed_at, now()), hidden_at = coalesce(hidden_at, now()) where id = r.thing_id;
+      elsif r.what = 'message' then update public.messages set removed_at = coalesce(removed_at, now()), hidden_at = coalesce(hidden_at, now()) where id = r.thing_id;
+      end if;
+    end if;
+  end if;
+
+  if p_decision = 'removed' then
+    prior := public.active_strikes(owner);
+    select x.strike, x.strike_no, x.suspend into v_strike, v_no, v_suspend
+      from public.strike_outcome(prior, coalesce(p_serious, false), self_harm) x;
+    if v_strike then
+      insert into public.strikes (user_id, report_id, created_by) values (owner, r.id, auth.uid()) returning id into sid;
+    end if;
+    if v_suspend then
+      update public.profiles set suspended_at = coalesce(suspended_at, now()), suspended_by = auth.uid() where id = owner;
+    end if;
+  end if;
+
+  update public.reports
+     set resolved_at = v_now, resolution = p_decision, decided_by = auth.uid(),
+         raw_reason = case when p_decision = 'removed' then nullif(trim(coalesce(p_raw, '')), '') end,
+         polished_reason = case when p_decision = 'removed' then nullif(trim(coalesce(p_polished, '')), '') end,
+         strike_no = v_no,
+         suspended = v_suspend
+   where id = any (ids);
+  perform set_config('quota.moderating', 'off', true);
+
+  return jsonb_build_object('report_id', r.id, 'report_ids', to_jsonb(ids), 'decision', p_decision,
+    'what', r.what, 'thing_id', r.thing_id, 'poster_id', owner, 'group_name', gname,
+    'posted_at', t->'posted_at', 'self_harm', self_harm,
+    'strike_no', v_no, 'suspended', v_suspend,
+    'reporters', to_jsonb(reporters));
+end $$;
+revoke all on function public.moderate_report(bigint, text, text, text, boolean) from public, anon, authenticated;
+grant execute on function public.moderate_report(bigint, text, text, text, boolean) to authenticated;
+
+-- ============================================================
+-- v60 (how often: days a week, a monthly total, a yearly total): safe to run on an existing
+-- project, and safe to run twice. Run it BEFORE the app that uses it goes out, then redeploy
+-- `notify` and `wheelday` (paste their bundled.ts, or deploy with the CLI).
+--
+-- A group could already be every day or only on certain days (v13). Now there are five:
+--
+--   daily    every day, as it always was
+--   days     only on the days in active_days; any other day leaves a streak alone
+--   weekly   any per_week days (1 to 6) of each Monday-to-Sunday week. The quota is per day,
+--            and a week counts once it has that many days that met it
+--   monthly  the quota is a total for the calendar month: every post's amount adds up
+--   yearly   the same, for the calendar year
+--
+-- Streaks are still worked out on the phone, from posts; nothing here stores one. What the
+-- server has to know is when to nag, and that is what changes below: a week is only chased
+-- once the days left in it are only just enough, and a month or a year never daily, just
+-- once in its last three days if the total is still short.
+-- ============================================================
+
+alter table public.groups add column if not exists schedule text not null default 'daily';
+alter table public.groups add column if not exists per_week smallint;
+alter table public.groups drop constraint if exists groups_schedule_known;
+alter table public.groups add constraint groups_schedule_known
+  check (schedule in ('daily', 'days', 'weekly', 'monthly', 'yearly'));
+-- Only a week has a number of days, and it is never all seven: that is every day.
+alter table public.groups drop constraint if exists groups_per_week_sane;
+alter table public.groups add constraint groups_per_week_sane
+  check ((per_week is null or per_week between 1 and 6) and (schedule <> 'weekly' or per_week is not null));
+
+-- Every group that already has fewer than seven days set has always meant "only on certain
+-- days", and is called that now. Only a group still on the default is touched, so running
+-- this twice changes nothing, and neither does a group somebody has since set to a week.
+update public.groups set schedule = 'days'
+ where schedule = 'daily' and coalesce(array_length(active_days, 1), 0) between 1 and 6;
+
+-- The stretch a day falls in, named by its first and last days. A week is ISO, Monday to
+-- Sunday, which is how the app draws one. Cast to timestamp rather than left to become a
+-- timestamptz, so the answer cannot depend on the session's time zone.
+create or replace function public.period_start(p_schedule text, p_day date) returns date
+language sql immutable set search_path = public as $$
+  select case p_schedule
+    when 'weekly' then date_trunc('week', p_day::timestamp)::date
+    when 'monthly' then date_trunc('month', p_day::timestamp)::date
+    when 'yearly' then date_trunc('year', p_day::timestamp)::date
+    else p_day end;
+$$;
+create or replace function public.period_end(p_schedule text, p_day date) returns date
+language sql immutable set search_path = public as $$
+  select case p_schedule
+    when 'weekly' then (date_trunc('week', p_day::timestamp) + interval '6 days')::date
+    when 'monthly' then (date_trunc('month', p_day::timestamp) + interval '1 month' - interval '1 day')::date
+    when 'yearly' then (date_trunc('year', p_day::timestamp) + interval '1 year' - interval '1 day')::date
+    else p_day end;
+$$;
+
+-- What somebody has put in towards one metric between two days. A post the group voided,
+-- or one taken down, never counted, exactly as the app leaves it out.
+create or replace function public.done_between(p_group bigint, p_user uuid, p_metric text, p_from date, p_to date)
+returns numeric language sql stable set search_path = public as $$
+  select coalesce(sum(po.amount), 0) from public.posts po
+   where po.group_id = p_group and po.user_id = p_user and po.metric = p_metric
+     and po.day between p_from and p_to and po.removed_at is null
+     and not exists (select 1 from public.flags f where f.post_id = po.id and f.outcome = 'upheld');
+$$;
+
+-- The days of a week before p_day on which the whole daily quota was met.
+create or replace function public.week_hits_before(p_group bigint, p_user uuid, p_day date)
+returns int language sql stable set search_path = public as $$
+  select count(*)::int
+    from public.groups g, generate_series(public.period_start('weekly', p_day), p_day - 1, interval '1 day') d
+   where g.id = p_group and jsonb_array_length(coalesce(g.quotas, '[]'::jsonb)) > 0
+     and not exists (select 1 from jsonb_array_elements(g.quotas) q
+                      where public.done_between(p_group, p_user, q->>'metric', d::date, d::date) < (q->>'target')::numeric);
+$$;
+
+-- Whether today is a day this group needs something from this person at all: every day, a
+-- set day, or a day a week can no longer do without because the days left in it are only
+-- just enough for the days still needed. Never for a month or a year: those are a total,
+-- and nobody is told every day that a total is not in yet.
+create or replace function public.goal_due(p_group bigint, p_user uuid, p_day date)
+returns boolean language plpgsql stable set search_path = public as $$
+declare g public.groups; need int;
+begin
+  select * into g from public.groups where id = p_group;
+  if not found then return false; end if;
+  if g.schedule = 'days' then
+    return g.active_days is null or array_length(g.active_days, 1) is null or extract(dow from p_day)::int = any (g.active_days);
+  elsif g.schedule = 'weekly' then
+    need := coalesce(g.per_week, 3) - public.week_hits_before(p_group, p_user, p_day);
+    return need > 0 and (public.period_end('weekly', p_day) - p_day + 1) <= need;
+  elsif g.schedule in ('monthly', 'yearly') then
+    return false;
+  end if;
+  return true;
+end $$;
+
+-- What is still owed, per metric, and what kind of nag it is worth. 'day' is today's quota
+-- on a day that needs it. 'period' is a month's or a year's total that is still short in
+-- its last three days. Nothing at all for anything else, which is how a week on a Monday and
+-- a month on the 10th stay quiet.
+create or replace function public.quota_owed(p_group bigint, p_user uuid, p_day date)
+returns table (metric text, owed bigint, nag text)
+language plpgsql stable set search_path = public as $$
+declare g public.groups;
+begin
+  select * into g from public.groups where id = p_group;
+  if not found then return; end if;
+  if g.schedule in ('monthly', 'yearly') then
+    if p_day < public.period_end(g.schedule, p_day) - 2 then return; end if;
+    return query
+      select x.m, x.left_to_do::bigint, 'period'::text from (
+        select q->>'metric' as m, (q->>'target')::numeric
+               - public.done_between(p_group, p_user, q->>'metric', public.period_start(g.schedule, p_day), p_day) as left_to_do
+          from jsonb_array_elements(coalesce(g.quotas, '[]'::jsonb)) q) x
+       where x.left_to_do > 0;
+    return;
+  end if;
+  if not public.goal_due(p_group, p_user, p_day) then return; end if;
+  return query
+    select x.m, x.left_to_do::bigint, 'day'::text from (
+      select q->>'metric' as m, (q->>'target')::numeric - public.done_between(p_group, p_user, q->>'metric', p_day, p_day) as left_to_do
+        from jsonb_array_elements(coalesce(g.quotas, '[]'::jsonb)) q) x
+     where x.left_to_do > 0;
+end $$;
+
+-- A challenge day is a day the posts marked with it meet the day's quota on their own. A
+-- month's or a year's quota is a total that no one day is meant to meet, so in those groups a
+-- day of the challenge is a day anything at all went in with it — the rule the app draws.
+create or replace function public.challenge_day_count(p_spin bigint, p_today date)
+returns int language sql stable set search_path = public as $$
+  with s as (
+    select sp.id, sp.user_id, sp.cycle, w.every_days, w.starts_on, g.quotas, g.schedule
+      from public.spins sp
+      join public.wheels w on w.id = sp.wheel_id
+      join public.groups g on g.id = w.group_id
+     where sp.id = p_spin
+  ), span as (
+    select s.*, (s.starts_on + (s.cycle * s.every_days))::date as c0,
+                least((s.starts_on + ((s.cycle + 1) * s.every_days - 1))::date, p_today) as c1
+      from s
+  ), d as (
+    select span.*, gs::date as day
+      from span, lateral generate_series(span.c0, span.c1, interval '1 day') gs
+     where span.c1 >= span.c0
+  )
+  select count(*)::int from d
+   where jsonb_array_length(coalesce(d.quotas, '[]'::jsonb)) > 0
+     and not exists (
+       select 1 from jsonb_array_elements(d.quotas) q
+        where coalesce((
+                select sum(po.amount) from public.posts po
+                 where po.spin_id = d.id and po.user_id = d.user_id and po.day = d.day
+                   and po.metric = q->>'metric' and po.removed_at is null
+                   and not exists (select 1 from public.flags f where f.post_id = po.id and f.outcome = 'upheld')
+              ), 0) < case when d.schedule in ('monthly', 'yearly') then 1 else (q->>'target')::numeric end);
+$$;
+revoke all on function public.challenge_day_count(bigint, date) from public, anon, authenticated;
+
+-- The day's one decision, as v56 left it, asking quota_owed() instead of reading every quota
+-- as a day's. Two columns more, so it is dropped rather than replaced: the unit and the days
+-- left, for the one new kind, 'period' — a month's or a year's total still short in its
+-- last three days, said once per stretch at the hour the window would have opened. On that
+-- day it stands in for the window message, so nobody gets two at once. Somebody with nothing
+-- due today (a week with days to spare, a month mid-way) gets no window and is not lapsed:
+-- not posting for three days is what a week of three days looks like.
+--
+-- It takes the moment to decide for, which is now unless something says otherwise. The cron
+-- passes nothing; the tests pass a fixed one, because "the last three days of the month" and
+-- "a Sunday" are not things a test can wait for.
+drop function if exists public.notices_due_now();
+drop function if exists public.notices_due_now(timestamptz);
+create function public.notices_due_now(p_now timestamptz default now())
+returns table (user_id uuid, kind text, hours int, group_name text, others int, mates int,
+               line text, done int, needs int, unit text, days_left int)
+language sql security definer set search_path = public as $$
+  with folk as (
+    select p.id, coalesce(nullif(p.tz, ''), 'UTC') as zone, p.created_at
+      from public.profiles p
+     where coalesce(nullif(p.tz, ''), 'UTC') in (select name from pg_timezone_names)
+       and exists (select 1 from public.group_members gm where gm.user_id = p.id)
+  ), whenIs as (
+    select id, zone, created_at,
+           (p_now at time zone zone)::date as day,
+           extract(hour from (p_now at time zone zone))::int as hr
+      from folk
+  ), plan0 as (
+    select w.*,
+           public.slot_hour(w.id, w.day) as slot,
+           public.lastcall_hour(public.slot_hour(w.id, w.day)) as lc,
+           (w.created_at < p_now - interval '3 days'
+            and not exists (select 1 from public.posts po
+                             where po.user_id = w.id and po.day > w.day - 3 and po.removed_at is null)) as lapsed
+      from whenIs w
+  ), plan as (
+    select p.*, exists (select 1 from public.group_members gm
+                         where gm.user_id = p.id and public.goal_due(gm.group_id, p.id, p.day)) as daydue
+      from plan0 p
+  ), owed as (
+    select pl.id as uid, pl.day, g.id as gid, g.name as gname, g.schedule, o.metric, o.owed, o.nag
+      from plan pl
+      join public.group_members gm on gm.user_id = pl.id
+      join public.groups g on g.id = gm.group_id
+      cross join lateral public.quota_owed(g.id, pl.id, pl.day) o
+  ), behind as (
+    select uid, day, string_agg(distinct owed::text || ' ' || metric, ', ') as line
+      from owed where nag = 'day' group by uid, day
+  ), periodic as (
+    -- One a stretch: not again if one went in the last three days, whichever group it named.
+    select distinct on (o.uid) o.uid, o.day, o.gname,
+           case o.schedule when 'yearly' then 'year' else 'month' end as unit,
+           (public.period_end(o.schedule, o.day) - o.day + 1)::int as days_left,
+           (select string_agg(o2.owed::text || ' ' || o2.metric, ', ' order by o2.metric)
+              from owed o2 where o2.uid = o.uid and o2.gid = o.gid and o2.nag = 'period') as line
+      from owed o
+     where o.nag = 'period'
+       and not exists (select 1 from public.day_reminders r
+                        where r.user_id = o.uid and r.kind = 'period' and r.day > o.day - 3)
+     order by o.uid, public.period_end(o.schedule, o.day), o.gname
+  ), closing as (
+    select pl.id as uid, pl.day, w.name as wname,
+           public.challenge_day_count(sp.id, pl.day) as done,
+           public.challenge_required(sp.id) as needs
+      from plan pl
+      join public.group_members gm on gm.user_id = pl.id
+      join public.wheels w on w.group_id = gm.group_id and w.active
+      join public.spins sp on sp.wheel_id = w.id and sp.user_id = pl.id
+                          and sp.cycle = public.wheel_cycle(w, pl.day)
+     where not sp.sat_out
+       and (w.starts_on + ((sp.cycle + 1) * w.every_days - 1))::date = pl.day
+  ), closingNow as (
+    select distinct on (uid) uid, day, wname, done, needs
+      from closing where done < needs order by uid, needs - done desc, wname
+  ), want as (
+    select id, day, 'lapsed'::text as kind, 0 as hours from plan where hr = slot and lapsed and daydue
+    union all
+    select pl.id, pl.day, 'period'::text, 24 - pl.slot from plan pl
+      join periodic pe on pe.uid = pl.id
+     where pl.hr = pl.slot and not (pl.lapsed and pl.daydue)
+    union all
+    select pl.id, pl.day, 'open'::text, 24 - pl.slot from plan pl
+     where pl.hr = pl.slot and pl.daydue and not pl.lapsed
+       and not exists (select 1 from periodic pe where pe.uid = pl.id)
+    union all
+    select pl.id, pl.day, 'challenge'::text, 24 - pl.hr from plan pl
+      join closingNow c on c.uid = pl.id where pl.hr = pl.lc and not pl.lapsed
+    union all
+    select pl.id, pl.day, 'lastcall'::text, 24 - pl.hr from plan pl
+      join behind b on b.uid = pl.id
+     where pl.hr = pl.lc and not pl.lapsed
+       and not exists (select 1 from closingNow c where c.uid = pl.id)
+  ), pick as (
+    select w.id, w.day, w.kind, w.hours, x.gname, x.others, x.mates,
+           case when w.kind = 'period' then pe.line else b.line end as line,
+           c.done, c.needs, c.wname, pe.gname as pgname, pe.unit, pe.days_left
+      from want w
+      left join behind b on b.uid = w.id and b.day = w.day
+      left join closingNow c on c.uid = w.id and c.day = w.day
+      left join periodic pe on pe.uid = w.id and w.kind = 'period'
+      -- The group a message names is one that needs something today.
+      left join lateral (
+        select g.name as gname,
+               count(*) filter (where exists (
+                 select 1 from public.posts po
+                  where po.group_id = g.id and po.user_id = gm2.user_id and po.day = w.day and po.removed_at is null)) as others,
+               count(*) as mates
+          from public.group_members gm
+          join public.groups g on g.id = gm.group_id
+          join public.group_members gm2 on gm2.group_id = g.id and gm2.user_id <> w.id
+         where gm.user_id = w.id and public.goal_due(g.id, w.id, w.day)
+         group by g.id, g.name
+         order by 2 desc, g.id
+         limit 1
+      ) x on true
+  ), claimed as (
+    insert into public.day_reminders (user_id, day, kind)
+    select id, day, kind from pick
+    on conflict do nothing
+    returning day_reminders.user_id as uid, day_reminders.kind as k
+  )
+  select p.id, p.kind, p.hours,
+         coalesce(nullif(p.wname, ''), case when p.kind = 'period' then p.pgname end, p.gname, ''),
+         coalesce(p.others, 0)::int, coalesce(p.mates, 0)::int,
+         coalesce(p.line, ''), coalesce(p.done, 0)::int, coalesce(p.needs, 0)::int,
+         coalesce(p.unit, ''), coalesce(p.days_left, 0)::int
+    from pick p join claimed c on c.uid = p.id and c.k = p.kind;
+$$;
+
+revoke all on function public.period_start(text, date) from public, anon, authenticated;
+revoke all on function public.period_end(text, date) from public, anon, authenticated;
+revoke all on function public.done_between(bigint, uuid, text, date, date) from public, anon, authenticated;
+revoke all on function public.week_hits_before(bigint, uuid, date) from public, anon, authenticated;
+revoke all on function public.goal_due(bigint, uuid, date) from public, anon, authenticated;
+revoke all on function public.quota_owed(bigint, uuid, date) from public, anon, authenticated;
+revoke all on function public.notices_due_now(timestamptz) from public, anon, authenticated;
+grant execute on function public.notices_due_now(timestamptz) to service_role;
+
+-- The invite page says what the group does before anybody has an account, and "50 pushups a
+-- day" is wrong for a group that does 10 lb a month. Two columns more, so dropped and made
+-- again, the same as v45 did.
+drop function if exists public.code_group(text);
+create function public.code_group(code text)
+returns table (id bigint, name text, inviter text, quotas jsonb, members int, forfeit text, schedule text, per_week smallint)
+language sql security definer stable set search_path = public as $$
+  select g.id, g.name,
+         coalesce(p.display_name, p.username),
+         coalesce(g.quotas, '[]'::jsonb),
+         (select count(*)::int from public.group_members gm where gm.group_id = g.id),
+         g.forfeit, g.schedule, g.per_week
+    from public.groups g
+    left join public.invite_links l on l.code = code_group.code and l.group_id = g.id
+    left join public.profiles p on p.id = l.inviter_id
+   where g.id = coalesce(
+           (select l2.group_id from public.invite_links l2 where l2.code = code_group.code),
+           (select g2.id from public.groups g2 where g2.join_code = code_group.code));
+$$;
+revoke all on function public.code_group(text) from public;
+grant execute on function public.code_group(text) to anon, authenticated;
+
+-- ============================================================
+-- v61 (a post of 0): safe to run on an existing project, and safe to run twice. Nothing to
+-- redeploy: no function reads an amount as anything but a number to add up. Run it BEFORE the
+-- app that allows 0 goes out, or a 0 posted from the new app is refused here.
+--
+-- A post's amount could be anything but 0 (v1: amount > 0). Now 0 is an amount like any
+-- other: the proof, the caption and the comments, and nothing added to a total. Negative is
+-- still refused, and so is no amount at all (the column was always not null).
+--
+-- Whether a 0 post counts follows the rules already here, untouched: anything that asks
+-- whether somebody posted (lapsed, "others posted today") counts it, and anything that asks
+-- whether a quota was reached (done_between, quota_owed, week_hits_before, a challenge day)
+-- adds 0 to it, which reaches nothing that was not already reached.
+-- ============================================================
+
+-- The old check was declared on the column, so Postgres named it; dropped by what it says
+-- rather than by that name, in case a project's copy was ever named differently, and so a
+-- second run drops this block's own check and puts it straight back.
+do $$
+declare c text;
+begin
+  for c in select conname from pg_constraint
+            where conrelid = 'public.posts'::regclass and contype = 'c'
+              and pg_get_constraintdef(oid) ~ '\mamount\M'
+  loop
+    execute format('alter table public.posts drop constraint %I', c);
+  end loop;
+end $$;
+alter table public.posts add constraint posts_amount_not_negative check (amount >= 0);
+
+-- ============================================================
+-- v62 (a badge at 10 days): safe to run on an existing project, and safe to run twice.
+-- Nothing to redeploy. Run it whenever: until it is run, the app's 10 is refused here, the
+-- app takes it back off the profile, and it asks again on the next load.
+--
+-- Badges started at 25 (v21). Now they start at 10, the first run that is past a week and a
+-- bit. Only the list of numbers the table takes changes: every badge already earned is one
+-- of the old numbers, all still on the list, so not one of them is touched.
+-- ============================================================
+
+-- The old check was declared on the column, so Postgres named it; dropped by what it says
+-- rather than by that name, and so a second run drops this block's own check and puts it
+-- straight back.
+do $$
+declare c text;
+begin
+  for c in select conname from pg_constraint
+            where conrelid = 'public.badges'::regclass and contype = 'c'
+              and pg_get_constraintdef(oid) ~ '\mstreak\M'
+  loop
+    execute format('alter table public.badges drop constraint %I', c);
+  end loop;
+end $$;
+alter table public.badges add constraint badges_streak_check
+  check (streak in (10, 25, 50, 100, 150, 250, 365, 500, 1000));
+
+-- ============================================================
+-- v63 (how long since somebody last posted): safe to run on an existing project, and safe to
+-- run twice. Redeploy wheelday after it (or before: each side copes without the other).
+--
+-- The lapsed notice (v34, as v60 left it) goes to somebody who has posted nothing for three
+-- days, and it always said "Three days since your last one", on day 3 and on day 30 alike.
+-- notices_due_now() now hands back one more column, since_days: the days since their last
+-- post that still stands, filled in for a lapsed notice only (null for anyone who has never
+-- posted). Who gets which message, and the one-a-day rule, are exactly v60's: only the column
+-- is new. A wheelday from before this ignores it; this wheelday without the column says three
+-- days, the way it always did.
+--
+-- One column more, so it is dropped rather than replaced, the same as v60 did.
+-- ============================================================
+drop function if exists public.notices_due_now(timestamptz);
+create function public.notices_due_now(p_now timestamptz default now())
+returns table (user_id uuid, kind text, hours int, group_name text, others int, mates int,
+               line text, done int, needs int, unit text, days_left int, since_days int)
+language sql security definer set search_path = public as $$
+  with folk as (
+    select p.id, coalesce(nullif(p.tz, ''), 'UTC') as zone, p.created_at
+      from public.profiles p
+     where coalesce(nullif(p.tz, ''), 'UTC') in (select name from pg_timezone_names)
+       and exists (select 1 from public.group_members gm where gm.user_id = p.id)
+  ), whenIs as (
+    select id, zone, created_at,
+           (p_now at time zone zone)::date as day,
+           extract(hour from (p_now at time zone zone))::int as hr
+      from folk
+  ), plan0 as (
+    select w.*,
+           public.slot_hour(w.id, w.day) as slot,
+           public.lastcall_hour(public.slot_hour(w.id, w.day)) as lc,
+           (w.created_at < p_now - interval '3 days'
+            and not exists (select 1 from public.posts po
+                             where po.user_id = w.id and po.day > w.day - 3 and po.removed_at is null)) as lapsed
+      from whenIs w
+  ), plan as (
+    select p.*, exists (select 1 from public.group_members gm
+                         where gm.user_id = p.id and public.goal_due(gm.group_id, p.id, p.day)) as daydue
+      from plan0 p
+  ), owed as (
+    select pl.id as uid, pl.day, g.id as gid, g.name as gname, g.schedule, o.metric, o.owed, o.nag
+      from plan pl
+      join public.group_members gm on gm.user_id = pl.id
+      join public.groups g on g.id = gm.group_id
+      cross join lateral public.quota_owed(g.id, pl.id, pl.day) o
+  ), behind as (
+    select uid, day, string_agg(distinct owed::text || ' ' || metric, ', ') as line
+      from owed where nag = 'day' group by uid, day
+  ), periodic as (
+    -- One a stretch: not again if one went in the last three days, whichever group it named.
+    select distinct on (o.uid) o.uid, o.day, o.gname,
+           case o.schedule when 'yearly' then 'year' else 'month' end as unit,
+           (public.period_end(o.schedule, o.day) - o.day + 1)::int as days_left,
+           (select string_agg(o2.owed::text || ' ' || o2.metric, ', ' order by o2.metric)
+              from owed o2 where o2.uid = o.uid and o2.gid = o.gid and o2.nag = 'period') as line
+      from owed o
+     where o.nag = 'period'
+       and not exists (select 1 from public.day_reminders r
+                        where r.user_id = o.uid and r.kind = 'period' and r.day > o.day - 3)
+     order by o.uid, public.period_end(o.schedule, o.day), o.gname
+  ), closing as (
+    select pl.id as uid, pl.day, w.name as wname,
+           public.challenge_day_count(sp.id, pl.day) as done,
+           public.challenge_required(sp.id) as needs
+      from plan pl
+      join public.group_members gm on gm.user_id = pl.id
+      join public.wheels w on w.group_id = gm.group_id and w.active
+      join public.spins sp on sp.wheel_id = w.id and sp.user_id = pl.id
+                          and sp.cycle = public.wheel_cycle(w, pl.day)
+     where not sp.sat_out
+       and (w.starts_on + ((sp.cycle + 1) * w.every_days - 1))::date = pl.day
+  ), closingNow as (
+    select distinct on (uid) uid, day, wname, done, needs
+      from closing where done < needs order by uid, needs - done desc, wname
+  ), want as (
+    select id, day, 'lapsed'::text as kind, 0 as hours from plan where hr = slot and lapsed and daydue
+    union all
+    select pl.id, pl.day, 'period'::text, 24 - pl.slot from plan pl
+      join periodic pe on pe.uid = pl.id
+     where pl.hr = pl.slot and not (pl.lapsed and pl.daydue)
+    union all
+    select pl.id, pl.day, 'open'::text, 24 - pl.slot from plan pl
+     where pl.hr = pl.slot and pl.daydue and not pl.lapsed
+       and not exists (select 1 from periodic pe where pe.uid = pl.id)
+    union all
+    select pl.id, pl.day, 'challenge'::text, 24 - pl.hr from plan pl
+      join closingNow c on c.uid = pl.id where pl.hr = pl.lc and not pl.lapsed
+    union all
+    select pl.id, pl.day, 'lastcall'::text, 24 - pl.hr from plan pl
+      join behind b on b.uid = pl.id
+     where pl.hr = pl.lc and not pl.lapsed
+       and not exists (select 1 from closingNow c where c.uid = pl.id)
+  ), pick as (
+    select w.id, w.day, w.kind, w.hours, x.gname, x.others, x.mates,
+           case when w.kind = 'period' then pe.line else b.line end as line,
+           c.done, c.needs, c.wname, pe.gname as pgname, pe.unit, pe.days_left
+      from want w
+      left join behind b on b.uid = w.id and b.day = w.day
+      left join closingNow c on c.uid = w.id and c.day = w.day
+      left join periodic pe on pe.uid = w.id and w.kind = 'period'
+      -- The group a message names is one that needs something today.
+      left join lateral (
+        select g.name as gname,
+               count(*) filter (where exists (
+                 select 1 from public.posts po
+                  where po.group_id = g.id and po.user_id = gm2.user_id and po.day = w.day and po.removed_at is null)) as others,
+               count(*) as mates
+          from public.group_members gm
+          join public.groups g on g.id = gm.group_id
+          join public.group_members gm2 on gm2.group_id = g.id and gm2.user_id <> w.id
+         where gm.user_id = w.id and public.goal_due(g.id, w.id, w.day)
+         group by g.id, g.name
+         order by 2 desc, g.id
+         limit 1
+      ) x on true
+  ), claimed as (
+    insert into public.day_reminders (user_id, day, kind)
+    select id, day, kind from pick
+    on conflict do nothing
+    returning day_reminders.user_id as uid, day_reminders.kind as k
+  )
+  select p.id, p.kind, p.hours,
+         coalesce(nullif(p.wname, ''), case when p.kind = 'period' then p.pgname end, p.gname, ''),
+         coalesce(p.others, 0)::int, coalesce(p.mates, 0)::int,
+         coalesce(p.line, ''), coalesce(p.done, 0)::int, coalesce(p.needs, 0)::int,
+         coalesce(p.unit, ''), coalesce(p.days_left, 0)::int,
+         -- How long it has really been, for a lapsed notice only: the days back from today, on
+         -- their own clock, to their last post that still stands. Asked here rather than for
+         -- everybody up in plan, so it is one lookup per lapsed person and not one per person.
+         -- Null for somebody who has never posted.
+         case when p.kind = 'lapsed' then
+           (p.day - (select max(po.day) from public.posts po
+                      where po.user_id = p.id and po.day <= p.day and po.removed_at is null))::int end
+    from pick p join claimed c on c.uid = p.id and c.k = p.kind;
+$$;
+revoke all on function public.notices_due_now(timestamptz) from public, anon, authenticated;
+grant execute on function public.notices_due_now(timestamptz) to service_role;
+
+-- ============================================================
+-- v64 (the month's awards, told): safe to run on an existing project, and safe to run twice.
+-- Redeploy wheelday before this or after it, either works: a wheelday from before v64 still
+-- asks notices_due_now(), which this block leaves exactly as v63 made it, and the new one
+-- asks day_notices_now() and, if this block is not there yet, notices_due_now() as before.
+--
+-- The awards themselves are worked out on each phone from the posts (Most in one video,
+-- Longest streak, Never missed a day; see monthAwards in the app), the way streaks are, so
+-- nothing here stores one. All the server needs is the one the notices name: who leads Most
+-- in one video, which is a single post's amount and needs no rules about days.
+--
+-- award_top(): the biggest single post towards a group's first quota between two dates, by
+-- somebody still in the group, with anything taken down or voided by an upheld flag left out
+-- exactly as the app leaves it out. Every one tied for it, or nothing when the best is 0.
+--
+-- day_notices_now() is notices_due_now() with two kinds more, at the hour the window would
+-- open, standing in for the window message so it is still one a day (a lapsed notice and a
+-- month's or a year's 'period' one still come first):
+--   awards  on the 1st, for each group of two or more somebody was in before the month
+--           closed and that has awards to show: "Mornings' October awards are in."
+--   beat    with three days of the month left, to everybody in such a group but whoever leads
+--           Most in one video, unless either has blocked the other: "3 days left to beat
+--           Sam's 120 pushups for Most in one video."
+-- A function of its own rather than notices_due_now() again with a second argument: a
+-- second notices_due_now() beside v63's would make every call to it ambiguous the moment an
+-- older block was run again, and a wheelday from before this would then get nothing at all.
+-- Both claim in day_reminders, so neither can repeat what the other already said.
+-- ============================================================
+create or replace function public.award_top(p_group bigint, p_from date, p_to date)
+returns table (user_id uuid, amount int, metric text)
+language sql stable security definer set search_path = public as $$
+  with m as (
+    select g.quotas->0->>'metric' as metric from public.groups g where g.id = p_group
+  ), c as (
+    select po.user_id, po.amount::int as amount, po.metric
+      from public.posts po join m on po.metric = m.metric
+     where po.group_id = p_group and po.day between p_from and p_to
+       and po.removed_at is null and po.amount > 0
+       and exists (select 1 from public.group_members gm where gm.group_id = p_group and gm.user_id = po.user_id)
+       and not exists (select 1 from public.flags f where f.post_id = po.id and f.outcome = 'upheld')
+  )
+  select distinct c.user_id, c.amount, c.metric from c where c.amount = (select max(c2.amount) from c c2);
+$$;
+revoke all on function public.award_top(bigint, date, date) from public, anon, authenticated;
+
+drop function if exists public.day_notices_now(timestamptz);
+create function public.day_notices_now(p_now timestamptz default now())
+returns table (user_id uuid, kind text, hours int, group_name text, others int, mates int,
+               line text, done int, needs int, unit text, days_left int, since_days int,
+               award_month date, award_leaders text[], award_amount int, award_metric text, award_groups int)
+language sql security definer set search_path = public as $$
+  with folk as (
+    select p.id, coalesce(nullif(p.tz, ''), 'UTC') as zone, p.created_at
+      from public.profiles p
+     where coalesce(nullif(p.tz, ''), 'UTC') in (select name from pg_timezone_names)
+       and exists (select 1 from public.group_members gm where gm.user_id = p.id)
+  ), whenIs as (
+    select id, zone, created_at,
+           (p_now at time zone zone)::date as day,
+           extract(hour from (p_now at time zone zone))::int as hr
+      from folk
+  ), plan0 as (
+    select w.*,
+           public.slot_hour(w.id, w.day) as slot,
+           public.lastcall_hour(public.slot_hour(w.id, w.day)) as lc,
+           (w.created_at < p_now - interval '3 days'
+            and not exists (select 1 from public.posts po
+                             where po.user_id = w.id and po.day > w.day - 3 and po.removed_at is null)) as lapsed
+      from whenIs w
+  ), plan as (
+    select p.*, exists (select 1 from public.group_members gm
+                         where gm.user_id = p.id and public.goal_due(gm.group_id, p.id, p.day)) as daydue
+      from plan0 p
+  ), owed as (
+    select pl.id as uid, pl.day, g.id as gid, g.name as gname, g.schedule, o.metric, o.owed, o.nag
+      from plan pl
+      join public.group_members gm on gm.user_id = pl.id
+      join public.groups g on g.id = gm.group_id
+      cross join lateral public.quota_owed(g.id, pl.id, pl.day) o
+  ), behind as (
+    select uid, day, string_agg(distinct owed::text || ' ' || metric, ', ') as line
+      from owed where nag = 'day' group by uid, day
+  ), periodic as (
+    -- One a stretch: not again if one went in the last three days, whichever group it named.
+    select distinct on (o.uid) o.uid, o.day, o.gname,
+           case o.schedule when 'yearly' then 'year' else 'month' end as unit,
+           (public.period_end(o.schedule, o.day) - o.day + 1)::int as days_left,
+           (select string_agg(o2.owed::text || ' ' || o2.metric, ', ' order by o2.metric)
+              from owed o2 where o2.uid = o.uid and o2.gid = o.gid and o2.nag = 'period') as line
+      from owed o
+     where o.nag = 'period'
+       and not exists (select 1 from public.day_reminders r
+                        where r.user_id = o.uid and r.kind = 'period' and r.day > o.day - 3)
+     order by o.uid, public.period_end(o.schedule, o.day), o.gname
+  ), closing as (
+    select pl.id as uid, pl.day, w.name as wname,
+           public.challenge_day_count(sp.id, pl.day) as done,
+           public.challenge_required(sp.id) as needs
+      from plan pl
+      join public.group_members gm on gm.user_id = pl.id
+      join public.wheels w on w.group_id = gm.group_id and w.active
+      join public.spins sp on sp.wheel_id = w.id and sp.user_id = pl.id
+                          and sp.cycle = public.wheel_cycle(w, pl.day)
+     where not sp.sat_out
+       and (w.starts_on + ((sp.cycle + 1) * w.every_days - 1))::date = pl.day
+  ), closingNow as (
+    select distinct on (uid) uid, day, wname, done, needs
+      from closing where done < needs order by uid, needs - done desc, wname
+  ), prize0 as (
+    -- The month's awards (v64). At the hour the window would open, in each group of two or
+    -- more: on the 1st, last month's are in; with three days of the month left (today
+    -- counted), whoever leads Most in one video so far is there to be beaten.
+    select pl.id as uid, pl.day, g.id as gid, g.name as gname,
+           case when extract(day from pl.day) = 1 then 'awards' else 'beat' end as pkind,
+           case when extract(day from pl.day) = 1 then (pl.day - interval '1 month')::date
+                else date_trunc('month', pl.day)::date end as mfrom
+      from plan pl
+      join public.group_members gm on gm.user_id = pl.id
+      join public.groups g on g.id = gm.group_id
+     where pl.hr = pl.slot
+       and (extract(day from pl.day) = 1 or public.period_end('monthly', pl.day) - pl.day = 2)
+       and (select count(*) from public.group_members m2 where m2.group_id = g.id) >= 2
+  ), prize1 as (
+    select p0.*, t.leaders, t.leader_ids, t.amount, t.metric
+      from prize0 p0
+      cross join lateral (
+        select array_agg(coalesce(nullif(pr.display_name, ''), pr.username, 'Someone')
+                         order by coalesce(nullif(pr.display_name, ''), pr.username, 'Someone')) as leaders,
+               array_agg(a.user_id) as leader_ids, max(a.amount)::int as amount, max(a.metric) as metric
+          from public.award_top(p0.gid, p0.mfrom, case when p0.pkind = 'awards' then p0.day - 1 else p0.day end) a
+          join public.profiles pr on pr.id = a.user_id
+      ) t
+     where t.amount is not null
+       -- Last month's are in only for somebody who was in the group before it closed.
+       and (p0.pkind = 'beat' or exists (select 1 from public.group_members gm
+                                          where gm.group_id = p0.gid and gm.user_id = p0.uid
+                                            and coalesce(gm.joined_at, '-infinity'::timestamptz) < p0.day))
+       -- Somebody to beat is for everybody else, and never names somebody blocked either way.
+       and (p0.pkind = 'awards' or (not (p0.uid = any(t.leader_ids))
+            and not exists (select 1 from public.blocks b
+                             where (b.by_user = p0.uid and b.user_id = any(t.leader_ids))
+                                or (b.user_id = p0.uid and b.by_user = any(t.leader_ids)))))
+  ), prize as (
+    -- One a person, however many groups: the biggest number, then the oldest group.
+    select distinct on (uid) uid, day, pkind, gname, mfrom, leaders, amount, metric,
+           (count(*) over (partition by uid))::int as ngroups
+      from prize1
+     order by uid, amount desc, gid
+  ), want as (
+    select id, day, 'lapsed'::text as kind, 0 as hours from plan where hr = slot and lapsed and daydue
+    union all
+    select pl.id, pl.day, 'period'::text, 24 - pl.slot from plan pl
+      join periodic pe on pe.uid = pl.id
+     where pl.hr = pl.slot and not (pl.lapsed and pl.daydue)
+    union all
+    select pl.id, pl.day, pz.pkind, 24 - pl.slot from plan pl
+      join prize pz on pz.uid = pl.id
+     where pl.hr = pl.slot and not (pl.lapsed and pl.daydue)
+       and not exists (select 1 from periodic pe where pe.uid = pl.id)
+    union all
+    select pl.id, pl.day, 'open'::text, 24 - pl.slot from plan pl
+     where pl.hr = pl.slot and pl.daydue and not pl.lapsed
+       and not exists (select 1 from periodic pe where pe.uid = pl.id)
+       and not exists (select 1 from prize pz where pz.uid = pl.id)
+    union all
+    select pl.id, pl.day, 'challenge'::text, 24 - pl.hr from plan pl
+      join closingNow c on c.uid = pl.id where pl.hr = pl.lc and not pl.lapsed
+    union all
+    select pl.id, pl.day, 'lastcall'::text, 24 - pl.hr from plan pl
+      join behind b on b.uid = pl.id
+     where pl.hr = pl.lc and not pl.lapsed
+       and not exists (select 1 from closingNow c where c.uid = pl.id)
+  ), pick as (
+    select w.id, w.day, w.kind, w.hours, x.gname, x.others, x.mates,
+           case when w.kind = 'period' then pe.line else b.line end as line,
+           c.done, c.needs, c.wname, pe.gname as pgname, pe.unit, pe.days_left,
+           pz.gname as zgname, pz.mfrom, pz.leaders, pz.amount as zamount, pz.metric as zmetric, pz.ngroups
+      from want w
+      left join behind b on b.uid = w.id and b.day = w.day
+      left join closingNow c on c.uid = w.id and c.day = w.day
+      left join periodic pe on pe.uid = w.id and w.kind = 'period'
+      left join prize pz on pz.uid = w.id and w.kind in ('awards', 'beat')
+      -- The group a message names is one that needs something today.
+      left join lateral (
+        select g.name as gname,
+               count(*) filter (where exists (
+                 select 1 from public.posts po
+                  where po.group_id = g.id and po.user_id = gm2.user_id and po.day = w.day and po.removed_at is null)) as others,
+               count(*) as mates
+          from public.group_members gm
+          join public.groups g on g.id = gm.group_id
+          join public.group_members gm2 on gm2.group_id = g.id and gm2.user_id <> w.id
+         where gm.user_id = w.id and public.goal_due(g.id, w.id, w.day)
+         group by g.id, g.name
+         order by 2 desc, g.id
+         limit 1
+      ) x on true
+  ), claimed as (
+    insert into public.day_reminders (user_id, day, kind)
+    select id, day, kind from pick
+    on conflict do nothing
+    returning day_reminders.user_id as uid, day_reminders.kind as k
+  )
+  select p.id, p.kind, p.hours,
+         coalesce(nullif(p.wname, ''), case when p.kind = 'period' then p.pgname when p.kind in ('awards', 'beat') then p.zgname end, p.gname, ''),
+         coalesce(p.others, 0)::int, coalesce(p.mates, 0)::int,
+         coalesce(p.line, ''), coalesce(p.done, 0)::int, coalesce(p.needs, 0)::int,
+         coalesce(p.unit, ''), coalesce(p.days_left, 0)::int,
+         -- How long it has really been, for a lapsed notice only: the days back from today, on
+         -- their own clock, to their last post that still stands. Asked here rather than for
+         -- everybody up in plan, so it is one lookup per lapsed person and not one per person.
+         -- Null for somebody who has never posted.
+         case when p.kind = 'lapsed' then
+           (p.day - (select max(po.day) from public.posts po
+                      where po.user_id = p.id and po.day <= p.day and po.removed_at is null))::int end,
+         p.mfrom, p.leaders, p.zamount, p.zmetric, p.ngroups
+    from pick p join claimed c on c.uid = p.id and c.k = p.kind;
+$$;
+revoke all on function public.day_notices_now(timestamptz) from public, anon, authenticated;
+grant execute on function public.day_notices_now(timestamptz) to service_role;
+
+-- ============================================================
+-- v65 (hardening): safe to run on an existing project, and safe to run twice. Redeploy
+-- `media` and `signin` after it (both call rate_ok(); media calls media_held()).
+--
+-- Who may call which function: anon only the two the signed-out pages use, code_group() and
+-- quota_numbers(); authenticated only what the app calls and what its policies and guards
+-- call as the user; service_role everything. Functions made after this start closed to anon.
+--
+-- Length limits on posts and groups, the same as the app's own fields; a per-person ceiling
+-- on how fast posts, comments, messages, invites and groups can be written; and rate_ok(),
+-- a counter the edge functions use for theirs.
+-- ============================================================
+
+-- A counter for the edge functions' own limits. Only the service role reaches it, and the
+-- key is stored hashed, so an address or a username typed at sign-in is never kept.
+create table if not exists public.rate_hits (
+  key text not null,
+  at timestamptz not null default now()
+);
+create index if not exists rate_hits_key_at on public.rate_hits (key, at);
+create index if not exists rate_hits_at on public.rate_hits (at);
+alter table public.rate_hits enable row level security;
+revoke all on table public.rate_hits from public, anon, authenticated;
+
+-- Counts one more against p_key and says yes, unless that would go over either limit, in
+-- which case it counts nothing and says no.
+create or replace function public.rate_ok(p_key text, p_short_max int, p_short interval, p_long_max int, p_long interval)
+returns boolean language plpgsql security definer set search_path = public as $$
+declare k text := encode(sha256(convert_to(coalesce(p_key, ''), 'UTF8')), 'hex');
+begin
+  perform pg_advisory_xact_lock(hashtextextended(k, 65));
+  delete from public.rate_hits where key = k and at < now() - greatest(p_short, p_long);
+  if random() < 0.01 then delete from public.rate_hits where at < now() - interval '2 days'; end if;
+  if (select count(*) from public.rate_hits where key = k and at > now() - p_short) >= p_short_max
+     or (select count(*) from public.rate_hits where key = k and at > now() - p_long) >= p_long_max then
+    return false;
+  end if;
+  insert into public.rate_hits (key) values (k);
+  return true;
+end $$;
+
+-- Which of these files something still needs: anything a report points at, and any post or
+-- story file whose row is hidden, taken down or has a report waiting on it. A clip's still
+-- is asked about as its clip. The media function will not delete these, whoever asks.
+create or replace function public.media_held(p_keys text[])
+returns setof text language sql stable security definer set search_path = public as $$
+  with k as (
+    select x as key from unnest(p_keys) x
+    union select left(x, -4) from unnest(p_keys) x where x ~* '\.(mp4|mov|webm|m4v)\.jpg$'
+  )
+  select r.media_path from public.reports r join k on k.key = r.media_path
+  union select p.video_path from public.posts p join k on k.key = p.video_path
+   where p.hidden_at is not null or p.removed_at is not null
+      or exists (select 1 from public.reports r where r.what = 'post' and r.thing_id = p.id and r.resolved_at is null)
+  union select s.media_path from public.stories s join k on k.key = s.media_path
+   where s.hidden_at is not null or s.removed_at is not null
+      or exists (select 1 from public.reports r where r.what = 'story' and r.thing_id = s.id and r.resolved_at is null);
+$$;
+
+-- How fast one person can write. Generous enough that nobody using the app reaches it.
+-- Arguments: the column naming who wrote the row, then the most an hour and the most a day.
+-- Only rows written as somebody (auth.uid() set) are counted against them.
+create or replace function public.write_limit() returns trigger
+language plpgsql security definer set search_path = public as $$
+declare who uuid; n_hour int; n_day int;
+begin
+  if auth.uid() is null then return new; end if;
+  who := (to_jsonb(new) ->> tg_argv[0])::uuid;
+  if who is null then return new; end if;
+  execute format('select count(*) filter (where created_at > now() - interval ''1 hour''), count(*)
+                    from %I.%I where %I = $1 and created_at > now() - interval ''1 day''',
+                 tg_table_schema, tg_table_name, tg_argv[0])
+    into n_hour, n_day using who;
+  if n_hour >= tg_argv[1]::int or n_day >= tg_argv[2]::int then
+    raise exception 'That''s a lot in a short time. Take a short break and try again.'
+      using errcode = 'P0001', hint = 'write_limit';
+  end if;
+  return new;
+end $$;
+
+create index if not exists posts_user_created on public.posts (user_id, created_at);
+create index if not exists comments_user_created on public.comments (user_id, created_at);
+create index if not exists messages_user_created on public.messages (user_id, created_at);
+create index if not exists invites_from_created on public.invites (from_user, created_at);
+create index if not exists groups_creator_created on public.groups (created_by, created_at);
+
+drop trigger if exists posts_write_limit on public.posts;
+create trigger posts_write_limit before insert on public.posts
+  for each row execute function public.write_limit('user_id', '30', '100');
+drop trigger if exists comments_write_limit on public.comments;
+create trigger comments_write_limit before insert on public.comments
+  for each row execute function public.write_limit('user_id', '60', '300');
+drop trigger if exists messages_write_limit on public.messages;
+create trigger messages_write_limit before insert on public.messages
+  for each row execute function public.write_limit('user_id', '120', '1000');
+-- Friend requests and group invites are both rows here.
+drop trigger if exists invites_write_limit on public.invites;
+create trigger invites_write_limit before insert on public.invites
+  for each row execute function public.write_limit('from_user', '40', '150');
+drop trigger if exists groups_write_limit on public.groups;
+create trigger groups_write_limit before insert on public.groups
+  for each row execute function public.write_limit('created_by', '10', '20');
+
+-- Length limits, the same as the app's fields. Added unchecked and then checked, so the
+-- check of what is already there does not hold a long lock; a second run finds them there.
+do $$
+declare c record;
+begin
+  for c in select * from (values
+    ('posts', 'posts_caption_len', 'char_length(caption) <= 200'),
+    ('posts', 'posts_metric_len', 'char_length(metric) <= 40'),
+    ('groups', 'groups_name_len', 'char_length(name) <= 40'),
+    ('groups', 'groups_goal_len', 'char_length(goal) <= 200')) v(t, n, expr)
+  loop
+    if not exists (select 1 from pg_constraint where conname = c.n and conrelid = format('public.%I', c.t)::regclass) then
+      execute format('alter table public.%I add constraint %I check (%s) not valid', c.t, c.n, c.expr);
+    end if;
+    execute format('alter table public.%I validate constraint %I', c.t, c.n);
+  end loop;
+end $$;
+
+-- Function privileges. Every function in public: closed to PUBLIC and anon, open to the
+-- service role. Then anon gets the two signed-out ones back, and authenticated keeps only
+-- the ones it needs. Granted by name, so every overload is covered.
+do $$
+declare f record;
+  signed_out text[] := array['code_group', 'quota_numbers'];
+  signed_in text[] := array[
+    -- what the app calls
+    'accept_invite', 'admin_agreements', 'am_moderator', 'chat_seen', 'close_due_flags', 'code_group',
+    'create_group', 'delete_account', 'held_posts', 'join_by_code', 'lift_suspension', 'mod_names',
+    'mod_open_count', 'mod_reports', 'moderate_report', 'mute_group', 'mutual_friends', 'my_files',
+    'my_invite_code', 'my_profile', 'quota_numbers', 'record_consent', 'save_wheel', 'seen', 'sit_out',
+    'spin', 'use_challenge',
+    -- what row level security calls as the user
+    'are_friends', 'can_see_comment', 'can_see_message', 'can_see_story', 'can_see_user', 'flag_group',
+    'flag_owner', 'is_member', 'is_suspended', 'under_review',
+    -- what the guards call as the user
+    'moderating', 'via_service_role'];
+begin
+  for f in select p.oid::regprocedure as sig, p.proname from pg_proc p join pg_namespace n on n.oid = p.pronamespace
+            where n.nspname = 'public' and p.prokind = 'f' loop
+    execute format('revoke execute on function %s from public, anon', f.sig);
+    execute format('grant execute on function %s to service_role', f.sig);
+    if f.proname = any(signed_in) then
+      execute format('grant execute on function %s to authenticated', f.sig);
+    else
+      execute format('revoke execute on function %s from authenticated', f.sig);
+    end if;
+    if f.proname = any(signed_out) then
+      execute format('grant execute on function %s to anon', f.sig);
+    end if;
+  end loop;
+end $$;
+alter default privileges in schema public revoke execute on functions from anon;
+alter default privileges revoke execute on functions from public;
+
+-- ============================================================
+-- v66 (hardening): safe to run on an existing project, and safe to run twice. Redeploy
+-- `signin` after it (it calls rate_count() and rate_add()).
+--
+-- rate_count() and rate_add(): the same counter as rate_ok(), split in two, for a limit that
+-- counts only some outcomes: ask first, and add only when the outcome is one that counts.
+-- Service role only, and keys stored hashed, as rate_ok() keeps them.
+--
+-- And a fixed search_path on the four functions that had none. None of them reads a table,
+-- so they get an empty one.
+-- ============================================================
+create or replace function public.rate_count(p_key text, p_window interval)
+returns int language sql stable security definer set search_path = public as $$
+  select count(*)::int from public.rate_hits
+   where key = encode(sha256(convert_to(coalesce(p_key, ''), 'UTF8')), 'hex') and at > now() - p_window;
+$$;
+
+create or replace function public.rate_add(p_keys text[])
+returns void language plpgsql security definer set search_path = public as $$
+begin
+  if random() < 0.01 then delete from public.rate_hits where at < now() - interval '2 days'; end if;
+  insert into public.rate_hits (key)
+    select encode(sha256(convert_to(coalesce(k, ''), 'UTF8')), 'hex') from unnest(p_keys) k;
+end $$;
+
+revoke all on function public.rate_count(text, interval) from public, anon, authenticated;
+revoke all on function public.rate_add(text[]) from public, anon, authenticated;
+grant execute on function public.rate_count(text, interval) to service_role;
+grant execute on function public.rate_add(text[]) to service_role;
+
+do $$
+declare f record;
+begin
+  for f in select p.oid::regprocedure as sig from pg_proc p join pg_namespace n on n.oid = p.pronamespace
+            where n.nspname = 'public' and p.proname in ('wheel_cycle', 'consents_append_only', 'chat_reads_stamp', 'borrow_slice') loop
+    execute format('alter function %s set search_path = %L', f.sig, '');
+  end loop;
+end $$;
+
+-- ============================================================
+-- v67 (the lock screen card gets louder, and ends itself): safe to run on an existing
+-- project, and safe to run twice. Adds only: one table, four functions, a trigger and a
+-- cron job. Deploy the new `liveactivity` function (paste its bundled.ts) BEFORE running
+-- this, or the cron calls a function that is not there yet (harmless, but it fails every
+-- five minutes in cron.job_run_details).
+--
+-- The card on the lock screen from 10:15pm gets louder at 11pm, 11:30pm and 11:55pm, and
+-- goes the moment a goal is done. While Quota is open the app does both. While it is shut
+-- only a push can, so the app hands this table the card's own push token, and every five
+-- minutes the cron asks liveactivity to push whatever has changed: the next stage once per
+-- stage, or the end once a goal is done in any group. No token, no card: nothing is ever
+-- started from here.
+--
+-- Stages are counted back from the card's deadline (midnight where the person is, which
+-- the app sends), so nothing here needs a time zone. tz is kept only to read rows by.
+-- ============================================================
+
+create table if not exists public.live_activity_tokens (
+  activity_id text primary key check (length(activity_id) between 1 and 100),
+  user_id uuid not null references public.profiles on delete cascade,
+  token text not null check (length(token) between 16 and 400),
+  deadline timestamptz not null,
+  day date not null,                -- the person's own date the card is for: what "done today" is read on
+  tz text check (tz is null or length(tz) <= 64),
+  -- What the card says (streak, unit, left, crew), so a push can say the same with only the
+  -- stage moved on: a Live Activity push replaces the whole of what the card shows.
+  state jsonb not null default '{}'::jsonb check (pg_column_size(state) <= 2048),
+  -- The last stage pushed. A card starts at 2, from the app, so 2 is never pushed again.
+  stage_sent int not null default 2,
+  ended_at timestamptz,
+  created_at timestamptz not null default now(),
+  updated_at timestamptz not null default now(),
+  -- A card is for one evening: midnight tonight, never a date somebody made up.
+  check (deadline between created_at - interval '1 day' and created_at + interval '2 days')
+);
+create index if not exists live_activity_tokens_deadline on public.live_activity_tokens (deadline);
+create index if not exists live_activity_tokens_user on public.live_activity_tokens (user_id);
+
+-- The same rule as push_subscriptions: your own rows and nobody else's. The sender is the
+-- service role, which row level security does not apply to.
+alter table public.live_activity_tokens enable row level security;
+drop policy if exists "own countdown cards" on public.live_activity_tokens;
+create policy "own countdown cards" on public.live_activity_tokens
+  for all to authenticated using (user_id = auth.uid()) with check (user_id = auth.uid());
+revoke all on public.live_activity_tokens from anon;
+
+-- A phone has one card at a time; a handful covers a few phones and a token changing. More
+-- than that is not a phone, and every row is a push a night.
+create or replace function public.live_activity_tokens_cap() returns trigger
+language plpgsql security definer set search_path = public as $$
+begin
+  if (select count(*) from public.live_activity_tokens where user_id = new.user_id) >= 10 then
+    raise exception 'too many countdown cards';
+  end if;
+  return new;
+end $$;
+drop trigger if exists live_activity_tokens_cap on public.live_activity_tokens;
+create trigger live_activity_tokens_cap before insert on public.live_activity_tokens
+  for each row execute function public.live_activity_tokens_cap();
+
+-- Which stage the end of a day is at, from the minutes left to midnight. The same numbers
+-- as quotaStage in the app (index.html, QuotaActivityAttributes.swift) and stageAt in
+-- liveactivity/message.ts.
+create or replace function public.quota_stage(mins numeric) returns int
+language sql immutable set search_path = '' as $$
+  select case when mins <= 0 or mins > 240 then 0 when mins > 105 then 1 when mins > 60 then 2
+              when mins > 30 then 3 when mins > 5 then 4 else 5 end;
+$$;
+
+-- Whether somebody has done a goal in any group on a day of theirs: every quota of the group
+-- met by what went in that day, a voided or removed post not counting (done_between). For a
+-- month or a year the total so far, and only on a day something went into it, so a total met
+-- last week is not today's goal.
+-- ponytail: the app's own rule (head.done in index.html) is the judge; this is the same for a
+-- day, set days and a week, and the nearest the server can get for a total. The app also
+-- ends the card itself the moment it sees the goal done, so this only has to catch a goal
+-- done somewhere the app is not running (the website, another phone).
+create or replace function public.goal_done(p_user uuid, p_day date) returns boolean
+language sql stable set search_path = public as $$
+  select exists (
+    select 1 from public.group_members gm join public.groups g on g.id = gm.group_id
+     where gm.user_id = p_user
+       and jsonb_array_length(coalesce(g.quotas, '[]'::jsonb)) > 0
+       and (g.schedule not in ('monthly', 'yearly')
+            or exists (select 1 from public.posts po where po.group_id = g.id and po.user_id = p_user
+                         and po.day = p_day and po.removed_at is null))
+       and not exists (
+         select 1 from jsonb_array_elements(g.quotas) q
+          where public.done_between(g.id, p_user, q->>'metric',
+                  case when g.schedule in ('monthly', 'yearly') then public.period_start(g.schedule, p_day) else p_day end,
+                  p_day) < (q->>'target')::numeric));
+$$;
+
+-- What to push right now, claimed as it is returned: an overlapping run or a retried call
+-- cannot push the same stage, or the same end, twice. A card whose goal is done ends,
+-- whatever stage it is at; otherwise a card gets a stage it has not been sent yet. Cards
+-- past their midnight are cleared away first: there is nothing left to push to.
+create or replace function public.live_activity_due(at timestamptz default now())
+returns table (activity_id text, token text, event text, stage int, state jsonb, deadline timestamptz)
+language plpgsql security definer set search_path = public as $$
+begin
+  delete from public.live_activity_tokens t where t.deadline < at - interval '10 minutes';
+  return query
+    update public.live_activity_tokens t set ended_at = at, updated_at = at
+     where t.ended_at is null and t.deadline > at and public.goal_done(t.user_id, t.day)
+    returning t.activity_id, t.token, 'end'::text, 0, t.state, t.deadline;
+  return query
+    update public.live_activity_tokens t
+       set stage_sent = public.quota_stage(extract(epoch from t.deadline - at) / 60), updated_at = at
+     where t.ended_at is null and t.deadline > at
+       and public.quota_stage(extract(epoch from t.deadline - at) / 60) > t.stage_sent
+    returning t.activity_id, t.token, 'update'::text, t.stage_sent, t.state, t.deadline;
+end $$;
+
+-- Named roles, not PUBLIC: on Supabase a revoke from PUBLIC leaves the direct grants to anon
+-- and authenticated standing. Only the edge function needs the sender's query; the helpers
+-- are called from inside security definer functions and need no grant at all.
+revoke all on function public.live_activity_due(timestamptz) from public, anon, authenticated;
+grant execute on function public.live_activity_due(timestamptz) to service_role;
+revoke all on function public.quota_stage(numeric) from public, anon, authenticated;
+revoke all on function public.goal_done(uuid, date) from public, anon, authenticated;
+revoke all on function public.live_activity_tokens_cap() from public, anon, authenticated;
+
+-- Every five minutes, but only while there is a card anywhere: a row lives from 10:15pm to
+-- ten past midnight where its person is, so most runs are the one cheap exists() and no call.
+-- The stages start on the hour, half hour and five to, which five minutes always lands on.
+select cron.unschedule('live-activity-stages') where exists (select 1 from cron.job where jobname = 'live-activity-stages');
+select cron.schedule('live-activity-stages', '*/5 * * * *', $cron$
+  select net.http_post(
+    url     := 'https://txvjakpeyfnzigtsvmja.supabase.co/functions/v1/liveactivity',
+    headers := jsonb_build_object('Content-Type', 'application/json',
+                                  'x-hook-secret', (select value from private.config where key = 'hook_secret')),
+    body    := '{}'::jsonb
+  ) where exists (select 1 from private.config where key = 'hook_secret' and value <> '')
+      and exists (select 1 from public.live_activity_tokens);
+$cron$);
+
+-- ============================================================
+-- v68 (Sign in with Apple in the iOS app): safe to run on an existing project, and safe
+-- to run twice. Deploy the `apple` function after it, with its four secrets
+-- (supabase/functions/apple/index.ts says which).
+--
+-- The refresh token Apple hands back for somebody who signed in with Apple, kept only so
+-- it can be revoked when they delete their account. Nobody reads it but the service role:
+-- row security is on with no policy at all, and the API roles have no grant on it. It goes
+-- with the account (on delete cascade), after the function has revoked it.
+-- ============================================================
+create table if not exists public.apple_tokens (
+  user_id uuid primary key references auth.users(id) on delete cascade,
+  refresh_token text not null,
+  updated_at timestamptz not null default now()
+);
+alter table public.apple_tokens enable row level security;
+revoke all on table public.apple_tokens from public, anon, authenticated;
+grant select, insert, update, delete on table public.apple_tokens to service_role;
+
+-- ============================================================
+-- v69 (a flag says how much): safe to run on an existing project, and safe to run twice.
+--
+-- A flag used to be all or nothing: upheld, and the whole post stopped counting. Now
+-- whoever raises one says how much of it to take off, and an upheld flag takes off that
+-- much and no more. flags.amount is null for the whole post, which is what every flag
+-- raised before this is, and what the app sends until this block has run.
+--
+-- The post is still left exactly as it was (see v27). What a post counts for is its amount
+-- less whatever upheld flags on it took off, never below nothing and never more than the
+-- post in total, however many there are. post_counted() is that one rule, and everything
+-- that adds up a day reads it instead of leaving an upheld post out.
+-- ============================================================
+alter table public.flags add column if not exists amount integer;
+do $$ begin
+  if not exists (select 1 from pg_constraint where conname = 'flags_amount_positive'
+                   and conrelid = 'public.flags'::regclass) then
+    alter table public.flags add constraint flags_amount_positive check (amount >= 1);
+  end if;
+end $$;
+
+create or replace function public.post_counted(p_post bigint, p_amount numeric)
+returns numeric language sql stable set search_path = public as $$
+  select greatest(0, p_amount - least(p_amount, coalesce((
+    select sum(coalesce(f.amount, p_amount)) from public.flags f
+     where f.post_id = p_post and f.outcome = 'upheld'), 0)));
+$$;
+revoke all on function public.post_counted(bigint, numeric) from public, anon, authenticated;
+
+-- As v27's, and one thing more: an amount the size of the post or bigger is the whole post,
+-- so it is stored as the whole post rather than as a number that would go stale.
+create or replace function public.flag_open_guard() returns trigger
+language plpgsql security definer set search_path = public as $$
+declare zone text; nine timestamptz; whole int;
+begin
+  select coalesce(nullif(pr.tz, ''), 'UTC'), p.amount into zone, whole
+    from public.posts p join public.profiles pr on pr.id = p.user_id where p.id = new.post_id;
+  begin
+    nine := ((now() at time zone zone)::date + time '21:00') at time zone zone;
+  exception when others then
+    nine := ((now() at time zone 'UTC')::date + time '21:00') at time zone 'UTC';
+  end;
+  new.by_user := auth.uid();
+  new.created_at := now();
+  new.outcome := null; new.closed_at := null;
+  if new.amount is not null and (whole is null or new.amount >= whole) then new.amount := null; end if;
+  new.closes_at := greatest(nine, now() + interval '30 minutes');
+  return new;
+end $$;
+
+-- What somebody has put in towards one metric between two days: as v63's, with an upheld
+-- flag taking off what it said rather than the whole post.
+create or replace function public.done_between(p_group bigint, p_user uuid, p_metric text, p_from date, p_to date)
+returns numeric language sql stable set search_path = public as $$
+  select coalesce(sum(public.post_counted(po.id, po.amount)), 0) from public.posts po
+   where po.group_id = p_group and po.user_id = p_user and po.metric = p_metric
+     and po.day between p_from and p_to and po.removed_at is null;
+$$;
+revoke all on function public.done_between(bigint, uuid, text, date, date) from public, anon, authenticated;
+
+-- The same for a challenge's days (as v63's otherwise).
+create or replace function public.challenge_day_count(p_spin bigint, p_today date)
+returns int language sql stable set search_path = public as $$
+  with s as (
+    select sp.id, sp.user_id, sp.cycle, w.every_days, w.starts_on, g.quotas, g.schedule
+      from public.spins sp
+      join public.wheels w on w.id = sp.wheel_id
+      join public.groups g on g.id = w.group_id
+     where sp.id = p_spin
+  ), span as (
+    select s.*, (s.starts_on + (s.cycle * s.every_days))::date as c0,
+                least((s.starts_on + ((s.cycle + 1) * s.every_days - 1))::date, p_today) as c1
+      from s
+  ), d as (
+    select span.*, gs::date as day
+      from span, lateral generate_series(span.c0, span.c1, interval '1 day') gs
+     where span.c1 >= span.c0
+  )
+  select count(*)::int from d
+   where jsonb_array_length(coalesce(d.quotas, '[]'::jsonb)) > 0
+     and not exists (
+       select 1 from jsonb_array_elements(d.quotas) q
+        where coalesce((
+                select sum(public.post_counted(po.id, po.amount)) from public.posts po
+                 where po.spin_id = d.id and po.user_id = d.user_id and po.day = d.day
+                   and po.metric = q->>'metric' and po.removed_at is null
+              ), 0) < case when d.schedule in ('monthly', 'yearly') then 1 else (q->>'target')::numeric end);
+$$;
+revoke all on function public.challenge_day_count(bigint, date) from public, anon, authenticated;
+
+-- Most in one video is what a post counts for, so one cut down by a flag is judged at what
+-- is left of it (as v64's otherwise).
+create or replace function public.award_top(p_group bigint, p_from date, p_to date)
+returns table (user_id uuid, amount int, metric text)
+language sql stable security definer set search_path = public as $$
+  with m as (
+    select g.quotas->0->>'metric' as metric from public.groups g where g.id = p_group
+  ), c as (
+    select po.user_id, public.post_counted(po.id, po.amount)::int as amount, po.metric
+      from public.posts po join m on po.metric = m.metric
+     where po.group_id = p_group and po.day between p_from and p_to
+       and po.removed_at is null
+       and exists (select 1 from public.group_members gm where gm.group_id = p_group and gm.user_id = po.user_id)
+  )
+  select distinct c.user_id, c.amount, c.metric from c
+   where c.amount > 0 and c.amount = (select max(c2.amount) from c c2);
+$$;
+revoke all on function public.award_top(bigint, date, date) from public, anon, authenticated;
+
+-- ============================================================
+-- v70 (extra photos and videos on a post): safe to run on an existing project, and safe
+-- to run twice. No redeploy: the media function already signs, and refuses to delete,
+-- whatever media_held() says, and the app works without this block (it posts the live take
+-- alone until the column is here).
+--
+-- A post is still its live take (video_path), which is the proof. Up to nine more pictures
+-- or clips can ride along with it: they prove nothing and count for nothing, they are just
+-- more to look at. Each is a file on R2 in the same folder as the take, named the same way:
+--
+--   extras  [{ "key": "<group>/<user>/<ms>.<ext>", "kind": "photo"|"video", "w": 1080, "h": 1350, "dur": 4.2 }]
+--
+-- The row is read through the policies posts already has, so whoever can see a post sees
+-- its extras, and a report that hides the post hides all of it.
+-- ============================================================
+alter table public.posts add column if not exists extras jsonb;
+
+-- Nine at most (ten in all with the live take; it was four until v70's limit was raised),
+-- each a picture or a clip in the poster's own folder for this group. The
+-- folder is what the media function judges a file by, so an extra cannot point at somebody
+-- else's file and borrow their group's right to watch it.
+create or replace function public.extras_ok(x jsonb, gid bigint, uid uuid) returns boolean
+language sql immutable set search_path = public as $$
+  select x is null or (jsonb_typeof(x) = 'array' and jsonb_array_length(x) <= 9 and not exists (
+    select 1 from jsonb_array_elements(x) e
+     where jsonb_typeof(e) <> 'object'
+        or coalesce(e->>'kind', '') not in ('photo', 'video')
+        or coalesce(e->>'key', '') !~ '^[0-9]+/[0-9a-f-]{36}/[A-Za-z0-9._-]+$'
+        or split_part(e->>'key', '/', 1) <> gid::text
+        or split_part(e->>'key', '/', 2) <> uid::text));
+$$;
+alter table public.posts drop constraint if exists posts_extras_ok;
+alter table public.posts add constraint posts_extras_ok check (public.extras_ok(extras, group_id, user_id)) not valid;
+
+-- What the group saw stays what it saw: extras are set when the post goes up and not after.
+create or replace function public.post_edit_guard() returns trigger
+language plpgsql security definer set search_path = public as $$
+begin
+  new.id := old.id; new.user_id := old.user_id; new.group_id := old.group_id;
+  new.metric := old.metric; new.amount := old.amount; new.day := old.day;
+  new.created_at := old.created_at;
+  new.challenge := old.challenge; new.spin_id := old.spin_id;
+  if not public.via_service_role() then
+    new.video_path := old.video_path; new.video_store := old.video_store;
+    new.legacy_video_path := old.legacy_video_path;
+    new.extras := old.extras;
+  end if;
+  return new;
+end $$;
+
+-- The keys of a post's extras, and each clip's still beside it.
+create or replace function public.extra_keys(x jsonb) returns setof text
+language sql immutable set search_path = public as $$
+  select e->>'key' from jsonb_array_elements(case when jsonb_typeof(x) = 'array' then x else '[]'::jsonb end) e
+   where e->>'key' is not null
+  union all
+  select (e->>'key') || '.jpg' from jsonb_array_elements(case when jsonb_typeof(x) = 'array' then x else '[]'::jsonb end) e
+   where e->>'key' is not null and e->>'kind' = 'video';
+$$;
+
+-- Deleting your account removes every file first, extras included.
+create or replace function public.my_files()
+returns table (bucket text, path text)
+language sql security definer stable set search_path = public as $$
+  select case when video_store = 'r2' then 'r2' else 'proof' end, video_path
+    from public.posts where user_id = auth.uid()
+  union all
+  select 'r2', k from public.posts p cross join lateral public.extra_keys(p.extras) k
+   where p.user_id = auth.uid()
+  union all
+  select case when media_store = 'r2' then 'r2' else 'stories' end, media_path
+    from public.stories where user_id = auth.uid() and media_path is not null;
+$$;
+revoke all on function public.my_files() from public, anon, authenticated;
+grant execute on function public.my_files() to authenticated;
+
+-- A report keeps a copy of the extras' keys beside the take's, so a post deleted with its
+-- account still shows the moderators everything that was on it.
+alter table public.reports add column if not exists media_extras jsonb;
+
+create or replace function public.report_snapshot() returns trigger
+language plpgsql security definer set search_path = public as $$
+declare t record;
+begin
+  if new.what = 'user' or new.thing_id is null then return new; end if;
+  if new.what = 'post' then
+    select p.user_id, p.group_id, p.created_at, p.caption as body, p.video_path as path, p.video_store as store, p.extras
+      into t from public.posts p where p.id = new.thing_id;
+  elsif new.what = 'story' then
+    select s.user_id, null::bigint as group_id, s.created_at, coalesce(s.body, '') as body, s.media_path as path, s.media_store as store, null::jsonb as extras
+      into t from public.stories s where s.id = new.thing_id;
+  elsif new.what = 'comment' then
+    select c.user_id, p.group_id, c.created_at, c.body, null::text as path, null::text as store, null::jsonb as extras
+      into t from public.comments c left join public.posts p on p.id = c.post_id where c.id = new.thing_id;
+  elsif new.what = 'message' then
+    select m.user_id, m.group_id, m.created_at, m.body, null::text as path, null::text as store, null::jsonb as extras
+      into t from public.messages m where m.id = new.thing_id;
+  end if;
+  if t.user_id is not null and t.user_id = new.user_id then
+    new.body := left(coalesce(t.body, ''), 1000);
+    new.media_path := t.path;
+    new.media_store := t.store;
+    new.media_extras := t.extras;
+    new.thing_posted_at := t.created_at;
+    new.group_id := coalesce(t.group_id, new.group_id);
+  end if;
+  return new;
+end $$;
+revoke all on function public.report_snapshot() from public, anon, authenticated;
+
+-- Every file something still needs, extras with the rest: the media function will not
+-- delete an extra of a post that is hidden, taken down or waiting on a report, nor one a
+-- report saved a copy of.
+create or replace function public.media_held(p_keys text[])
+returns setof text language sql stable security definer set search_path = public as $$
+  with k as (
+    select x as key from unnest(p_keys) x
+    union select left(x, -4) from unnest(p_keys) x where x ~* '\.(mp4|mov|webm|m4v)\.jpg$'
+  )
+  select r.media_path from public.reports r join k on k.key = r.media_path
+  union select p.video_path from public.posts p join k on k.key = p.video_path
+   where p.hidden_at is not null or p.removed_at is not null
+      or exists (select 1 from public.reports r where r.what = 'post' and r.thing_id = p.id and r.resolved_at is null)
+  union select s.media_path from public.stories s join k on k.key = s.media_path
+   where s.hidden_at is not null or s.removed_at is not null
+      or exists (select 1 from public.reports r where r.what = 'story' and r.thing_id = s.id and r.resolved_at is null)
+  union select e.k from public.reports r cross join lateral public.extra_keys(r.media_extras) e(k) join k on k.key = e.k
+  union select e.k from public.posts p cross join lateral public.extra_keys(p.extras) e(k) join k on k.key = e.k
+   where p.hidden_at is not null or p.removed_at is not null
+      or exists (select 1 from public.reports r where r.what = 'post' and r.thing_id = p.id and r.resolved_at is null);
+$$;
+
+-- What the moderators are shown about a post includes its extras.
+create or replace function public.report_thing(r public.reports) returns jsonb
+language plpgsql stable security definer set search_path = public as $$
+declare out jsonb;
+begin
+  if r.what = 'post' then
+    select jsonb_build_object('owner', p.user_id, 'group_id', p.group_id, 'posted_at', p.created_at,
+             'caption', p.caption, 'metric', p.metric, 'amount', p.amount, 'challenge', p.challenge,
+             'path', p.video_path, 'store', p.video_store, 'extras', p.extras,
+             'hidden_at', p.hidden_at, 'removed_at', p.removed_at)
+      into out from public.posts p where p.id = r.thing_id;
+  elsif r.what = 'story' then
+    select jsonb_build_object('owner', s.user_id, 'group_id', null, 'posted_at', s.created_at, 'caption', coalesce(s.body, ''),
+             'kind', s.kind, 'path', s.media_path, 'store', s.media_store, 'hidden_at', s.hidden_at, 'removed_at', s.removed_at)
+      into out from public.stories s where s.id = r.thing_id;
+  elsif r.what = 'comment' then
+    select jsonb_build_object('owner', c.user_id, 'group_id', p.group_id, 'posted_at', c.created_at, 'caption', c.body,
+             'post_id', c.post_id, 'hidden_at', c.hidden_at, 'removed_at', c.removed_at)
+      into out from public.comments c left join public.posts p on p.id = c.post_id where c.id = r.thing_id;
+  elsif r.what = 'message' then
+    select jsonb_build_object('owner', m.user_id, 'group_id', m.group_id, 'posted_at', m.created_at, 'caption', m.body,
+             'hidden_at', m.hidden_at, 'removed_at', m.removed_at)
+      into out from public.messages m where m.id = r.thing_id;
+  end if;
+  -- Gone (deleted, or taken with the post it was under): the copy the report saved.
+  return coalesce(out, jsonb_build_object('owner', r.user_id, 'group_id', r.group_id, 'posted_at', r.thing_posted_at,
+    'caption', r.body, 'path', r.media_path, 'store', r.media_store, 'extras', r.media_extras, 'gone', r.what <> 'user'));
+end $$;
+revoke all on function public.report_thing(public.reports) from public, anon, authenticated;
+
+-- And the list hands them on, beside the take.
+create or replace function public.mod_reports(status text default 'open') returns jsonb
+language plpgsql stable security definer set search_path = public as $$
+declare out jsonb;
+begin
+  if not public.am_moderator() then
+    raise exception 'only a moderator can see this' using errcode = '42501';
+  end if;
+  with base as (
+    select r.*, r.what || ':' || coalesce(r.thing_id::text, r.user_id::text) as k, public.report_thing(r) as t
+      from public.reports r
+     where case when status = 'done' then r.resolved_at is not null else r.resolved_at is null end
+  ), grouped as (
+    select b.k,
+           case when status = 'done' then b.resolved_at else null end as decided_at,
+           (array_agg(b.id order by b.created_at))[1] as id,
+           count(*)::int as n,
+           min(b.created_at) as first_at,
+           jsonb_agg(jsonb_build_object('id', b.id, 'reason', b.reason, 'details', b.details, 'at', b.created_at,
+             'name', coalesce(nullif(rp.display_name, ''), rp.username), 'username', rp.username) order by b.created_at) as reporters
+      from base b left join public.profiles rp on rp.id = b.by_user
+     group by b.k, case when status = 'done' then b.resolved_at else null end
+  ), cards as (
+    select g.*, r.what, r.thing_id, r.reason, r.details, r.body, r.media_path, r.resolution, r.resolved_at,
+           r.polished_reason, r.strike_no, r.suspended as did_suspend, r.email_sent_at, r.email_error,
+           r.t, coalesce((r.t->>'owner')::uuid, r.user_id) as owner,
+           coalesce((r.t->>'group_id')::bigint, r.group_id) as gid, r.decided_by
+      from grouped g join base r on r.id = g.id
+  )
+  select coalesce(jsonb_agg(jsonb_build_object(
+           'id', c.id, 'what', c.what, 'thing_id', c.thing_id, 'reason', c.reason, 'details', c.details,
+           'body', c.body, 'n', c.n, 'reported_at', c.first_at, 'reporters', c.reporters,
+           'poster_id', c.owner, 'poster_name', coalesce(nullif(po.display_name, ''), po.username),
+           'poster_username', po.username, 'poster_avatar', po.avatar_path,
+           'group_id', c.gid, 'group_name', gr.name,
+           'posted_at', c.t->'posted_at', 'caption', coalesce(c.t->>'caption', c.body), 'metric', c.t->>'metric',
+           'amount', c.t->'amount', 'challenge', c.t->>'challenge', 'kind', c.t->>'kind', 'post_id', c.t->'post_id',
+           'path', coalesce(c.t->>'path', c.media_path), 'store', c.t->>'store', 'extras', c.t->'extras', 'gone', coalesce((c.t->>'gone')::boolean, false),
+           'hidden', c.t->>'hidden_at' is not null, 'removed', c.t->>'removed_at' is not null,
+           'strikes', public.active_strikes(c.owner), 'suspended', po.suspended_at is not null,
+           'resolution', c.resolution, 'resolved_at', c.resolved_at,
+           'decided_by_name', coalesce(nullif(dm.name, ''), nullif(dp.display_name, ''), dp.username),
+           'polished_reason', c.polished_reason, 'strike_no', c.strike_no, 'did_suspend', c.did_suspend,
+           'email_sent_at', c.email_sent_at, 'email_error', c.email_error)
+         order by c.sort), '[]'::jsonb)
+    into out
+    from (select cards.*, case when status = 'done' then -extract(epoch from cards.resolved_at)
+                               else extract(epoch from cards.first_at) end as sort
+            from cards order by sort limit 200) c
+    left join public.profiles po on po.id = c.owner
+    left join public.profiles dp on dp.id = c.decided_by
+    left join public.moderators dm on dm.user_id = c.decided_by
+    left join public.groups gr on gr.id = c.gid;
+  return out;
+end $$;
+revoke all on function public.mod_reports(text) from public, anon, authenticated;
+grant execute on function public.mod_reports(text) to authenticated;
+
+-- ============================================================
+-- v71 (night and countdown): safe to run on an existing project, and safe to run twice.
+-- Worth running. Redeploy `liveactivity` and `wheelday` (paste their bundled.ts) BEFORE
+-- running this: an older liveactivity would pass the new 'missed' rows to Apple as an event
+-- it does not know, and the card would stay. A new liveactivity and wheelday work with or
+-- without this block (they never see a 'missed' row or a streak until it is run).
+--
+-- The lock screen card goes at midnight. Until now a card whose goal was never done turned
+-- into "Today's over" and stayed until it was swiped away. Now live_activity_due() ends it
+-- the first run after its midnight, as 'missed', which liveactivity sends as an end that
+-- removes the card at once, without a sound. The cron runs every minute rather than every
+-- five, so that happens within a minute of midnight and the 11pm, 11:30pm and 11:55pm drops
+-- land on time. A row is deleted only after its end has gone out, in a later run.
+--
+-- The evening notice is the night one: at 21:00 where the person is on most nights and at
+-- 20:00 on some (night_hour, a hash of the person and the date, like slot_hour), still only
+-- to somebody who has not finished today and never the same day as a lapsed or challenge
+-- notice. It carries their current day streak (day_streak), so it can name it.
+-- ============================================================
+
+-- 21:00 two nights in three, 20:00 the third, moving from night to night and never within one.
+create or replace function public.night_hour(uid uuid, d date) returns int
+language sql immutable set search_path = public as $$
+  select case when abs(hashtext(uid::text || d::text || ':night')::bigint) % 3 = 0 then 20 else 21 end;
+$$;
+revoke all on function public.night_hour(uuid, date) from public, anon, authenticated;
+
+-- Somebody's current day streak as of the end of yesterday (today is still going): the days
+-- in a row anything counted, in any group, the way the number at the top of the app counts
+-- (overallRun in index.html). A day counts when a day's quota was met in one of their groups
+-- that day, or anything went into a month's or a year's total. A day nothing was due anywhere
+-- is stepped over; a day something was due and nothing counted ends it, except the first such
+-- day of each calendar month, which the month's pass covers. A server's nearest reading of the
+-- phone's rule, for a notification: it does not store anything, and the app stays the judge.
+create or replace function public.day_streak(p_user uuid, p_today date) returns int
+language plpgsql stable set search_path = public as $$
+declare
+  good date[]; first_day date; d date; n int := 0; kept int := 0;
+begin
+  select array_agg(distinct x.day) into good
+    from (select po.group_id, po.day from public.posts po
+           where po.user_id = p_user and po.day between p_today - 400 and p_today - 1 and po.removed_at is null
+             and not exists (select 1 from public.flags f where f.post_id = po.id and f.outcome = 'upheld')
+           group by po.group_id, po.day) x
+    join public.groups g on g.id = x.group_id
+    join public.group_members gm on gm.group_id = g.id and gm.user_id = p_user
+   where g.schedule in ('monthly', 'yearly')
+      or (jsonb_array_length(coalesce(g.quotas, '[]'::jsonb)) > 0
+          and not exists (select 1 from jsonb_array_elements(g.quotas) q
+                           where public.done_between(g.id, p_user, q->>'metric', x.day, x.day) < (q->>'target')::numeric));
+  if good is null then return 0; end if;
+  select min(v) into first_day from unnest(good) v;
+  for i in 1 .. 400 loop
+    d := p_today - i;
+    exit when d < first_day;
+    if d = any(good) then
+      n := n + 1; kept := n;
+    elsif exists (select 1 from public.group_members gm
+                   where gm.user_id = p_user and coalesce(gm.joined_at::date, '-infinity'::date) < d
+                     and public.goal_due(gm.group_id, p_user, d)) then
+      -- A miss. Covered only if it is the month's first.
+      exit when exists (
+        select 1 from generate_series(greatest(date_trunc('month', d::timestamp)::date, first_day), d - 1, interval '1 day') e(day)
+         where not (e.day::date = any(good))
+           and exists (select 1 from public.group_members gm
+                        where gm.user_id = p_user and coalesce(gm.joined_at::date, '-infinity'::date) < e.day::date
+                          and public.goal_due(gm.group_id, p_user, e.day::date)));
+      n := n + 1;
+    end if;
+  end loop;
+  return kept;
+end $$;
+revoke all on function public.day_streak(uuid, date) from public, anon, authenticated;
+
+-- The day's notices as v64 made them, with the night one moved to night_hour and one column
+-- more, so it is dropped rather than replaced.
+drop function if exists public.day_notices_now(timestamptz);
+create function public.day_notices_now(p_now timestamptz default now())
+returns table (user_id uuid, kind text, hours int, group_name text, others int, mates int,
+               line text, done int, needs int, unit text, days_left int, since_days int,
+               award_month date, award_leaders text[], award_amount int, award_metric text, award_groups int,
+               streak int)
+language sql security definer set search_path = public as $$
+  with folk as (
+    select p.id, coalesce(nullif(p.tz, ''), 'UTC') as zone, p.created_at
+      from public.profiles p
+     where coalesce(nullif(p.tz, ''), 'UTC') in (select name from pg_timezone_names)
+       and exists (select 1 from public.group_members gm where gm.user_id = p.id)
+  ), whenIs as (
+    select id, zone, created_at,
+           (p_now at time zone zone)::date as day,
+           extract(hour from (p_now at time zone zone))::int as hr
+      from folk
+  ), plan0 as (
+    select w.*,
+           public.slot_hour(w.id, w.day) as slot,
+           public.lastcall_hour(public.slot_hour(w.id, w.day)) as lc,
+           public.night_hour(w.id, w.day) as nh,
+           (w.created_at < p_now - interval '3 days'
+            and not exists (select 1 from public.posts po
+                             where po.user_id = w.id and po.day > w.day - 3 and po.removed_at is null)) as lapsed
+      from whenIs w
+  ), plan as (
+    select p.*, exists (select 1 from public.group_members gm
+                         where gm.user_id = p.id and public.goal_due(gm.group_id, p.id, p.day)) as daydue
+      from plan0 p
+  ), owed as (
+    select pl.id as uid, pl.day, g.id as gid, g.name as gname, g.schedule, o.metric, o.owed, o.nag
+      from plan pl
+      join public.group_members gm on gm.user_id = pl.id
+      join public.groups g on g.id = gm.group_id
+      cross join lateral public.quota_owed(g.id, pl.id, pl.day) o
+  ), behind as (
+    select uid, day, string_agg(distinct owed::text || ' ' || metric, ', ') as line
+      from owed where nag = 'day' group by uid, day
+  ), periodic as (
+    -- One a stretch: not again if one went in the last three days, whichever group it named.
+    select distinct on (o.uid) o.uid, o.day, o.gname,
+           case o.schedule when 'yearly' then 'year' else 'month' end as unit,
+           (public.period_end(o.schedule, o.day) - o.day + 1)::int as days_left,
+           (select string_agg(o2.owed::text || ' ' || o2.metric, ', ' order by o2.metric)
+              from owed o2 where o2.uid = o.uid and o2.gid = o.gid and o2.nag = 'period') as line
+      from owed o
+     where o.nag = 'period'
+       and not exists (select 1 from public.day_reminders r
+                        where r.user_id = o.uid and r.kind = 'period' and r.day > o.day - 3)
+     order by o.uid, public.period_end(o.schedule, o.day), o.gname
+  ), closing as (
+    select pl.id as uid, pl.day, w.name as wname,
+           public.challenge_day_count(sp.id, pl.day) as done,
+           public.challenge_required(sp.id) as needs
+      from plan pl
+      join public.group_members gm on gm.user_id = pl.id
+      join public.wheels w on w.group_id = gm.group_id and w.active
+      join public.spins sp on sp.wheel_id = w.id and sp.user_id = pl.id
+                          and sp.cycle = public.wheel_cycle(w, pl.day)
+     where not sp.sat_out
+       and (w.starts_on + ((sp.cycle + 1) * w.every_days - 1))::date = pl.day
+  ), closingNow as (
+    select distinct on (uid) uid, day, wname, done, needs
+      from closing where done < needs order by uid, needs - done desc, wname
+  ), prize0 as (
+    -- The month's awards (v64). At the hour the window would open, in each group of two or
+    -- more: on the 1st, last month's are in; with three days of the month left (today
+    -- counted), whoever leads Most in one video so far is there to be beaten.
+    select pl.id as uid, pl.day, g.id as gid, g.name as gname,
+           case when extract(day from pl.day) = 1 then 'awards' else 'beat' end as pkind,
+           case when extract(day from pl.day) = 1 then (pl.day - interval '1 month')::date
+                else date_trunc('month', pl.day)::date end as mfrom
+      from plan pl
+      join public.group_members gm on gm.user_id = pl.id
+      join public.groups g on g.id = gm.group_id
+     where pl.hr = pl.slot
+       and (extract(day from pl.day) = 1 or public.period_end('monthly', pl.day) - pl.day = 2)
+       and (select count(*) from public.group_members m2 where m2.group_id = g.id) >= 2
+  ), prize1 as (
+    select p0.*, t.leaders, t.leader_ids, t.amount, t.metric
+      from prize0 p0
+      cross join lateral (
+        select array_agg(coalesce(nullif(pr.display_name, ''), pr.username, 'Someone')
+                         order by coalesce(nullif(pr.display_name, ''), pr.username, 'Someone')) as leaders,
+               array_agg(a.user_id) as leader_ids, max(a.amount)::int as amount, max(a.metric) as metric
+          from public.award_top(p0.gid, p0.mfrom, case when p0.pkind = 'awards' then p0.day - 1 else p0.day end) a
+          join public.profiles pr on pr.id = a.user_id
+      ) t
+     where t.amount is not null
+       -- Last month's are in only for somebody who was in the group before it closed.
+       and (p0.pkind = 'beat' or exists (select 1 from public.group_members gm
+                                          where gm.group_id = p0.gid and gm.user_id = p0.uid
+                                            and coalesce(gm.joined_at, '-infinity'::timestamptz) < p0.day))
+       -- Somebody to beat is for everybody else, and never names somebody blocked either way.
+       and (p0.pkind = 'awards' or (not (p0.uid = any(t.leader_ids))
+            and not exists (select 1 from public.blocks b
+                             where (b.by_user = p0.uid and b.user_id = any(t.leader_ids))
+                                or (b.user_id = p0.uid and b.by_user = any(t.leader_ids)))))
+  ), prize as (
+    -- One a person, however many groups: the biggest number, then the oldest group.
+    select distinct on (uid) uid, day, pkind, gname, mfrom, leaders, amount, metric,
+           (count(*) over (partition by uid))::int as ngroups
+      from prize1
+     order by uid, amount desc, gid
+  ), want as (
+    select id, day, 'lapsed'::text as kind, 0 as hours from plan where hr = slot and lapsed and daydue
+    union all
+    select pl.id, pl.day, 'period'::text, 24 - pl.slot from plan pl
+      join periodic pe on pe.uid = pl.id
+     where pl.hr = pl.slot and not (pl.lapsed and pl.daydue)
+    union all
+    select pl.id, pl.day, pz.pkind, 24 - pl.slot from plan pl
+      join prize pz on pz.uid = pl.id
+     where pl.hr = pl.slot and not (pl.lapsed and pl.daydue)
+       and not exists (select 1 from periodic pe where pe.uid = pl.id)
+    union all
+    select pl.id, pl.day, 'open'::text, 24 - pl.slot from plan pl
+     where pl.hr = pl.slot and pl.daydue and not pl.lapsed
+       and not exists (select 1 from periodic pe where pe.uid = pl.id)
+       and not exists (select 1 from prize pz where pz.uid = pl.id)
+    union all
+    select pl.id, pl.day, 'challenge'::text, 24 - pl.hr from plan pl
+      join closingNow c on c.uid = pl.id where pl.hr = pl.lc and not pl.lapsed
+    union all
+    -- The night one (v71): at 20:00 or 21:00 where they are, never beside a lapsed or a
+    -- challenge notice the same day, even one that went out at another hour.
+    select pl.id, pl.day, 'lastcall'::text, 24 - pl.hr from plan pl
+      join behind b on b.uid = pl.id
+     where pl.hr = pl.nh and not pl.lapsed
+       and not exists (select 1 from closingNow c where c.uid = pl.id)
+       and not exists (select 1 from public.day_reminders r
+                        where r.user_id = pl.id and r.day = pl.day and r.kind in ('lapsed', 'challenge'))
+  ), pick as (
+    select w.id, w.day, w.kind, w.hours, x.gname, x.others, x.mates,
+           case when w.kind = 'period' then pe.line else b.line end as line,
+           c.done, c.needs, c.wname, pe.gname as pgname, pe.unit, pe.days_left,
+           pz.gname as zgname, pz.mfrom, pz.leaders, pz.amount as zamount, pz.metric as zmetric, pz.ngroups
+      from want w
+      left join behind b on b.uid = w.id and b.day = w.day
+      left join closingNow c on c.uid = w.id and c.day = w.day
+      left join periodic pe on pe.uid = w.id and w.kind = 'period'
+      left join prize pz on pz.uid = w.id and w.kind in ('awards', 'beat')
+      -- The group a message names is one that needs something today.
+      left join lateral (
+        select g.name as gname,
+               count(*) filter (where exists (
+                 select 1 from public.posts po
+                  where po.group_id = g.id and po.user_id = gm2.user_id and po.day = w.day and po.removed_at is null)) as others,
+               count(*) as mates
+          from public.group_members gm
+          join public.groups g on g.id = gm.group_id
+          join public.group_members gm2 on gm2.group_id = g.id and gm2.user_id <> w.id
+         where gm.user_id = w.id and public.goal_due(g.id, w.id, w.day)
+         group by g.id, g.name
+         order by 2 desc, g.id
+         limit 1
+      ) x on true
+  ), claimed as (
+    insert into public.day_reminders (user_id, day, kind)
+    select id, day, kind from pick
+    on conflict do nothing
+    returning day_reminders.user_id as uid, day_reminders.kind as k
+  )
+  select p.id, p.kind, p.hours,
+         coalesce(nullif(p.wname, ''), case when p.kind = 'period' then p.pgname when p.kind in ('awards', 'beat') then p.zgname end, p.gname, ''),
+         coalesce(p.others, 0)::int, coalesce(p.mates, 0)::int,
+         coalesce(p.line, ''), coalesce(p.done, 0)::int, coalesce(p.needs, 0)::int,
+         coalesce(p.unit, ''), coalesce(p.days_left, 0)::int,
+         -- How long it has really been, for a lapsed notice only: the days back from today, on
+         -- their own clock, to their last post that still stands. Asked here rather than for
+         -- everybody up in plan, so it is one lookup per lapsed person and not one per person.
+         -- Null for somebody who has never posted.
+         case when p.kind = 'lapsed' then
+           (p.day - (select max(po.day) from public.posts po
+                      where po.user_id = p.id and po.day <= p.day and po.removed_at is null))::int end,
+         p.mfrom, p.leaders, p.zamount, p.zmetric, p.ngroups,
+         -- Their own day streak, for the night one only: one count per person it goes to.
+         case when p.kind = 'lastcall' then public.day_streak(p.id, p.day) end
+    from pick p join claimed c on c.uid = p.id and c.k = p.kind;
+$$;
+revoke all on function public.day_notices_now(timestamptz) from public, anon, authenticated;
+grant execute on function public.day_notices_now(timestamptz) to service_role;
+
+-- What to push right now, as v67 had it, and one thing more: a card whose midnight has passed
+-- and that was never ended is ended now and handed back as 'missed' (or 'end', if the goal
+-- turned out done after all). The columns are the same, so this replaces it in place. Rows
+-- are deleted ten minutes after their midnight only once an earlier run has ended them, so a
+-- card always gets its end before its row goes; anything a day old goes whatever it is.
+create or replace function public.live_activity_due(at timestamptz default now())
+returns table (activity_id text, token text, event text, stage int, state jsonb, deadline timestamptz)
+language plpgsql security definer set search_path = public as $$
+begin
+  delete from public.live_activity_tokens t
+   where (t.deadline < at - interval '10 minutes' and t.ended_at is not null and t.ended_at < at)
+      or t.deadline < at - interval '1 day';
+  return query
+    update public.live_activity_tokens t set ended_at = at, updated_at = at
+     where t.ended_at is null and t.deadline <= at
+    returning t.activity_id, t.token,
+              case when public.goal_done(t.user_id, t.day) then 'end'::text else 'missed'::text end,
+              0, t.state, t.deadline;
+  return query
+    update public.live_activity_tokens t set ended_at = at, updated_at = at
+     where t.ended_at is null and t.deadline > at and public.goal_done(t.user_id, t.day)
+    returning t.activity_id, t.token, 'end'::text, 0, t.state, t.deadline;
+  return query
+    update public.live_activity_tokens t
+       set stage_sent = public.quota_stage(extract(epoch from t.deadline - at) / 60), updated_at = at
+     where t.ended_at is null and t.deadline > at
+       and public.quota_stage(extract(epoch from t.deadline - at) / 60) > t.stage_sent
+    returning t.activity_id, t.token, 'update'::text, t.stage_sent, t.state, t.deadline;
+end $$;
+revoke all on function public.live_activity_due(timestamptz) from public, anon, authenticated;
+grant execute on function public.live_activity_due(timestamptz) to service_role;
+
+-- Every minute now, still only while there is a card anywhere: the end at midnight and each
+-- stage's drop go out within a minute rather than within five.
+select cron.unschedule('live-activity-stages') where exists (select 1 from cron.job where jobname = 'live-activity-stages');
+select cron.schedule('live-activity-stages', '* * * * *', $cron$
+  select net.http_post(
+    url     := 'https://txvjakpeyfnzigtsvmja.supabase.co/functions/v1/liveactivity',
+    headers := jsonb_build_object('Content-Type', 'application/json',
+                                  'x-hook-secret', (select value from private.config where key = 'hook_secret')),
+    body    := '{}'::jsonb
+  ) where exists (select 1 from private.config where key = 'hook_secret' and value <> '')
+      and exists (select 1 from public.live_activity_tokens);
+$cron$);
+
+-- ============================================================
+-- v72 (notifications follow the account): safe to run on an existing project, and safe to
+-- run twice. No function to redeploy. The app works with or without it: until it is run,
+-- the app falls back to writing the row itself as it always did.
+--
+-- A phone's push endpoint is the primary key of push_subscriptions, so it belongs to one
+-- account at a time, and row level security only lets that account touch it. A phone that
+-- signed out of one account and into another kept getting the first one's notifications:
+-- the second could neither take the row over nor delete it. claim_push is "this phone is
+-- mine now": the row ends up the caller's whoever had it, and any countdown card the old
+-- owner had on that phone goes with it. release_push is sign-out: the caller's own row for
+-- that endpoint, and their cards on it, are deleted.
+--
+-- A countdown card now says which phone it is on (the same endpoint), so the server can
+-- find a phone's cards. Null for a card saved by an older app or with notifications off.
+-- ============================================================
+alter table public.live_activity_tokens add column if not exists endpoint text;
+do $c$ begin
+  if not exists (select 1 from pg_constraint where conname = 'live_activity_tokens_endpoint_len') then
+    alter table public.live_activity_tokens add constraint live_activity_tokens_endpoint_len
+      check (endpoint is null or length(endpoint) <= 1000);
+  end if;
+end $c$;
+create index if not exists live_activity_tokens_endpoint on public.live_activity_tokens (endpoint);
+
+create or replace function public.claim_push(p_endpoint text, p_p256dh text default '', p_auth text default '')
+returns void language plpgsql security definer set search_path = public as $$
+declare me uuid := auth.uid();
+begin
+  if me is null then raise exception 'not signed in' using errcode = '42501'; end if;
+  if p_endpoint is null or length(p_endpoint) not between 8 and 1000 then
+    raise exception 'not a push endpoint' using errcode = '22023';
+  end if;
+  insert into public.push_subscriptions (endpoint, user_id, p256dh, auth)
+    values (p_endpoint, me, coalesce(p_p256dh, ''), coalesce(p_auth, ''))
+  on conflict (endpoint) do update
+    set user_id = excluded.user_id, p256dh = excluded.p256dh, auth = excluded.auth;
+  delete from public.live_activity_tokens t where t.endpoint = p_endpoint and t.user_id <> me;
+end $$;
+revoke all on function public.claim_push(text, text, text) from public, anon;
+grant execute on function public.claim_push(text, text, text) to authenticated;
+
+create or replace function public.release_push(p_endpoint text)
+returns void language plpgsql security definer set search_path = public as $$
+declare me uuid := auth.uid();
+begin
+  if me is null then raise exception 'not signed in' using errcode = '42501'; end if;
+  delete from public.push_subscriptions s where s.endpoint = p_endpoint and s.user_id = me;
+  delete from public.live_activity_tokens t where t.endpoint = p_endpoint and t.user_id = me;
+end $$;
+revoke all on function public.release_push(text) from public, anon;
+grant execute on function public.release_push(text) to authenticated;

@@ -1,15 +1,15 @@
 // Fan out a push notification to a group when someone posts proof.
 // Called by the posts_notify trigger in schema.sql (v4).
-import { send, type Subscription } from './push.ts';
-import { chatFor, flagFor, forfeitFor, forfeitPaidFor, messageFor, socialFor, verdictFor, who } from './message.ts';
+import { sameSecret, send, type Subscription } from './push.ts';
+import { chatFor, flagFor, forfeitFor, forfeitPaidFor, messageFor, reportFor, socialFor, thingWord, totalFrom, verdictFor, who } from './message.ts';
 
 const SUPABASE_URL = Deno.env.get('SUPABASE_URL')!;
 const SERVICE_KEY = Deno.env.get('SUPABASE_SERVICE_ROLE_KEY')!;
 const VAPID_PUBLIC = Deno.env.get('VAPID_PUBLIC_KEY')!;
 const VAPID_PRIVATE = Deno.env.get('VAPID_PRIVATE_KEY')!;
-const VAPID_SUBJECT = Deno.env.get('VAPID_SUBJECT') ?? 'mailto:hello@quota.app';
+const VAPID_SUBJECT = Deno.env.get('VAPID_SUBJECT') ?? 'mailto:support@hitquota.app';
 const HOOK_SECRET = Deno.env.get('HOOK_SECRET')!;
-const SITE_URL = Deno.env.get('SITE_URL') ?? 'https://quota-jet.vercel.app';
+const SITE_URL = Deno.env.get('SITE_URL') ?? 'https://app.hitquota.app';
 
 const rest = async (path: string, init: RequestInit = {}) => {
   const res = await fetch(`${SUPABASE_URL}/rest/v1/${path}`, {
@@ -22,7 +22,7 @@ const rest = async (path: string, init: RequestInit = {}) => {
 
 Deno.serve(async (req) => {
   // The trigger is the only caller; a shared secret keeps the endpoint from being driven by anyone else.
-  if (req.headers.get('x-hook-secret') !== HOOK_SECRET) return new Response('forbidden', { status: 403 });
+  if (!sameSecret(req.headers.get('x-hook-secret'), HOOK_SECRET)) return new Response('forbidden', { status: 403 });
 
   // The trigger says what kind of thing happened rather than leaving it to be guessed
   // from the shape of the row: an invite carries a group_id too, and reading one as a post
@@ -70,6 +70,32 @@ Deno.serve(async (req) => {
   const atPost = (id: number) => `${SITE_URL}/#post-${id}`;
   const atComment = (id: number) => `${SITE_URL}/#comment-${id}`;
 
+  // A report. Only the people in `moderators` hear about it: whose it is, what it is, where,
+  // and why, in words — never who reported it. The tap opens that report in the app.
+  // The tag is the report's own, so two reports never replace each other on a lock screen.
+  if (kind === 'report') {
+    const { id, what, reason, user_id: owner, thing_id, media_path } = record ?? {};
+    let gid: number | null = record?.group_id ?? null;
+    // Where it was said, read off the thing itself when the report did not say.
+    if (!gid && thing_id && (what === 'comment' || what === 'message')) {
+      if (what === 'message') gid = (await rest(`messages?id=eq.${thing_id}&select=group_id`).catch(() => []))[0]?.group_id ?? null;
+      else {
+        const [c] = await rest(`comments?id=eq.${thing_id}&select=post_id`).catch(() => []);
+        if (c) gid = (await rest(`posts?id=eq.${c.post_id}&select=group_id`).catch(() => []))[0]?.group_id ?? null;
+      }
+    }
+    const [mods, [poster], group] = await Promise.all([
+      rest('moderators?select=user_id') as Promise<{ user_id: string }[]>,
+      owner ? rest(`profiles?id=eq.${owner}&select=username,display_name`).catch(() => []) : Promise.resolve([]),
+      gid ? rest(`groups?id=eq.${gid}&select=name`).catch(() => []) : Promise.resolve([]),
+    ]);
+    return blast(mods.map(m => m.user_id), JSON.stringify({
+      title: 'Quota: new report',
+      body: reportFor(poster ? who(poster) : null, thingWord(what, media_path), group?.[0]?.name ?? null, reason),
+      url: `${SITE_URL}/#report-${id ?? ''}`, tag: `report-${id ?? Date.now()}`,
+    }));
+  }
+
   if (kind === 'invite') {
     const { type, from_user, to_user, group_id: gid } = record ?? {};
     if (!from_user || !to_user) return new Response('ignored', { status: 200 });
@@ -80,8 +106,7 @@ Deno.serve(async (req) => {
     if (!from) return new Response('ignored', { status: 200 });
     const isGroup = type === 'group' && group?.[0];
     return blast([to_user], JSON.stringify({
-      title: 'Quota',
-      body: socialFor(isGroup ? 'group' : 'friend', who(from), isGroup ? group[0].name : null),
+      ...socialFor(isGroup ? 'group' : 'friend', who(from), isGroup ? group[0].name : null),
       url: `${SITE_URL}/#${isGroup ? 'groups' : 'friends'}`,
       tag: `invite-${record.id ?? to_user}`,
     }));
@@ -97,8 +122,7 @@ Deno.serve(async (req) => {
     ]);
     if (!story || !from || story.user_id === actor) return new Response('ignored', { status: 200 });
     return blast([story.user_id], JSON.stringify({
-      title: 'Quota',
-      body: socialFor(kind, who(from), kind === 'story_reaction' ? emoji : null),
+      ...socialFor(kind, who(from), kind === 'story_reaction' ? emoji : null),
       url: `${SITE_URL}/#story-${story.user_id}`,
       tag: kind === 'story_reaction' ? `story-reaction-${story_id}-${emoji}` : `story-like-${story_id}`,
     }));
@@ -117,8 +141,7 @@ Deno.serve(async (req) => {
     const [onPost] = await rest(`posts?id=eq.${comment.post_id}&select=group_id`);
     if (!(await hears(comment.user_id, onPost?.group_id))) return new Response('muted', { status: 200 });
     return blast([comment.user_id], JSON.stringify({
-      title: 'Quota',
-      body: socialFor('comment_like', who(from)),
+      ...socialFor('comment_like', who(from)),
       url: atComment(comment_id),
       tag: `comment-like-${comment_id}`,
     }));
@@ -133,7 +156,7 @@ Deno.serve(async (req) => {
     const [from] = await rest(`profiles?id=eq.${actor}&select=username,display_name`);
     if (!from) return new Response('ignored', { status: 200 });
     return blast([tell], JSON.stringify({
-      title: 'Quota', body: socialFor('accepted_friend', who(from)),
+      ...socialFor('accepted_friend', who(from)),
       url: `${SITE_URL}/#friends`, tag: `accepted-${actor}`,
     }));
   }
@@ -150,7 +173,7 @@ Deno.serve(async (req) => {
     ]);
     if (!group || !from || !members.length) return new Response('nobody to notify', { status: 200 });
     return blast(members.map((m: { user_id: string }) => m.user_id), JSON.stringify({
-      title: group.name, body: socialFor('joined_group', who(from), group.name),
+      ...socialFor('joined_group', who(from), group.name),
       url: `${SITE_URL}/#groups`, tag: `joined-${gid}-${joined}`,
     }));
   }
@@ -178,16 +201,16 @@ Deno.serve(async (req) => {
       const url = `${SITE_URL}/#chat-g:${gid}`, tag = `chat-g-${gid}`;
       // A muted group is muted for replies too: `members` already leaves them out.
       if (to && everyone.includes(to)) {
-        await blast([to], JSON.stringify({ title: group.name, body: chatFor(who(from), group.name, true), url, tag }));
+        await blast([to], JSON.stringify({ ...chatFor(who(from), group.name, true), url, tag }));
       }
       return blast(everyone.filter((u: string) => u !== to), JSON.stringify({
-        title: group.name, body: chatFor(who(from), group.name), url, tag,
+        ...chatFor(who(from), group.name), url, tag,
       }));
     }
     const other = a === actor ? b : a;
     if (!other) return new Response('ignored', { status: 200 });
     return blast([other], JSON.stringify({
-      title: 'Quota', body: chatFor(who(from), null, to === other),
+      ...chatFor(who(from), null, to === other),
       url: `${SITE_URL}/#chat-u:${actor}`, tag: `chat-u-${actor}`,
     }));
   }
@@ -208,11 +231,11 @@ Deno.serve(async (req) => {
       if (!by || !(await hears(owes, gid))) return new Response('muted', { status: 200 });
       const [marker] = await rest(`profiles?id=eq.${by}&select=username,display_name`);
       if (!marker) return new Response('ignored', { status: 200 });
-      return blast([owes], JSON.stringify({ title: group.name, body: forfeitPaidFor(who(marker), group.forfeit), url, tag: `forfeit-${gid}-${owes}` }));
+      return blast([owes], JSON.stringify({ ...forfeitPaidFor(who(marker)), url, tag: `forfeit-${gid}-${owes}` }));
     }
     const members = await rest(`group_members?group_id=eq.${gid}&user_id=neq.${owes}&muted=is.false&select=user_id`);
     return blast(members.map((m: { user_id: string }) => m.user_id), JSON.stringify({
-      title: group.name, body: forfeitFor(who(owing), group.forfeit), url, tag: `forfeit-${gid}-${owes}`,
+      ...forfeitFor(who(owing), group.forfeit), url, tag: `forfeit-${gid}-${owes}`,
     }));
   }
 
@@ -228,7 +251,7 @@ Deno.serve(async (req) => {
     if (!(await hears(msg.user_id, msg.group_id))) return new Response('muted', { status: 200 });
     const where = msg.group_id ? `g:${msg.group_id}` : `u:${actor}`;
     return blast([msg.user_id], JSON.stringify({
-      title: 'Quota', body: socialFor('message_reaction', who(from), emoji),
+      ...socialFor('message_reaction', who(from), emoji),
       url: `${SITE_URL}/#chat-${where}`, tag: `msgreact-${message_id}-${emoji}`,
     }));
   }
@@ -237,26 +260,28 @@ Deno.serve(async (req) => {
   // group hears either way, and the person it is about hears a different sentence: they are
   // being told, not asked, because they do not get a vote on their own.
   if (kind === 'flag' || kind === 'flag_closed') {
-    const { id, post_id, by_user, outcome } = record ?? {};
+    const { id, post_id, by_user, outcome, amount } = record ?? {};
     if (!post_id) return new Response('ignored', { status: 200 });
     const [[post], [raiser]] = await Promise.all([
-      rest(`posts?id=eq.${post_id}&select=user_id,group_id,metric,amount,challenge`),
+      rest(`posts?id=eq.${post_id}&removed_at=is.null&select=user_id,group_id,metric,amount,challenge`),
       by_user ? rest(`profiles?id=eq.${by_user}&select=username,display_name`) : Promise.resolve([{}]),
     ]);
     if (!post) return new Response('ignored', { status: 200 });
     const members = await rest(`group_members?group_id=eq.${post.group_id}&muted=is.false&select=user_id`);
     const what = `${post.amount} ${post.challenge ? `${post.challenge} ` : ''}${post.metric}`;
     const url = id ? `${SITE_URL}/#flag-${id}` : atPost(post_id);
+    // Part of it rather than the whole post (schema v69). No amount is the whole post.
+    const cut = amount != null && amount < post.amount ? `${amount} of ${what}` : null;
     // The owner is told about their own; everyone else is asked. Two blasts rather than
     // one, because the same words cannot be right for both.
     const others = members.map((m: { user_id: string }) => m.user_id)
       .filter((u: string) => u !== post.user_id && (kind === 'flag_closed' || u !== by_user));
     const line = (mine: boolean) => kind === 'flag'
       ? flagFor(raiser?.username ? who(raiser) : 'Someone', what, mine)
-      : verdictFor(what, outcome === 'upheld', mine);
+      : verdictFor(what, outcome === 'upheld', mine, cut);
     const tag = `flag-${id ?? post_id}${kind === 'flag_closed' ? '-done' : ''}`;
-    await blast([post.user_id], JSON.stringify({ title: 'Quota', body: line(true), url, tag }));
-    return blast(others, JSON.stringify({ title: 'Quota', body: line(false), url, tag }));
+    await blast([post.user_id], JSON.stringify({ ...line(true), url, tag }));
+    return blast(others, JSON.stringify({ ...line(false), url, tag }));
   }
 
   // A comment tells whoever owns the post. A reply also tells whoever wrote the comment it
@@ -265,7 +290,7 @@ Deno.serve(async (req) => {
     const { id, post_id, user_id: actor, reply_to } = record ?? {};
     if (!post_id || !actor) return new Response('ignored', { status: 200 });
     const [[post], [from], [answered]] = await Promise.all([
-      rest(`posts?id=eq.${post_id}&select=user_id,group_id`),
+      rest(`posts?id=eq.${post_id}&removed_at=is.null&select=user_id,group_id`),
       rest(`profiles?id=eq.${actor}&select=username,display_name`),
       reply_to ? rest(`comments?id=eq.${reply_to}&select=user_id`) : Promise.resolve([]),
     ]);
@@ -273,13 +298,13 @@ Deno.serve(async (req) => {
     const url = id ? atComment(id) : atPost(post_id);
     const to = answered && answered.user_id !== actor ? answered.user_id : null;
     if (to && await hears(to, post.group_id)) {
-      await blast([to], JSON.stringify({ title: 'Quota', body: socialFor('reply', who(from)), url, tag: `reply-${reply_to}` }));
+      await blast([to], JSON.stringify({ ...socialFor('reply', who(from)), url, tag: `reply-${reply_to}` }));
     }
     if (post.user_id === actor || post.user_id === to || !(await hears(post.user_id, post.group_id))) {
       return new Response(to ? 'replied' : 'ignored', { status: 200 });
     }
     return blast([post.user_id], JSON.stringify({
-      title: 'Quota', body: socialFor('comment', who(from)), url, tag: `comment-${post_id}`,
+      ...socialFor('comment', who(from)), url, tag: `comment-${post_id}`,
     }));
   }
 
@@ -287,15 +312,14 @@ Deno.serve(async (req) => {
     const { post_id, user_id: actor, emoji } = record ?? {};
     if (!post_id || !actor) return new Response('ignored', { status: 200 });
     const [[post], [from]] = await Promise.all([
-      rest(`posts?id=eq.${post_id}&select=user_id,group_id`),
+      rest(`posts?id=eq.${post_id}&removed_at=is.null&select=user_id,group_id`),
       rest(`profiles?id=eq.${actor}&select=username,display_name`),
     ]);
     // Nobody needs telling about their own.
     if (!post || !from || post.user_id === actor) return new Response('ignored', { status: 200 });
     if (!(await hears(post.user_id, post.group_id))) return new Response('muted', { status: 200 });
     return blast([post.user_id], JSON.stringify({
-      title: 'Quota',
-      body: socialFor(kind, who(from), kind === 'reaction' ? emoji : null),
+      ...socialFor(kind, who(from), kind === 'reaction' ? emoji : null),
       url: atPost(post_id),
       // A reaction is tagged by the emoji so two different ones do not replace each other.
       tag: kind === 'reaction' ? `reaction-${post_id}-${emoji}` : `${kind}-${post_id}`,
@@ -305,19 +329,24 @@ Deno.serve(async (req) => {
   if (!record?.group_id) return new Response('ignored', { status: 200 });
   const { group_id, user_id, metric, amount, day, challenge } = record;
 
-  const [[group], [poster], members, dayPosts] = await Promise.all([
-    rest(`groups?id=eq.${group_id}&select=name,quotas`),
+  // The whole row rather than named columns: a project that has not run v60 has no schedule
+  // column, and naming one it lacks would fail the request and send nothing at all.
+  const [[group], [poster], members] = await Promise.all([
+    rest(`groups?id=eq.${group_id}&select=*`),
     rest(`profiles?id=eq.${user_id}&select=username,display_name`),
     rest(`group_members?group_id=eq.${group_id}&user_id=neq.${user_id}&muted=is.false&select=user_id`),
-    rest(`posts?group_id=eq.${group_id}&user_id=eq.${user_id}&day=eq.${day}&select=metric,amount`),
   ]);
   if (!group || !poster || !members.length) return new Response('nobody to notify', { status: 200 });
+  // A month's or a year's goal is a total, so what counts is the stretch so far; anything
+  // else is measured against the day. Either way it already includes the row that fired this.
+  const from = totalFrom(group.schedule, day);
+  const dayPosts = await rest(`posts?group_id=eq.${group_id}&user_id=eq.${user_id}&day=gte.${from}&day=lte.${day}&removed_at=is.null&select=metric,amount`);
 
-  // dayPosts already includes the row that fired this trigger.
-  const body = messageFor(poster.display_name || poster.username, metric, amount, group.quotas ?? [], dayPosts, challenge, group.name);
+  // The post's id picks the wording, so a run of posts does not all read the same.
+  const note = messageFor(poster.display_name || poster.username, metric, amount, group.quotas ?? [], dayPosts, challenge, group.name, group.schedule, Number(record.id) || 0);
 
   return blast(
     members.map((m: { user_id: string }) => m.user_id),
-    JSON.stringify({ title: group.name, body, url: atPost(record.id), tag: `group-${group_id}` }),
+    JSON.stringify({ ...note, url: atPost(record.id), tag: `group-${group_id}` }),
   );
 });

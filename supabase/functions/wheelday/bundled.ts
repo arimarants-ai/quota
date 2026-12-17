@@ -1,4 +1,4 @@
-// GENERATED — do not edit. Built from ../notify/push.ts, message.ts, sweep.ts, health.ts, index.ts by test/bundle.mjs.
+// GENERATED — do not edit. Built from ../notify/push.ts, ../media/r2.ts, message.ts, sweep.ts, health.ts, index.ts by test/bundle.mjs.
 // This is the same function in one file, for pasting into the Supabase dashboard when
 // the CLI is not to hand. Deploying either one gives the same behaviour.
 
@@ -89,10 +89,123 @@ export async function encrypt(plaintext: string, p256dh: string, auth: string, s
 
 export type Subscription = { endpoint: string; p256dh: string; auth: string };
 
+// ---- the native app
+// The App Store and Play Store app cannot use Web Push: its token comes from Apple (APNs)
+// or Google (FCM) and is stored in the same table, with an endpoint of `apns:<token>` or
+// `fcm:<token>`. Everything else about a notification is the same payload the web one
+// gets, so both callers (notify and wheelday) go on calling send() and nothing else.
+//
+// The keys are read here rather than passed in, so neither caller has to change:
+//   APNS_KEY (the .p8 file's contents), APNS_KEY_ID, APNS_TEAM_ID, APNS_TOPIC (bundle id)
+//   FCM_SERVICE_ACCOUNT (the service account JSON from Firebase)
+const env = (k: string): string | undefined =>
+  (globalThis as any).Deno?.env.get(k) ?? (globalThis as any).process?.env?.[k];
+
+const pemBody = (pem: string) => unb64u(pem.replace(/-----[^-]+-----/g, '').replace(/\s+/g, '').replace(/\+/g, '-').replace(/\//g, '_'));
+
+/** A signed JWT. ES256 (APNs) comes back from Web Crypto as raw r||s, which is what JWS wants. */
+export async function jwt(header: object, claims: object, pem: string, alg: 'ES256' | 'RS256') {
+  const signed = `${b64u(enc.encode(JSON.stringify(header)))}.${b64u(enc.encode(JSON.stringify(claims)))}`;
+  const algo = alg === 'ES256' ? { name: 'ECDSA', namedCurve: 'P-256' } : { name: 'RSASSA-PKCS1-v1_5', hash: 'SHA-256' };
+  const key = await subtle.importKey('pkcs8', pemBody(pem), algo, false, ['sign']);
+  const sig = await subtle.sign(alg === 'ES256' ? { name: 'ECDSA', hash: 'SHA-256' } : 'RSASSA-PKCS1-v1_5', key, enc.encode(signed));
+  return `${signed}.${b64u(sig)}`;
+}
+
+// Both services want the same credential reused rather than minted per message: Apple
+// refuses a provider token refreshed more than once every 20 minutes, and Google's access
+// token lasts an hour. Kept for 50 minutes.
+const held: Record<string, { v: string; at: number }> = {};
+const reuse = async (k: string, make: () => Promise<string>) => {
+  if (held[k] && Date.now() - held[k].at < 50 * 60e3) return held[k].v;
+  held[k] = { v: await make(), at: Date.now() };
+  return held[k].v;
+};
+
+type Note = { title?: string; body?: string; url?: string; tag?: string };
+
+/** What Apple is sent. The address rides alongside aps, where the app reads it on a tap. */
+export const apnsBody = (n: Note) => JSON.stringify({
+  aps: { alert: { title: n.title ?? 'Quota', body: n.body ?? '' }, sound: 'default', ...(n.tag ? { 'thread-id': n.tag } : {}) },
+  url: n.url ?? '',
+});
+/** What Google is sent. Data values must be strings. */
+export const fcmBody = (token: string, n: Note) => JSON.stringify({
+  message: { token, notification: { title: n.title ?? 'Quota', body: n.body ?? '' }, data: { url: n.url ?? '' },
+    android: n.tag ? { notification: { tag: n.tag } } : undefined },
+});
+
+// One request to Apple, for a notification or a Live Activity alike: the provider token, the
+// production host first and the sandbox only when production does not know the token, and
+// 410 for a token neither knows, so the caller prunes it.
+async function apnsPost(token: string, o: { type: 'alert' | 'liveactivity'; topic: string; body: string; collapse?: string }): Promise<number> {
+  const key = env('APNS_KEY'), kid = env('APNS_KEY_ID'), iss = env('APNS_TEAM_ID');
+  if (!key || !kid || !iss) throw new Error('APNs is not set up: APNS_KEY, APNS_KEY_ID and APNS_TEAM_ID are missing');
+  const auth = await reuse('apns', () => jwt({ alg: 'ES256', kid }, { iss, iat: Math.floor(Date.now() / 1000) }, key, 'ES256'));
+  const post = (host: string) => fetch(`https://${host}/3/device/${token}`, {
+    method: 'POST',
+    headers: {
+      authorization: `bearer ${auth}`, 'apns-topic': o.topic,
+      'apns-push-type': o.type, 'apns-priority': '10',
+      ...(o.collapse ? { 'apns-collapse-id': o.collapse.slice(0, 64) } : {}),
+    },
+    body: o.body,
+  });
+  // A build run from Xcode gets a token from Apple's sandbox, and one from TestFlight or the
+  // App Store gets a production one. Nothing on the token says which, so production is tried
+  // first and the sandbox only when production does not know the token.
+  let res = await post('api.push.apple.com');
+  let why = res.ok ? '' : (await res.json().catch(() => ({}))).reason ?? '';
+  if (res.status === 400 && why === 'BadDeviceToken') {
+    res = await post('api.sandbox.push.apple.com');
+    why = res.ok ? '' : (await res.json().catch(() => ({}))).reason ?? '';
+    if (res.status === 400 && why === 'BadDeviceToken') return 410;   // neither knows it: prune
+  }
+  return res.status === 410 || why === 'Unregistered' ? 410 : res.status;
+}
+
+const appTopic = () => env('APNS_TOPIC') ?? 'app.hitquota.quota';
+
+const sendApns = (token: string, n: Note) =>
+  apnsPost(token, { type: 'alert', topic: appTopic(), body: apnsBody(n), collapse: n.tag });
+
+/** Update or end a Live Activity: its own push type, and its own topic off the app's. */
+export const sendLiveActivity = (token: string, body: string) =>
+  apnsPost(token, { type: 'liveactivity', topic: `${appTopic()}.push-type.liveactivity`, body });
+
+async function sendFcm(token: string, n: Note): Promise<number> {
+  const raw = env('FCM_SERVICE_ACCOUNT');
+  if (!raw) throw new Error('FCM is not set up: FCM_SERVICE_ACCOUNT is missing');
+  const sa = JSON.parse(raw);
+  const access = await reuse('fcm', async () => {
+    const now = Math.floor(Date.now() / 1000);
+    const assertion = await jwt({ alg: 'RS256', typ: 'JWT' }, {
+      iss: sa.client_email, scope: 'https://www.googleapis.com/auth/firebase.messaging',
+      aud: 'https://oauth2.googleapis.com/token', iat: now, exp: now + 3600,
+    }, sa.private_key, 'RS256');
+    const r = await fetch('https://oauth2.googleapis.com/token', {
+      method: 'POST', headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+      body: `grant_type=urn%3Aietf%3Aparams%3Aoauth%3Agrant-type%3Ajwt-bearer&assertion=${assertion}`,
+    });
+    if (!r.ok) throw new Error(`FCM sign-in refused: ${r.status} ${await r.text()}`);
+    return (await r.json()).access_token;
+  });
+  const res = await fetch(`https://fcm.googleapis.com/v1/projects/${sa.project_id}/messages:send`, {
+    method: 'POST', headers: { Authorization: `Bearer ${access}`, 'Content-Type': 'application/json' },
+    body: fcmBody(token, n),
+  });
+  return res.status === 404 ? 410 : res.status;   // UNREGISTERED: the app is gone from that phone
+}
+
 /** Send one notification. Returns the HTTP status so callers can prune dead endpoints. */
 export async function send(sub: Subscription, payload: string, opts: {
   publicKey: string; privateKey: string; subject: string; ttl?: number;
 }): Promise<number> {
+  const native = /^(apns|fcm):(.+)$/.exec(sub.endpoint);
+  if (native) {
+    const n: Note = JSON.parse(payload);
+    return native[1] === 'apns' ? sendApns(native[2], n) : sendFcm(native[2], n);
+  }
   const body = await encrypt(payload, sub.p256dh, sub.auth);
   const res = await fetch(sub.endpoint, {
     method: 'POST',
@@ -107,6 +220,56 @@ export async function send(sub: Subscription, payload: string, opts: {
   return res.status;
 }
 
+// Whether the secret a caller sent is the one this function was given. Every byte is
+// looked at whatever the first difference, so how long it takes says nothing about it.
+export function sameSecret(given: string | null, want: string | undefined): boolean {
+  if (!want || given == null) return false;
+  const a = new TextEncoder().encode(given), b = new TextEncoder().encode(want);
+  let d = a.length ^ b.length;
+  for (let i = 0; i < b.length; i++) d |= (a[i] ?? 0) ^ b[i];
+  return d === 0;
+}
+
+// Talking to Cloudflare R2 through its S3 API. aws4fetch rather than the AWS SDK: it is a
+// few kilobytes of SigV4 and nothing else, which is all a signed URL needs.
+//
+// Needs R2_ACCOUNT_ID, R2_ACCESS_KEY_ID, R2_SECRET_ACCESS_KEY and R2_BUCKET as function
+// secrets. Nothing here ever prints them.
+import { AwsClient } from 'npm:aws4fetch@1.0.20';
+
+const r2env = (k: string) => (typeof Deno !== 'undefined' ? Deno.env.get(k) : undefined) ?? '';
+
+let client: AwsClient | null = null;
+const r2 = () => client ??= new AwsClient({
+  accessKeyId: r2env('R2_ACCESS_KEY_ID'), secretAccessKey: r2env('R2_SECRET_ACCESS_KEY'),
+  service: 's3', region: 'auto',
+});
+// Path-style, so every object is under /<bucket>/ on one host — which is also what lets
+// the app's service worker know an R2 file by its path whatever the signature on it.
+export const objectUrl = (key: string) =>
+  `https://${r2env('R2_ACCOUNT_ID')}.r2.cloudflarestorage.com/${r2env('R2_BUCKET')}/${key.split('/').map(encodeURIComponent).join('/')}`;
+
+const stamp = (d: Date) => d.toISOString().replace(/[:-]|\.\d{3}/g, '');
+
+// A URL that does one thing to one object until it runs out. Every header given here is
+// signed, so whoever uses the URL has to send exactly these values.
+export async function presign(method: 'GET' | 'PUT', key: string, seconds: number,
+  headers: Record<string, string> = {}, signedAt?: Date): Promise<string> {
+  const url = `${objectUrl(key)}?X-Amz-Expires=${seconds}`;
+  const signed = await r2().sign(url, {
+    method, headers,
+    aws: { signQuery: true, allHeaders: true, ...(signedAt ? { datetime: stamp(signedAt) } : {}) },
+  });
+  return signed.url;
+}
+
+// Deleting something already gone is a success in S3, which is what a retry wants.
+export async function removeObject(key: string): Promise<boolean> {
+  const res = await r2().fetch(objectUrl(key), { method: 'DELETE' });
+  await res.body?.cancel();
+  return res.ok || res.status === 404;
+}
+
 // What a spin-day reminder says. Kept apart from index.ts so it can be run and checked
 // without a Deno runtime or any of the secrets.
 export type Due = { user_id: string; wheel_name: string; group_name: string };
@@ -119,11 +282,13 @@ export type Due = { user_id: string; wheel_name: string; group_name: string };
  * a streak: somebody who is about to lose one knows, and somebody who is not would be
  * being nagged about nothing.
  */
+export const END_OF_DAY_TITLE = '🌙 Not done yet';
 export function endOfDayFor(line: string): string {
   const what = (line ?? '').trim();
-  return what ? `${what} to go. Still time today.` : 'Your day is not finished yet. Still time.';
+  return what ? `${what} to go. Still time tonight 💪` : "Your day's not done yet. Still time tonight 💪";
 }
 
+export const SPIN_TITLE = "🎡 It's spin day!";
 // One notification per person, however many wheels came due at once: three separate
 // buzzes for the same trip to the app is how notifications get turned off.
 export function remindersFor(due: Due[]): Map<string, string> {
@@ -137,7 +302,7 @@ export function remindersFor(due: Due[]): Map<string, string> {
       : names.length === 2 ? `${names[0]} and ${names[1]}`
       : `${names.slice(0, -1).join(', ')} and ${names.at(-1)}`;
     const where = groups.length === 1 ? groups[0] : `${groups.length} groups`;
-    out.set(uid, `Spin ${what} in ${where} before you post today.`);
+    out.set(uid, `Spin ${what} in ${where} before you post. What will you get? 🎲`);
   }
   return out;
 }
@@ -147,7 +312,7 @@ export function remindersFor(due: Due[]): Map<string, string> {
 // What notices_due_now() hands back, per person per kind.
 export type Notice = {
   user_id: string;
-  kind: 'open' | 'lastcall' | 'lapsed' | 'challenge';
+  kind: 'open' | 'lastcall' | 'lapsed' | 'challenge' | 'period' | 'awards' | 'beat';
   hours: number;
   group_name: string;              // the group, or for a challenge the wheel
   others: number;                  // other people in that group who have posted today
@@ -155,86 +320,198 @@ export type Notice = {
   line: string;                    // what is still owed today: "40 pushups, 20 situps"
   done: number;                    // challenge days done
   needs: number;                   // challenge days required
+  unit?: string;                   // 'month' or 'year', for a period reminder (schema v60)
+  days_left?: number;              // and how many days of it are left, today included
+  since_days?: number | null;      // for a lapsed one, days since their last post (schema v63)
+  streak?: number | null;          // for the night one, their current day streak (schema v71)
+  // The month's awards (schema v64, day_notices_now): the month they are for, and for 'beat'
+  // who leads Most in one video, with what, and how many groups the person has awards in.
+  award_month?: string | null;     // its first day, '2026-10-01'
+  award_leaders?: string[] | null;
+  award_amount?: number | null;
+  award_metric?: string | null;
+  award_groups?: number | null;
 };
 
 const hrs = (n: number) => `${n} ${n === 1 ? 'hour' : 'hours'}`;
+export type Lines = { title: string; body: string };
 
 /**
- * The window opening. It says how long there is, because "post today" is not news and
- * "four hours" is. The number is the whole point, so it leads.
+ * Which of a few wordings somebody gets today. A function of who, which day and what kind,
+ * so a second run the same day says the same thing, and because the day is added rather than
+ * hashed, tomorrow is always the next one along: never the same twice in a row.
+ * `day` is days since 1970 (UTC), the date the hourly run happens on.
  */
-export function windowFor(n: Notice): string {
-  const h = Math.max(1, Math.round(n.hours));
-  return `${hrs(h)} to post today.${n.group_name ? ` ${n.group_name} is waiting.` : ''}`;
+export const today = (now = Date.now()) => Math.floor(now / 86400000);
+export function pick<T>(list: T[], user: string, day: number, kind: string): T {
+  let h = 0;
+  for (const c of `${user}:${kind}`) h = (h * 31 + c.charCodeAt(0)) >>> 0;
+  return list[(h + day) % list.length];
 }
 
 /**
- * Last call. It is about your own streak: that is the number you are keeping, and saying
- * so is the nudge. It used to say "don't be the one who breaks the streak", which made
- * one person's missed day the group's failure; the group's run is a bonus now, and a
+ * The window opening. What today's goal is and who is waiting; without those it says how
+ * long there is, because "post today" is not news and "four hours" is.
+ */
+export function windowFor(n: Notice, day = today()): Lines {
+  const title = '☀️ New day, fresh streak';
+  const line = (n.line ?? '').trim(), g = n.group_name;
+  if (!line || !g) {
+    const h = Math.max(1, Math.round(n.hours));
+    return { title, body: `${hrs(h)} to post today. ${g ? `${g} is waiting on you 🔥` : "You've got this 💪"}` };
+  }
+  return { title, body: pick([
+    `Today's goal: ${line}. ${g} is waiting on you 🔥`,
+    `🔥 Streak day. ${line} and you're on the board.`,
+    `💪 Small rep, big streak. Knock out ${line} before lunch?`,
+    `👀 ${g} is already warming up. Your move.`,
+  ], n.user_id, day, n.kind) };
+}
+
+/**
+ * The night one, around 9 PM where the person is (schema v71). It is about your own streak:
+ * that is the number you are keeping, and saying so is the nudge. Never "don't be the one
+ * who breaks the streak": one person's missed day is not the group's failure, and a
  * reminder is not the place to hang it on anybody.
  *
- * Nobody else posted yet and there is nothing social to say, so it falls back to the clock.
+ * The pool is every line that is true for them tonight, built from their own numbers; pick()
+ * chooses one, so tonight's is not last night's. A line that needs a number the database
+ * did not send (the streak, from schema v71; what is left; the crew) is left out rather
+ * than printed with a blank in it.
  */
-export function lastCallFor(n: Notice): string {
-  const h = Math.max(1, Math.round(n.hours));
-  // What is actually left comes first. Being told the number is the difference between a
-  // nudge you can act on and one you have to open the app to understand — and somebody
-  // twenty of fifty in gets this too now, which the version before this did not do.
-  const owed = (n.line ?? '').trim();
-  const left = owed ? `${owed} to go.` : '';
-  if (n.others > 0 && n.others === n.mates) {
-    return `${left} Everyone in ${n.group_name} has posted but you. ${hrs(h)} left to keep your streak.`.trim();
+export function lastCallFor(n: Notice, day = today()): Lines {
+  const raw = n.streak;
+  const streak = typeof raw === 'number' && Number.isFinite(raw) && raw >= 0 ? Math.floor(raw) : null;
+  const owed = (n.line ?? '').trim(), g = (n.group_name ?? '').trim();
+  const h = Number.isFinite(n.hours) ? Math.round(n.hours) : 0;
+  const days = (x: number) => `${x} ${x === 1 ? 'day' : 'days'}`;
+  const pool: Lines[] = [];
+  if (streak === 0) pool.push({ title: 'Day one starts tonight 🌱', body: 'Plant the flag. One post and you officially have a streak.' });
+  if (streak !== null && streak >= 1 && streak <= 6) {
+    pool.push({ title: `Day ${streak + 1} is knocking 🚪`, body: `${days(streak)} in. Don't leave it standing out in the hallway 😅` });
   }
-  if (n.others > 0) {
-    return `${left} ${n.others} of ${n.mates} in ${n.group_name} have posted. ${hrs(h)} left to keep your streak.`.trim();
+  if (streak !== null && streak >= 7) {
+    pool.push({ title: `${days(streak)}. Don't you dare 😤`, body: `${days(streak)} of showing up. Tonight keeps the streak breathing 🔥` });
   }
-  return left ? `${left} ${hrs(h)} left today.` : `${hrs(h)} left to post today.`;
+  if (streak !== null && streak >= 30) {
+    pool.push({ title: `${days(streak)} and counting 👑`, body: "You're basically a legend now. Legends post before bed." });
+  }
+  if (g && n.others > 0 && n.mates > 0) {
+    pool.push({ title: `${g} is moving 👀`, body: `${n.others} of ${n.mates} already posted. Don't be the plot twist 🎬` });
+  }
+  if (owed) pool.push({ title: 'So close 🤏', body: `Just ${owed} left. Knock them out, then sleep like a champ 😴` });
+  if (h >= 3) pool.push({ title: 'Still plenty of time ⏰', body: `${hrs(h)} left. Not an emergency yet. Let's keep it that way 😎` });
+  if (streak !== null && streak >= 1) pool.push({ title: 'Your streak texted me 😬', body: 'It says it misses you. Post something, quick 💬' });
+  if (!pool.length) return { title: '🌙 Not done yet', body: "Still time to post tonight. You've got this 💪" };
+  return pick(pool, n.user_id, day, n.kind);
 }
 
 /**
- * A challenge whose cycle shuts tonight, with days still owed on it.
- *
- * This takes the evening instead of last call rather than as well as it: a whole cycle's
- * work about to be lost is the more urgent of the two, and two messages in an evening is
- * how an app gets muted.
+ * A challenge whose cycle shuts tonight, with days still owed on it. It takes the evening
+ * instead of last call rather than as well as it: two messages in an evening is how an app
+ * gets muted.
  */
-export function challengeFor(n: Notice): string {
+export function challengeFor(n: Notice): Lines {
   const h = Math.max(1, Math.round(n.hours));
   const short = Math.max(0, (n.needs ?? 0) - (n.done ?? 0));
-  const what = n.group_name ? `${n.group_name} ends tonight` : 'Your challenge ends tonight';
-  const got = n.needs > 0 ? ` ${n.done} of ${n.needs} days done` : '';
-  return short === 1 && n.done > 0
-    ? `${what} —${got}, one more and it counts. ${hrs(h)} left.`
-    : `${what} —${got}. ${hrs(h)} left.`;
+  const name = n.group_name || 'your challenge';
+  const Name = name[0].toUpperCase() + name.slice(1);
+  const got = n.needs > 0 ? `${n.done} of ${n.needs} days done. ` : '';
+  return { title: '🏁 Final stretch!', body: short === 1 && n.done > 0
+    ? `${got}One more post tonight and ${name} is yours 🔥 ${hrs(h)} left.`
+    : `${got}${Name} ends tonight 🔥 ${hrs(h)} left.` };
 }
 
 /**
- * For somebody who has not opened the app in three days. It replaces the window one rather
- * than arriving beside it: two notifications in a day is what somebody who has stopped
- * caring uninstalls over.
+ * A month's or a year's total that is still short in its last three days (schema v60). The
+ * only thing those groups are ever told: what is left and how long there is.
  */
-export function lapsedFor(n: Notice): string {
-  if (!n.group_name) return 'Your group has been going without you.';
-  return n.others > 0
-    ? `${n.group_name} posted without you today. Three days since your last one.`
-    : `${n.group_name} is still going. Your spot is still there.`;
+export function periodFor(n: Notice): Lines {
+  const unit = n.unit || 'month', left = Math.max(1, Math.round(n.days_left ?? 1));
+  const owed = (n.line ?? '').trim();
+  const what = owed ? `${owed} to go${n.group_name ? ` in ${n.group_name}` : ''}.` : `${n.group_name || 'Your group'} isn't in yet.`;
+  return { title: left === 1 ? `📅 Last day of the ${unit}` : `📅 ${left} days left this ${unit}`,
+           body: `${what} Finish the ${unit} strong 🏁` };
 }
 
-// Title and tag per kind. The tag is what makes today's replace yesterday's rather than
-// stacking up on the lock screen.
-export const NOTICE_META: Record<Notice['kind'], { title: string; tag: string }> = {
-  open: { title: 'Your window is open', tag: 'day-open' },
-  lastcall: { title: 'Last call', tag: 'day-last' },
-  lapsed: { title: 'Quota', tag: 'day-open' },     // the one it stands in for
-  challenge: { title: 'Last call', tag: 'day-last' },   // likewise: it takes last call's place
+/**
+ * For somebody who has not posted in three days or more. It replaces the window one rather
+ * than arriving beside it. It says how long it has really been (since_days, schema v63);
+ * without the number it does not guess one. From a week on it is a fresh start, with no
+ * guilt in it: the crew is the reason to come back, not a debt.
+ */
+export function lapsedFor(n: Notice, day = today()): Lines {
+  const d = Number.isFinite(n.since_days as number) ? Math.round(n.since_days as number) : null;
+  const crew = n.group_name || 'Your crew';
+  if (d !== null && d >= 7) {
+    return { title: '🌱 Fresh start today?', body: pick([
+      `It's been ${d} days. No guilt, just one small post to get rolling. ${crew} is cheering for you 🙌`,
+      `🙌 ${crew} would love to see you back. One post is all it takes.`,
+    ], n.user_id, day, 'lapsed7') };
+  }
+  const since = d !== null && d >= 3 ? `${d} days since your last post.` : "It's been a few days.";
+  const back = `${since} One quick rep and you're back 💪`;
+  if (!n.group_name) return { title: '👋 Your crew misses you', body: back };
+  const spot = `🌱 Your spot in ${n.group_name} is still yours. Jump back in with one post.`;
+  return { title: `👋 ${n.group_name} misses you`, body: pick(
+    n.others > 0 ? [back, spot, '💬 Your crew posted today. Come see what you missed 👀'] : [back, spot],
+    n.user_id, day, n.kind) };
+}
+
+const MONTHS = ['January', 'February', 'March', 'April', 'May', 'June', 'July', 'August', 'September', 'October', 'November', 'December'];
+const monthOf = (d?: string | null) => MONTHS[+(d ?? '').slice(5, 7) - 1] ?? '';
+// "Sam's", "Mornings'".
+const whose = (s: string) => /s$/i.test(s) ? `${s}'` : `${s}'s`;
+const listOf = (xs: string[]) => xs.length <= 2 ? xs.join(' and ') : `${xs.slice(0, -1).join(', ')} and ${xs.at(-1)}`;
+
+/**
+ * The 1st, in the morning: last month's awards are in. It does not say who won: that is what
+ * opening the app is for, and a lock screen that gave it away would be the whole of it.
+ */
+export function awardsFor(n: Notice): Lines {
+  const month = monthOf(n.award_month), more = Math.max(0, (n.award_groups ?? 1) - 1);
+  const title = month ? `🏆 ${month} awards are in!` : '🏆 Your awards are in!';
+  const tail = 'Did you take one home? 👀';
+  if (!n.group_name) return { title, body: `Your group's awards just dropped. ${tail}` };
+  return { title, body: more
+    ? `Your awards just dropped, from ${n.group_name} and ${more} more ${more === 1 ? 'group' : 'groups'}. ${tail}`
+    : `${whose(n.group_name)} awards just dropped. ${tail}` };
+}
+
+/**
+ * Three days left in the month, to everybody but whoever leads Most in one video: their name
+ * and their number, which is the thing to beat.
+ */
+export function beatFor(n: Notice): Lines {
+  const who = (n.award_leaders ?? []).filter(Boolean);
+  if (!who.length || !(n.award_amount! > 0)) {
+    return { title: '🥇 Most in one video', body: '3 days left to take Most in one video. Think you can? 😏' };
+  }
+  const names = listOf(who);
+  return { title: who.length === 1 ? `🥇 ${whose(names)} on top` : `🥇 ${names} are on top`,
+           body: `3 days left to beat ${whose(names)} ${n.award_amount} ${n.award_metric ?? ''}`.trimEnd() + ' for Most in one video. Think you can? 😏' };
+}
+
+// The tag per kind. The tag is what makes today's replace yesterday's rather than stacking
+// up on the lock screen, and it is the iOS thread: the titles changing does not touch it.
+export const NOTICE_META: Record<Notice['kind'], { tag: string }> = {
+  open: { tag: 'day-open' },
+  lastcall: { tag: 'day-last' },
+  lapsed: { tag: 'day-open' },     // the one it stands in for
+  challenge: { tag: 'day-last' },  // likewise: it takes last call's place
+  period: { tag: 'day-open' },     // it stands in for the window that day
+  awards: { tag: 'day-open' },     // and so do both of these
+  beat: { tag: 'day-open' },
 };
 
-export function noticeBody(n: Notice): string {
-  return n.kind === 'open' ? windowFor(n)
+export function noticeFor(n: Notice, day = today()): Lines {
+  return n.kind === 'open' ? windowFor(n, day)
     : n.kind === 'challenge' ? challengeFor(n)
-    : n.kind === 'lastcall' ? lastCallFor(n)
-    : lapsedFor(n);
+    : n.kind === 'lastcall' ? lastCallFor(n, day)
+    : n.kind === 'period' ? periodFor(n)
+    : n.kind === 'awards' ? awardsFor(n)
+    : n.kind === 'beat' ? beatFor(n)
+    : lapsedFor(n, day);
 }
 
 // Clearing out yesterday's stories.
@@ -251,13 +528,16 @@ export function noticeBody(n: Notice): string {
 // Kept apart from index.ts, like message.ts and push.ts, so it can be run and checked
 // without a Deno runtime or any of the secrets.
 
-export type StoryRow = { id: number; media_path: string | null };
+// media_store says which place holds the file: 'r2', or the stories bucket otherwise.
+export type StoryRow = { id: number; media_path: string | null; media_store?: string | null };
 
 export type SweepDeps = {
   // Expired rows, oldest first, at most `limit` of them.
   list: (cutoff: string, limit: number) => Promise<StoryRow[]>;
   // Remove these files from the stories bucket. Resolves false if the bucket said no.
   removeFiles: (paths: string[]) => Promise<boolean>;
+  // The same for files on R2 (schema v50).
+  removeR2: (paths: string[]) => Promise<boolean>;
   // Drop these rows.
   removeRows: (ids: number[]) => Promise<void>;
   now?: () => number;
@@ -284,7 +564,9 @@ export async function sweepStories(d: SweepDeps) {
   if (!old.length) return { rows: 0, files: 0, held: false };
 
   const paths = old.map(s => s.media_path).filter((p): p is string => !!p);
-  if (paths.length && !(await d.removeFiles(paths))) {
+  const onR2 = new Set(old.filter(s => s.media_store === 'r2' && s.media_path).map(s => s.media_path));
+  const r2 = paths.filter(p => onR2.has(p)), bucket = paths.filter(p => !onR2.has(p));
+  if ((bucket.length && !(await d.removeFiles(bucket))) || (r2.length && !(await d.removeR2(r2)))) {
     // Held rather than half-done: the rows stay, so next hour finds the same files again.
     return { rows: 0, files: 0, held: true };
   }
@@ -338,9 +620,9 @@ const SUPABASE_URL = Deno.env.get('SUPABASE_URL')!;
 const SERVICE_KEY = Deno.env.get('SUPABASE_SERVICE_ROLE_KEY')!;
 const VAPID_PUBLIC = Deno.env.get('VAPID_PUBLIC_KEY')!;
 const VAPID_PRIVATE = Deno.env.get('VAPID_PRIVATE_KEY')!;
-const VAPID_SUBJECT = Deno.env.get('VAPID_SUBJECT') ?? 'mailto:hello@quota.app';
+const VAPID_SUBJECT = Deno.env.get('VAPID_SUBJECT') ?? 'mailto:support@hitquota.app';
 const HOOK_SECRET = Deno.env.get('HOOK_SECRET')!;
-const SITE_URL = Deno.env.get('SITE_URL') ?? 'https://quota-jet.vercel.app';
+const SITE_URL = Deno.env.get('SITE_URL') ?? 'https://app.hitquota.app';
 // Who to tell when the machinery stops. Unset and none of this runs: an alarm with nowhere
 // to ring is not worth a query an hour.
 const OWNER_USER_ID = Deno.env.get('OWNER_USER_ID') ?? '';
@@ -360,8 +642,9 @@ const rest = async (path: string, init: RequestInit = {}) => {
 type Sender = (payload: string, sub: Subscription & { endpoint: string }) => Promise<number>;
 
 // Send one message to each of a set of people, and tidy up after the ones whose browser
-// has thrown the subscription away. Both reminders below go through this.
-async function blast(messages: Map<string, string>, title: string, tag: string) {
+// has thrown the subscription away. Both reminders below go through this. Each person has
+// their own title as well as their own words, because the day's notices say whose day it is.
+async function blast(messages: Map<string, Lines>, tag: string) {
   const ids = [...messages.keys()];
   if (!ids.length) return { people: 0, sent: 0, pruned: 0 };
   const subs: (Subscription & { endpoint: string; user_id: string })[] =
@@ -369,8 +652,7 @@ async function blast(messages: Map<string, string>, title: string, tag: string) 
 
   const results = await Promise.all(subs.map(async (s) => {
     const payload = JSON.stringify({
-      title,
-      body: messages.get(s.user_id),
+      ...messages.get(s.user_id),
       url: `${SITE_URL}/`,
       tag,                           // replaces yesterday's rather than stacking up
     });
@@ -396,43 +678,49 @@ async function blast(messages: Map<string, string>, title: string, tag: string) 
 Deno.serve(async (req) => {
   // The cron job is the only caller; a shared secret keeps the endpoint from being driven
   // by anyone who finds the URL.
-  if (req.headers.get('x-hook-secret') !== HOOK_SECRET) return new Response('forbidden', { status: 403 });
+  if (!sameSecret(req.headers.get('x-hook-secret'), HOOK_SECRET)) return new Response('forbidden', { status: 403 });
 
   // Two questions on the same hourly beat, because both are "whose clock says so right
   // now" and neither is worth a cron job, a function and a secret of its own. Each claims
   // what it returns, so an overlapping run cannot wake anybody twice.
   const [due, notices] = await Promise.all([
     rest('rpc/wheel_due_now', { method: 'POST', body: '{}' }) as Promise<Due[]>,
-    // A project that has not run the v34 block has no such function; that is not a reason
-    // for spin day to stop working.
-    (rest('rpc/notices_due_now', { method: 'POST', body: '{}' }) as Promise<Notice[]>).catch(() => []),
+    // The day's notices with the month's awards in them (v64), and before that block has been
+    // run the same notices without them. A project that has not run the v34 block has neither;
+    // that is not a reason for spin day to stop working.
+    (rest('rpc/day_notices_now', { method: 'POST', body: '{}' }) as Promise<Notice[]>)
+      .catch(() => rest('rpc/notices_due_now', { method: 'POST', body: '{}' }) as Promise<Notice[]>)
+      .catch(() => []),
   ]);
 
   const spin = due.length
-    ? await blast(remindersFor(due), 'Today is wheel spin day', 'wheel-day')
+    ? await blast(new Map([...remindersFor(due)].map(([u, body]) => [u, { title: SPIN_TITLE, body }])), 'wheel-day')
     : { people: 0, sent: 0, pruned: 0 };
 
   // The database already decided who gets what; all that is left is to say it. Each kind
   // goes out as its own blast because the title and the tag differ, and the tag is what
   // makes the lapsed message replace the window one instead of landing beside it.
-  const byKind = new Map<Notice['kind'], Map<string, string>>();
+  const byKind = new Map<Notice['kind'], Map<string, Lines>>();
+  const day0 = today();
   for (const n of notices) {
-    const m = byKind.get(n.kind) ?? new Map<string, string>();
-    m.set(n.user_id, noticeBody(n));
+    const m = byKind.get(n.kind) ?? new Map<string, Lines>();
+    m.set(n.user_id, noticeFor(n, day0));
     byKind.set(n.kind, m);
   }
   const day: Record<string, unknown> = {};
   for (const [kind, msgs] of byKind) {
     const meta = NOTICE_META[kind];
-    day[kind] = await blast(msgs, meta.title, meta.tag);
+    if (!meta) continue;             // a kind from a newer database than this function knows
+    day[kind] = await blast(msgs, meta.tag);
   }
 
   // And the third thing on this beat: yesterday's stories. It is here rather than in
   // pg_cron because deleting a file is the storage API's job and SQL is no longer allowed
-  // to do it — see sweep.ts.
+  // to do it — see sweep.ts. One under review, or taken down, is kept for the moderators
+  // (hidden_at is set on both), so the sweep leaves it alone.
   const swept = await sweepStories({
     list: (cutoff, limit) =>
-      rest(`stories?created_at=lt.${encodeURIComponent(cutoff)}&select=id,media_path&order=created_at.asc&limit=${limit}`) as Promise<StoryRow[]>,
+      rest(`stories?created_at=lt.${encodeURIComponent(cutoff)}&hidden_at=is.null&select=*&order=created_at.asc&limit=${limit}`) as Promise<StoryRow[]>,
     removeFiles: async (paths) => {
       const res = await fetch(`${SUPABASE_URL}/storage/v1/object/stories`, {
         method: 'DELETE',
@@ -441,6 +729,8 @@ Deno.serve(async (req) => {
       });
       return res.ok;
     },
+    // A story on R2 (schema v50) has no bucket to ask; it is removed there, one at a time.
+    removeR2: async (paths) => (await Promise.all(paths.map(removeObject))).every(Boolean),
     removeRows: async (ids) => { await rest(`stories?id=in.(${ids.join(',')})`, { method: 'DELETE' }); },
   }).catch(e => ({ rows: 0, files: 0, held: true, error: String(e) }));
 
@@ -461,7 +751,7 @@ Deno.serve(async (req) => {
       body: JSON.stringify([{ user_id: OWNER_USER_ID, day: today, kind: 'cronalert' }]),
     }).catch(() => []);
     if (!Array.isArray(claimed) || !claimed.length) return { checked: true, failing: rows.length, said: false };
-    const sent = await blast(new Map([[OWNER_USER_ID, cronAlertBody(rows)]]), 'Quota needs a look', 'cron-health');
+    const sent = await blast(new Map([[OWNER_USER_ID, { title: 'Quota needs a look', body: cronAlertBody(rows) }]]), 'cron-health');
     return { checked: true, failing: rows.length, said: true, sent };
   })();
 

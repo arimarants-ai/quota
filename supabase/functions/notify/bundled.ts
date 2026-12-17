@@ -89,10 +89,123 @@ export async function encrypt(plaintext: string, p256dh: string, auth: string, s
 
 export type Subscription = { endpoint: string; p256dh: string; auth: string };
 
+// ---- the native app
+// The App Store and Play Store app cannot use Web Push: its token comes from Apple (APNs)
+// or Google (FCM) and is stored in the same table, with an endpoint of `apns:<token>` or
+// `fcm:<token>`. Everything else about a notification is the same payload the web one
+// gets, so both callers (notify and wheelday) go on calling send() and nothing else.
+//
+// The keys are read here rather than passed in, so neither caller has to change:
+//   APNS_KEY (the .p8 file's contents), APNS_KEY_ID, APNS_TEAM_ID, APNS_TOPIC (bundle id)
+//   FCM_SERVICE_ACCOUNT (the service account JSON from Firebase)
+const env = (k: string): string | undefined =>
+  (globalThis as any).Deno?.env.get(k) ?? (globalThis as any).process?.env?.[k];
+
+const pemBody = (pem: string) => unb64u(pem.replace(/-----[^-]+-----/g, '').replace(/\s+/g, '').replace(/\+/g, '-').replace(/\//g, '_'));
+
+/** A signed JWT. ES256 (APNs) comes back from Web Crypto as raw r||s, which is what JWS wants. */
+export async function jwt(header: object, claims: object, pem: string, alg: 'ES256' | 'RS256') {
+  const signed = `${b64u(enc.encode(JSON.stringify(header)))}.${b64u(enc.encode(JSON.stringify(claims)))}`;
+  const algo = alg === 'ES256' ? { name: 'ECDSA', namedCurve: 'P-256' } : { name: 'RSASSA-PKCS1-v1_5', hash: 'SHA-256' };
+  const key = await subtle.importKey('pkcs8', pemBody(pem), algo, false, ['sign']);
+  const sig = await subtle.sign(alg === 'ES256' ? { name: 'ECDSA', hash: 'SHA-256' } : 'RSASSA-PKCS1-v1_5', key, enc.encode(signed));
+  return `${signed}.${b64u(sig)}`;
+}
+
+// Both services want the same credential reused rather than minted per message: Apple
+// refuses a provider token refreshed more than once every 20 minutes, and Google's access
+// token lasts an hour. Kept for 50 minutes.
+const held: Record<string, { v: string; at: number }> = {};
+const reuse = async (k: string, make: () => Promise<string>) => {
+  if (held[k] && Date.now() - held[k].at < 50 * 60e3) return held[k].v;
+  held[k] = { v: await make(), at: Date.now() };
+  return held[k].v;
+};
+
+type Note = { title?: string; body?: string; url?: string; tag?: string };
+
+/** What Apple is sent. The address rides alongside aps, where the app reads it on a tap. */
+export const apnsBody = (n: Note) => JSON.stringify({
+  aps: { alert: { title: n.title ?? 'Quota', body: n.body ?? '' }, sound: 'default', ...(n.tag ? { 'thread-id': n.tag } : {}) },
+  url: n.url ?? '',
+});
+/** What Google is sent. Data values must be strings. */
+export const fcmBody = (token: string, n: Note) => JSON.stringify({
+  message: { token, notification: { title: n.title ?? 'Quota', body: n.body ?? '' }, data: { url: n.url ?? '' },
+    android: n.tag ? { notification: { tag: n.tag } } : undefined },
+});
+
+// One request to Apple, for a notification or a Live Activity alike: the provider token, the
+// production host first and the sandbox only when production does not know the token, and
+// 410 for a token neither knows, so the caller prunes it.
+async function apnsPost(token: string, o: { type: 'alert' | 'liveactivity'; topic: string; body: string; collapse?: string }): Promise<number> {
+  const key = env('APNS_KEY'), kid = env('APNS_KEY_ID'), iss = env('APNS_TEAM_ID');
+  if (!key || !kid || !iss) throw new Error('APNs is not set up: APNS_KEY, APNS_KEY_ID and APNS_TEAM_ID are missing');
+  const auth = await reuse('apns', () => jwt({ alg: 'ES256', kid }, { iss, iat: Math.floor(Date.now() / 1000) }, key, 'ES256'));
+  const post = (host: string) => fetch(`https://${host}/3/device/${token}`, {
+    method: 'POST',
+    headers: {
+      authorization: `bearer ${auth}`, 'apns-topic': o.topic,
+      'apns-push-type': o.type, 'apns-priority': '10',
+      ...(o.collapse ? { 'apns-collapse-id': o.collapse.slice(0, 64) } : {}),
+    },
+    body: o.body,
+  });
+  // A build run from Xcode gets a token from Apple's sandbox, and one from TestFlight or the
+  // App Store gets a production one. Nothing on the token says which, so production is tried
+  // first and the sandbox only when production does not know the token.
+  let res = await post('api.push.apple.com');
+  let why = res.ok ? '' : (await res.json().catch(() => ({}))).reason ?? '';
+  if (res.status === 400 && why === 'BadDeviceToken') {
+    res = await post('api.sandbox.push.apple.com');
+    why = res.ok ? '' : (await res.json().catch(() => ({}))).reason ?? '';
+    if (res.status === 400 && why === 'BadDeviceToken') return 410;   // neither knows it: prune
+  }
+  return res.status === 410 || why === 'Unregistered' ? 410 : res.status;
+}
+
+const appTopic = () => env('APNS_TOPIC') ?? 'app.hitquota.quota';
+
+const sendApns = (token: string, n: Note) =>
+  apnsPost(token, { type: 'alert', topic: appTopic(), body: apnsBody(n), collapse: n.tag });
+
+/** Update or end a Live Activity: its own push type, and its own topic off the app's. */
+export const sendLiveActivity = (token: string, body: string) =>
+  apnsPost(token, { type: 'liveactivity', topic: `${appTopic()}.push-type.liveactivity`, body });
+
+async function sendFcm(token: string, n: Note): Promise<number> {
+  const raw = env('FCM_SERVICE_ACCOUNT');
+  if (!raw) throw new Error('FCM is not set up: FCM_SERVICE_ACCOUNT is missing');
+  const sa = JSON.parse(raw);
+  const access = await reuse('fcm', async () => {
+    const now = Math.floor(Date.now() / 1000);
+    const assertion = await jwt({ alg: 'RS256', typ: 'JWT' }, {
+      iss: sa.client_email, scope: 'https://www.googleapis.com/auth/firebase.messaging',
+      aud: 'https://oauth2.googleapis.com/token', iat: now, exp: now + 3600,
+    }, sa.private_key, 'RS256');
+    const r = await fetch('https://oauth2.googleapis.com/token', {
+      method: 'POST', headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+      body: `grant_type=urn%3Aietf%3Aparams%3Aoauth%3Agrant-type%3Ajwt-bearer&assertion=${assertion}`,
+    });
+    if (!r.ok) throw new Error(`FCM sign-in refused: ${r.status} ${await r.text()}`);
+    return (await r.json()).access_token;
+  });
+  const res = await fetch(`https://fcm.googleapis.com/v1/projects/${sa.project_id}/messages:send`, {
+    method: 'POST', headers: { Authorization: `Bearer ${access}`, 'Content-Type': 'application/json' },
+    body: fcmBody(token, n),
+  });
+  return res.status === 404 ? 410 : res.status;   // UNREGISTERED: the app is gone from that phone
+}
+
 /** Send one notification. Returns the HTTP status so callers can prune dead endpoints. */
 export async function send(sub: Subscription, payload: string, opts: {
   publicKey: string; privateKey: string; subject: string; ttl?: number;
 }): Promise<number> {
+  const native = /^(apns|fcm):(.+)$/.exec(sub.endpoint);
+  if (native) {
+    const n: Note = JSON.parse(payload);
+    return native[1] === 'apns' ? sendApns(native[2], n) : sendFcm(native[2], n);
+  }
   const body = await encrypt(payload, sub.p256dh, sub.auth);
   const res = await fetch(sub.endpoint, {
     method: 'POST',
@@ -107,17 +220,44 @@ export async function send(sub: Subscription, payload: string, opts: {
   return res.status;
 }
 
+// Whether the secret a caller sent is the one this function was given. Every byte is
+// looked at whatever the first difference, so how long it takes says nothing about it.
+export function sameSecret(given: string | null, want: string | undefined): boolean {
+  if (!want || given == null) return false;
+  const a = new TextEncoder().encode(given), b = new TextEncoder().encode(want);
+  let d = a.length ^ b.length;
+  for (let i = 0; i < b.length; i++) d |= (a[i] ?? 0) ^ b[i];
+  return d === 0;
+}
+
 // Pure notification-text logic, kept out of index.ts so it can be tested without Deno.
 export type Quota = { metric: string; target: number };
 export type Post = { metric: string; amount: number };
 
 /**
- * Text for a new post. `dayPosts` is everything the poster has logged in this
- * group today, including the post that just landed. `challenge` is what the wheel
- * gave them, when the post was marked as done with it: "did 25 decline pushups"
- * rather than "did 25 pushups".
+ * How often a group's goal is (schema v60). A month's or a year's quota is a total, so the
+ * posts that count towards it are the whole stretch's, not the day's. A week's is still a
+ * day's quota, done on some days of the week, so a post is measured against its day.
  */
-export function messageFor(name: string, metric: string, amount: number, quotas: Quota[], dayPosts: Post[], challenge?: string | null, where?: string | null): string {
+export type Schedule = 'daily' | 'days' | 'weekly' | 'monthly' | 'yearly';
+export const isTotal = (s?: string | null) => s === 'monthly' || s === 'yearly';
+/** The first day of the stretch `day` (YYYY-MM-DD) falls in, for the posts that add up. */
+export function totalFrom(schedule: string | null | undefined, day: string): string {
+  return schedule === 'monthly' ? `${day.slice(0, 7)}-01` : schedule === 'yearly' ? `${day.slice(0, 4)}-01-01` : day;
+}
+
+/** A push's two lines. The title is what the lock screen shows first, so it says who. */
+export type Lines = { title: string; body: string };
+
+/**
+ * Text for a new post. `dayPosts` is everything the poster has logged in this
+ * group today, including the post that just landed — or, for a group whose goal is a
+ * month's or a year's total, everything this stretch. `challenge` is what the wheel
+ * gave them, when the post was marked as done with it: "25 decline pushups"
+ * rather than "25 pushups". `seed` picks the wording (the post's id), so the same
+ * news does not read the same way every time.
+ */
+export function messageFor(name: string, metric: string, amount: number, quotas: Quota[], dayPosts: Post[], challenge?: string | null, where?: string | null, schedule?: string | null, seed = 0): Lines {
   const totals = new Map<string, number>();
   for (const p of dayPosts) totals.set(p.metric, (totals.get(p.metric) ?? 0) + p.amount);
 
@@ -128,11 +268,17 @@ export function messageFor(name: string, metric: string, amount: number, quotas:
     && !quotas.every(q => hit(q, q.metric === metric ? amount : 0));
 
   const what = challenge ? `${amount} ${challenge} ${metric}` : `${amount} ${metric}`;
-  // Named as the thing that happened rather than left to be worked out. "Sam did 30
-  // pushups" reads on a lock screen as something Sam mentioned; what it means is that Sam
-  // posted proof, in a group, and there is something there to go and look at.
   const wheresit = where ? ` in ${where}` : '';
-  return justFinished ? `${name} finished the day's goal${wheresit}` : `${name} posted ${what}${wheresit}`;
+  if (justFinished) {
+    const goal = schedule === 'monthly' ? "this month's goal" : schedule === 'yearly' ? "this year's goal" : "today's goal";
+    return { title: `✅ ${name} hit the goal`, body: `${name} finished ${goal}${wheresit} 🎉 You next?` };
+  }
+  const bodies = [
+    `${what}${wheresit}. Go watch it, then post yours 👀`,
+    `🔥 ${name}'s in with ${what}. Your turn?`,
+    `📹 New proof from ${name}${wheresit}.`,
+  ];
+  return { title: `💪 ${name} just posted`, body: bodies[Math.abs(Math.trunc(seed)) % bodies.length] };
 }
 
 /**
@@ -143,16 +289,22 @@ export function messageFor(name: string, metric: string, amount: number, quotas:
  * `mine` is true when the post being questioned is the reader's own. Everyone else in the
  * group is being asked to vote; the person it is about is being told, and has no vote.
  */
-export function flagFor(name: string, what: string, mine: boolean): string {
-  return mine ? `${name} questioned your ${what}. The group is deciding.`
-              : `${name} questioned ${what}. Have your say.`;
+export function flagFor(name: string, what: string, mine: boolean): Lines {
+  return mine ? { title: `🚩 ${name} questioned your post`, body: 'The group is voting on it now. Tap to see.' }
+              : { title: '🗳️ Your vote counts', body: `${name} questioned ${what}. Have your say.` };
 }
-export function verdictFor(what: string, upheld: boolean, mine: boolean): string {
-  if (mine) {
-    return upheld ? `The group says your ${what} needs redoing. There is still time today.`
-                  : `The group let your ${what} stand.`;
+// `cut` is how much of it an upheld flag took off, as "20 of 60 pushups", when that was not
+// the whole post. The rest of the post still counts.
+export function verdictFor(what: string, upheld: boolean, mine: boolean, cut?: string | null): Lines {
+  if (upheld && cut) {
+    return mine ? { title: `🔁 ${cut} removed`, body: `The group took ${cut} off. There's still time today to make it up 💪` }
+                : { title: '🗳️ The votes are in', body: `The group removed ${cut}.` };
   }
-  return upheld ? `The group says ${what} needs redoing.` : `The group let ${what} stand.`;
+  if (mine) {
+    return upheld ? { title: '🔁 Redo needed', body: `The group says your ${what} needs a redo. There's still time today, you've got this 💪` }
+                  : { title: '✅ Your post stands', body: `The group let your ${what} stand. Nice work 🙌` };
+  }
+  return { title: '🗳️ The votes are in', body: upheld ? `The group says ${what} needs a redo.` : `The group let ${what} stand.` };
 }
 
 /**
@@ -162,9 +314,10 @@ export function verdictFor(what: string, upheld: boolean, mine: boolean): string
  * Who, and what they did, but never the words: a notification is a reason to open the app,
  * and what somebody said is read there, in the conversation it belongs to.
  */
-export function chatFor(name: string, where?: string | null, replied = false): string {
-  if (replied) return where ? `${name} replied to you in ${where}` : `${name} replied to your message`;
-  return where ? `${name} messaged ${where}` : `${name} sent you a message`;
+export function chatFor(name: string, where?: string | null, replied = false): Lines {
+  if (replied) return { title: `↩️ ${name} replied to you`, body: where ? `Jump back into ${where}` : `${name} replied to your message` };
+  return where ? { title: `💬 ${name} messaged ${where}`, body: 'Tap to read it' }
+               : { title: `💬 Message from ${name}`, body: 'Tap to see what they said' };
 }
 
 /** Who did it, by the name they chose, falling back to the one they signed up with. */
@@ -173,36 +326,71 @@ export const who = (p: Who) => p.display_name || p.username;
 
 /**
  * Text for everything that is not a post. Kept here with the rest so it can be read
- * beside what a post says, and tested without Deno or a database.
+ * beside what a post says, and tested without Deno or a database. Who, never the words
+ * of a comment: those are read in the app, under the post they belong to.
  */
-export function socialFor(kind: 'friend' | 'group' | 'comment' | 'reply' | 'like' | 'reaction' | 'story_like' | 'story_reaction' | 'comment_like' | 'message_reaction' | 'accepted_friend' | 'joined_group', name: string, extra?: string | null): string {
-  if (kind === 'friend') return `${name} sent you a friend request`;
-  if (kind === 'message_reaction') return `${name} reacted ${extra ?? ''} to your message`.replace(/ {2,}/g, ' ');
-  // Somebody said yes. Worth hearing: an invitation sent and never spoken of again is the
-  // one thing in the app that used to just quietly happen.
-  if (kind === 'accepted_friend') return `${name} accepted your friend request`;
-  if (kind === 'joined_group') return `${name} joined ${extra}`;
-  if (kind === 'group') return `${name} added you to ${extra}`;
-  if (kind === 'like') return `${name} liked your proof`;
-  if (kind === 'reaction') return `${name} reacted ${extra ?? ''} to your proof`.replace(/ {2,}/g, ' ');
-  // A story says so, because it is gone in a day and the post it is not is still there.
-  if (kind === 'story_like') return `${name} liked your story`;
-  if (kind === 'story_reaction') return `${name} reacted ${extra ?? ''} to your story`.replace(/ {2,}/g, ' ');
-  // Who, not what. The words are read in the app, under the post they belong to.
-  if (kind === 'comment_like') return `${name} liked your comment`;
-  if (kind === 'reply') return `${name} replied to your comment`;
-  return `${name} commented on your proof`;
+export function socialFor(kind: 'friend' | 'group' | 'comment' | 'reply' | 'like' | 'reaction' | 'story_like' | 'story_reaction' | 'comment_like' | 'message_reaction' | 'accepted_friend' | 'joined_group', name: string, extra?: string | null): Lines {
+  const reacted = (on: string) => ({
+    title: `${extra ? `${extra} ` : ''}${name} reacted`,
+    body: `${name} reacted ${extra ?? ''} to your ${on}`.replace(/ {2,}/g, ' '),
+  });
+  switch (kind) {
+    case 'friend': return { title: '👋 New friend request', body: `${name} wants to keep you accountable. Accept?` };
+    case 'accepted_friend': return { title: `🤝 You and ${name} are friends`, body: `${name} accepted your request. Say hi!` };
+    case 'group': return { title: "🎉 You're in!", body: `${name} added you to ${extra}. See what the crew's up to 👀` };
+    case 'joined_group': return { title: `🙌 Welcome, ${name}!`, body: `${name} just joined ${extra}.` };
+    case 'like': return { title: `❤️ ${name} liked your proof`, body: 'Nice work, keep it rolling 💪' };
+    case 'reaction': return reacted('proof');
+    case 'story_like': return { title: `❤️ ${name} liked your story`, body: 'Stories vanish in a day. Go see who else watched.' };
+    case 'story_reaction': return reacted('story');
+    case 'message_reaction': return reacted('message');
+    case 'comment_like': return { title: `👍 ${name} liked your comment`, body: "Looks like you're funny 😄" };
+    case 'reply': return { title: `↩️ ${name} replied`, body: `${name} replied to your comment. Keep the convo going!` };
+    default: return { title: `💬 ${name} commented`, body: `${name} commented on your proof. Tap to see what they said 👀` };
+  }
 }
 
 /**
  * A forfeit. The group hears who owes and what, in the words the group chose; the person
  * who owed hears when somebody else marked it paid. Never money, so never an amount.
  */
-export function forfeitFor(name: string, forfeit: string): string {
-  return `${name} owes the crew: ${forfeit}`;
+export function forfeitFor(name: string, forfeit: string): Lines {
+  return { title: `😬 ${name} owes the crew`, body: `Forfeit: ${forfeit}. Time to collect` };
 }
-export function forfeitPaidFor(name: string, forfeit?: string | null): string {
-  return forfeit ? `${name} marked your forfeit paid: ${forfeit}` : `${name} marked your forfeit paid`;
+export function forfeitPaidFor(name: string): Lines {
+  return { title: "✅ You're square", body: `${name} marked your forfeit paid. Debt cleared 🙌` };
+}
+
+/**
+ * Reports. What a reason is called when a person reads it: the database's own words are
+ * for the database. Shared with the moderation function, so the push and the email and the
+ * app never call the same thing two different names.
+ */
+export const REASON_LABEL: Record<string, string> = {
+  spam: 'spam', harassment: 'harassment', hate: 'hate', sexual: 'sexual content',
+  violence: 'violence', self_harm: 'self-harm', fake: 'fake proof', other: 'something else',
+};
+export const reasonLabel = (r: string | null | undefined) => REASON_LABEL[String(r ?? '')] ?? String(r ?? 'something').replace(/_/g, '-');
+
+const IMAGE = /\.(jpe?g|png|webp|heic|heif|gif|avif)$/i;
+/** What the reported thing is, in a word: a post is a video unless its file is a picture. */
+export function thingWord(what: string | null | undefined, path?: string | null): string {
+  if (what === 'post') return path && IMAGE.test(path) ? 'photo' : 'video';
+  if (what === 'story' || what === 'comment' || what === 'message') return what;
+  if (what === 'user') return 'profile';
+  return 'post';
+}
+
+/** The moderators' push for a new report. Who, what, where and why, and nothing about who reported it. */
+export function reportFor(name: string | null | undefined, thing: string, group: string | null | undefined, reason: string | null | undefined): string {
+  const who = name ? `${name}'s` : 'A';
+  const what = name ? thing : thing.toLowerCase();
+  return `${who} ${what}${group ? ` in ${group}` : ''} was reported for ${reasonLabel(reason)}. Tap to review.`;
+}
+
+/** The thank-you the person who reported something hears, once it has been decided. */
+export function reportDecidedFor(removed: boolean): Lines {
+  return { title: '🙏 Thanks for reporting', body: removed ? 'We took it down.' : "We looked into it and it's staying up." };
 }
 
 // Fan out a push notification to a group when someone posts proof.
@@ -212,9 +400,9 @@ const SUPABASE_URL = Deno.env.get('SUPABASE_URL')!;
 const SERVICE_KEY = Deno.env.get('SUPABASE_SERVICE_ROLE_KEY')!;
 const VAPID_PUBLIC = Deno.env.get('VAPID_PUBLIC_KEY')!;
 const VAPID_PRIVATE = Deno.env.get('VAPID_PRIVATE_KEY')!;
-const VAPID_SUBJECT = Deno.env.get('VAPID_SUBJECT') ?? 'mailto:hello@quota.app';
+const VAPID_SUBJECT = Deno.env.get('VAPID_SUBJECT') ?? 'mailto:support@hitquota.app';
 const HOOK_SECRET = Deno.env.get('HOOK_SECRET')!;
-const SITE_URL = Deno.env.get('SITE_URL') ?? 'https://quota-jet.vercel.app';
+const SITE_URL = Deno.env.get('SITE_URL') ?? 'https://app.hitquota.app';
 
 const rest = async (path: string, init: RequestInit = {}) => {
   const res = await fetch(`${SUPABASE_URL}/rest/v1/${path}`, {
@@ -227,7 +415,7 @@ const rest = async (path: string, init: RequestInit = {}) => {
 
 Deno.serve(async (req) => {
   // The trigger is the only caller; a shared secret keeps the endpoint from being driven by anyone else.
-  if (req.headers.get('x-hook-secret') !== HOOK_SECRET) return new Response('forbidden', { status: 403 });
+  if (!sameSecret(req.headers.get('x-hook-secret'), HOOK_SECRET)) return new Response('forbidden', { status: 403 });
 
   // The trigger says what kind of thing happened rather than leaving it to be guessed
   // from the shape of the row: an invite carries a group_id too, and reading one as a post
@@ -275,6 +463,32 @@ Deno.serve(async (req) => {
   const atPost = (id: number) => `${SITE_URL}/#post-${id}`;
   const atComment = (id: number) => `${SITE_URL}/#comment-${id}`;
 
+  // A report. Only the people in `moderators` hear about it: whose it is, what it is, where,
+  // and why, in words — never who reported it. The tap opens that report in the app.
+  // The tag is the report's own, so two reports never replace each other on a lock screen.
+  if (kind === 'report') {
+    const { id, what, reason, user_id: owner, thing_id, media_path } = record ?? {};
+    let gid: number | null = record?.group_id ?? null;
+    // Where it was said, read off the thing itself when the report did not say.
+    if (!gid && thing_id && (what === 'comment' || what === 'message')) {
+      if (what === 'message') gid = (await rest(`messages?id=eq.${thing_id}&select=group_id`).catch(() => []))[0]?.group_id ?? null;
+      else {
+        const [c] = await rest(`comments?id=eq.${thing_id}&select=post_id`).catch(() => []);
+        if (c) gid = (await rest(`posts?id=eq.${c.post_id}&select=group_id`).catch(() => []))[0]?.group_id ?? null;
+      }
+    }
+    const [mods, [poster], group] = await Promise.all([
+      rest('moderators?select=user_id') as Promise<{ user_id: string }[]>,
+      owner ? rest(`profiles?id=eq.${owner}&select=username,display_name`).catch(() => []) : Promise.resolve([]),
+      gid ? rest(`groups?id=eq.${gid}&select=name`).catch(() => []) : Promise.resolve([]),
+    ]);
+    return blast(mods.map(m => m.user_id), JSON.stringify({
+      title: 'Quota: new report',
+      body: reportFor(poster ? who(poster) : null, thingWord(what, media_path), group?.[0]?.name ?? null, reason),
+      url: `${SITE_URL}/#report-${id ?? ''}`, tag: `report-${id ?? Date.now()}`,
+    }));
+  }
+
   if (kind === 'invite') {
     const { type, from_user, to_user, group_id: gid } = record ?? {};
     if (!from_user || !to_user) return new Response('ignored', { status: 200 });
@@ -285,8 +499,7 @@ Deno.serve(async (req) => {
     if (!from) return new Response('ignored', { status: 200 });
     const isGroup = type === 'group' && group?.[0];
     return blast([to_user], JSON.stringify({
-      title: 'Quota',
-      body: socialFor(isGroup ? 'group' : 'friend', who(from), isGroup ? group[0].name : null),
+      ...socialFor(isGroup ? 'group' : 'friend', who(from), isGroup ? group[0].name : null),
       url: `${SITE_URL}/#${isGroup ? 'groups' : 'friends'}`,
       tag: `invite-${record.id ?? to_user}`,
     }));
@@ -302,8 +515,7 @@ Deno.serve(async (req) => {
     ]);
     if (!story || !from || story.user_id === actor) return new Response('ignored', { status: 200 });
     return blast([story.user_id], JSON.stringify({
-      title: 'Quota',
-      body: socialFor(kind, who(from), kind === 'story_reaction' ? emoji : null),
+      ...socialFor(kind, who(from), kind === 'story_reaction' ? emoji : null),
       url: `${SITE_URL}/#story-${story.user_id}`,
       tag: kind === 'story_reaction' ? `story-reaction-${story_id}-${emoji}` : `story-like-${story_id}`,
     }));
@@ -322,8 +534,7 @@ Deno.serve(async (req) => {
     const [onPost] = await rest(`posts?id=eq.${comment.post_id}&select=group_id`);
     if (!(await hears(comment.user_id, onPost?.group_id))) return new Response('muted', { status: 200 });
     return blast([comment.user_id], JSON.stringify({
-      title: 'Quota',
-      body: socialFor('comment_like', who(from)),
+      ...socialFor('comment_like', who(from)),
       url: atComment(comment_id),
       tag: `comment-like-${comment_id}`,
     }));
@@ -338,7 +549,7 @@ Deno.serve(async (req) => {
     const [from] = await rest(`profiles?id=eq.${actor}&select=username,display_name`);
     if (!from) return new Response('ignored', { status: 200 });
     return blast([tell], JSON.stringify({
-      title: 'Quota', body: socialFor('accepted_friend', who(from)),
+      ...socialFor('accepted_friend', who(from)),
       url: `${SITE_URL}/#friends`, tag: `accepted-${actor}`,
     }));
   }
@@ -355,7 +566,7 @@ Deno.serve(async (req) => {
     ]);
     if (!group || !from || !members.length) return new Response('nobody to notify', { status: 200 });
     return blast(members.map((m: { user_id: string }) => m.user_id), JSON.stringify({
-      title: group.name, body: socialFor('joined_group', who(from), group.name),
+      ...socialFor('joined_group', who(from), group.name),
       url: `${SITE_URL}/#groups`, tag: `joined-${gid}-${joined}`,
     }));
   }
@@ -383,16 +594,16 @@ Deno.serve(async (req) => {
       const url = `${SITE_URL}/#chat-g:${gid}`, tag = `chat-g-${gid}`;
       // A muted group is muted for replies too: `members` already leaves them out.
       if (to && everyone.includes(to)) {
-        await blast([to], JSON.stringify({ title: group.name, body: chatFor(who(from), group.name, true), url, tag }));
+        await blast([to], JSON.stringify({ ...chatFor(who(from), group.name, true), url, tag }));
       }
       return blast(everyone.filter((u: string) => u !== to), JSON.stringify({
-        title: group.name, body: chatFor(who(from), group.name), url, tag,
+        ...chatFor(who(from), group.name), url, tag,
       }));
     }
     const other = a === actor ? b : a;
     if (!other) return new Response('ignored', { status: 200 });
     return blast([other], JSON.stringify({
-      title: 'Quota', body: chatFor(who(from), null, to === other),
+      ...chatFor(who(from), null, to === other),
       url: `${SITE_URL}/#chat-u:${actor}`, tag: `chat-u-${actor}`,
     }));
   }
@@ -413,11 +624,11 @@ Deno.serve(async (req) => {
       if (!by || !(await hears(owes, gid))) return new Response('muted', { status: 200 });
       const [marker] = await rest(`profiles?id=eq.${by}&select=username,display_name`);
       if (!marker) return new Response('ignored', { status: 200 });
-      return blast([owes], JSON.stringify({ title: group.name, body: forfeitPaidFor(who(marker), group.forfeit), url, tag: `forfeit-${gid}-${owes}` }));
+      return blast([owes], JSON.stringify({ ...forfeitPaidFor(who(marker)), url, tag: `forfeit-${gid}-${owes}` }));
     }
     const members = await rest(`group_members?group_id=eq.${gid}&user_id=neq.${owes}&muted=is.false&select=user_id`);
     return blast(members.map((m: { user_id: string }) => m.user_id), JSON.stringify({
-      title: group.name, body: forfeitFor(who(owing), group.forfeit), url, tag: `forfeit-${gid}-${owes}`,
+      ...forfeitFor(who(owing), group.forfeit), url, tag: `forfeit-${gid}-${owes}`,
     }));
   }
 
@@ -433,7 +644,7 @@ Deno.serve(async (req) => {
     if (!(await hears(msg.user_id, msg.group_id))) return new Response('muted', { status: 200 });
     const where = msg.group_id ? `g:${msg.group_id}` : `u:${actor}`;
     return blast([msg.user_id], JSON.stringify({
-      title: 'Quota', body: socialFor('message_reaction', who(from), emoji),
+      ...socialFor('message_reaction', who(from), emoji),
       url: `${SITE_URL}/#chat-${where}`, tag: `msgreact-${message_id}-${emoji}`,
     }));
   }
@@ -442,26 +653,28 @@ Deno.serve(async (req) => {
   // group hears either way, and the person it is about hears a different sentence: they are
   // being told, not asked, because they do not get a vote on their own.
   if (kind === 'flag' || kind === 'flag_closed') {
-    const { id, post_id, by_user, outcome } = record ?? {};
+    const { id, post_id, by_user, outcome, amount } = record ?? {};
     if (!post_id) return new Response('ignored', { status: 200 });
     const [[post], [raiser]] = await Promise.all([
-      rest(`posts?id=eq.${post_id}&select=user_id,group_id,metric,amount,challenge`),
+      rest(`posts?id=eq.${post_id}&removed_at=is.null&select=user_id,group_id,metric,amount,challenge`),
       by_user ? rest(`profiles?id=eq.${by_user}&select=username,display_name`) : Promise.resolve([{}]),
     ]);
     if (!post) return new Response('ignored', { status: 200 });
     const members = await rest(`group_members?group_id=eq.${post.group_id}&muted=is.false&select=user_id`);
     const what = `${post.amount} ${post.challenge ? `${post.challenge} ` : ''}${post.metric}`;
     const url = id ? `${SITE_URL}/#flag-${id}` : atPost(post_id);
+    // Part of it rather than the whole post (schema v69). No amount is the whole post.
+    const cut = amount != null && amount < post.amount ? `${amount} of ${what}` : null;
     // The owner is told about their own; everyone else is asked. Two blasts rather than
     // one, because the same words cannot be right for both.
     const others = members.map((m: { user_id: string }) => m.user_id)
       .filter((u: string) => u !== post.user_id && (kind === 'flag_closed' || u !== by_user));
     const line = (mine: boolean) => kind === 'flag'
       ? flagFor(raiser?.username ? who(raiser) : 'Someone', what, mine)
-      : verdictFor(what, outcome === 'upheld', mine);
+      : verdictFor(what, outcome === 'upheld', mine, cut);
     const tag = `flag-${id ?? post_id}${kind === 'flag_closed' ? '-done' : ''}`;
-    await blast([post.user_id], JSON.stringify({ title: 'Quota', body: line(true), url, tag }));
-    return blast(others, JSON.stringify({ title: 'Quota', body: line(false), url, tag }));
+    await blast([post.user_id], JSON.stringify({ ...line(true), url, tag }));
+    return blast(others, JSON.stringify({ ...line(false), url, tag }));
   }
 
   // A comment tells whoever owns the post. A reply also tells whoever wrote the comment it
@@ -470,7 +683,7 @@ Deno.serve(async (req) => {
     const { id, post_id, user_id: actor, reply_to } = record ?? {};
     if (!post_id || !actor) return new Response('ignored', { status: 200 });
     const [[post], [from], [answered]] = await Promise.all([
-      rest(`posts?id=eq.${post_id}&select=user_id,group_id`),
+      rest(`posts?id=eq.${post_id}&removed_at=is.null&select=user_id,group_id`),
       rest(`profiles?id=eq.${actor}&select=username,display_name`),
       reply_to ? rest(`comments?id=eq.${reply_to}&select=user_id`) : Promise.resolve([]),
     ]);
@@ -478,13 +691,13 @@ Deno.serve(async (req) => {
     const url = id ? atComment(id) : atPost(post_id);
     const to = answered && answered.user_id !== actor ? answered.user_id : null;
     if (to && await hears(to, post.group_id)) {
-      await blast([to], JSON.stringify({ title: 'Quota', body: socialFor('reply', who(from)), url, tag: `reply-${reply_to}` }));
+      await blast([to], JSON.stringify({ ...socialFor('reply', who(from)), url, tag: `reply-${reply_to}` }));
     }
     if (post.user_id === actor || post.user_id === to || !(await hears(post.user_id, post.group_id))) {
       return new Response(to ? 'replied' : 'ignored', { status: 200 });
     }
     return blast([post.user_id], JSON.stringify({
-      title: 'Quota', body: socialFor('comment', who(from)), url, tag: `comment-${post_id}`,
+      ...socialFor('comment', who(from)), url, tag: `comment-${post_id}`,
     }));
   }
 
@@ -492,15 +705,14 @@ Deno.serve(async (req) => {
     const { post_id, user_id: actor, emoji } = record ?? {};
     if (!post_id || !actor) return new Response('ignored', { status: 200 });
     const [[post], [from]] = await Promise.all([
-      rest(`posts?id=eq.${post_id}&select=user_id,group_id`),
+      rest(`posts?id=eq.${post_id}&removed_at=is.null&select=user_id,group_id`),
       rest(`profiles?id=eq.${actor}&select=username,display_name`),
     ]);
     // Nobody needs telling about their own.
     if (!post || !from || post.user_id === actor) return new Response('ignored', { status: 200 });
     if (!(await hears(post.user_id, post.group_id))) return new Response('muted', { status: 200 });
     return blast([post.user_id], JSON.stringify({
-      title: 'Quota',
-      body: socialFor(kind, who(from), kind === 'reaction' ? emoji : null),
+      ...socialFor(kind, who(from), kind === 'reaction' ? emoji : null),
       url: atPost(post_id),
       // A reaction is tagged by the emoji so two different ones do not replace each other.
       tag: kind === 'reaction' ? `reaction-${post_id}-${emoji}` : `${kind}-${post_id}`,
@@ -510,19 +722,24 @@ Deno.serve(async (req) => {
   if (!record?.group_id) return new Response('ignored', { status: 200 });
   const { group_id, user_id, metric, amount, day, challenge } = record;
 
-  const [[group], [poster], members, dayPosts] = await Promise.all([
-    rest(`groups?id=eq.${group_id}&select=name,quotas`),
+  // The whole row rather than named columns: a project that has not run v60 has no schedule
+  // column, and naming one it lacks would fail the request and send nothing at all.
+  const [[group], [poster], members] = await Promise.all([
+    rest(`groups?id=eq.${group_id}&select=*`),
     rest(`profiles?id=eq.${user_id}&select=username,display_name`),
     rest(`group_members?group_id=eq.${group_id}&user_id=neq.${user_id}&muted=is.false&select=user_id`),
-    rest(`posts?group_id=eq.${group_id}&user_id=eq.${user_id}&day=eq.${day}&select=metric,amount`),
   ]);
   if (!group || !poster || !members.length) return new Response('nobody to notify', { status: 200 });
+  // A month's or a year's goal is a total, so what counts is the stretch so far; anything
+  // else is measured against the day. Either way it already includes the row that fired this.
+  const from = totalFrom(group.schedule, day);
+  const dayPosts = await rest(`posts?group_id=eq.${group_id}&user_id=eq.${user_id}&day=gte.${from}&day=lte.${day}&removed_at=is.null&select=metric,amount`);
 
-  // dayPosts already includes the row that fired this trigger.
-  const body = messageFor(poster.display_name || poster.username, metric, amount, group.quotas ?? [], dayPosts, challenge, group.name);
+  // The post's id picks the wording, so a run of posts does not all read the same.
+  const note = messageFor(poster.display_name || poster.username, metric, amount, group.quotas ?? [], dayPosts, challenge, group.name, group.schedule, Number(record.id) || 0);
 
   return blast(
     members.map((m: { user_id: string }) => m.user_id),
-    JSON.stringify({ title: group.name, body, url: atPost(record.id), tag: `group-${group_id}` }),
+    JSON.stringify({ ...note, url: atPost(record.id), tag: `group-${group_id}` }),
   );
 });

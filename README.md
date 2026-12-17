@@ -2,14 +2,15 @@
 
 Pick a daily goal with your crew. Post proof before midnight, or owe them the forfeit.
 
-One static page talking straight to Supabase (accounts, database, video storage). Hosted on Vercel.
+One static page talking straight to Supabase (accounts, database) and Cloudflare R2 (proof clips and pictures). Hosted on Vercel.
 
 ## What lives where
 
 | Folder | What it is | Deployed as |
 |---|---|---|
 | `app/` | The app: `index.html`, `sw.js`, the manifest and icons. No build step. | Vercel project `quota`, Root Directory `app` |
-| `site/` | The website about Quota, one static page. No build step. | Vercel project `quota-site`, Root Directory `site` |
+| `site/` | The website about Quota. Every page, the guides under `site/guides/`, `sitemap.xml`, `robots.txt`, `llms.txt` and `llms-full.txt` are generated from `site-src/` by `node test/site-pages.mjs --write`; `privacy.html`, `terms.html` and `support.html` from the app's `LEGAL` by `node test/legal-pages.mjs --write`. Both take Quota's social links and their logos from `site-src/social.mjs`, the one place a handle is changed. The output is committed, so Vercel has no build step. | Vercel project `quota-site`, Root Directory `site` |
+| `native/` | The iOS and Android app: `app/` inside Capacitor. | Built in Xcode / Android Studio, see `STORE_SUBMISSION.md` |
 | `supabase/` | `schema.sql` and the edge functions. Both of the above share this one project. | Supabase |
 | `test/` | Every check, for all of the above. CI runs them on each push. | Not deployed |
 
@@ -29,7 +30,7 @@ Then open the Vercel URL on your phone, *Share → Add to Home Screen*, and it b
 
 ## Updating the database
 
-`schema.sql` is the base schema followed by numbered blocks, `v2` through `v38`, each
+`schema.sql` is the base schema followed by numbered blocks, `v2` through `v64`, each
 appended when the change that needed it landed. Running the whole file is step 2 above,
 and that is only for a project with nothing in it yet. On a project that already has
 data, run the blocks it has not seen, oldest first; every block is written to be safe
@@ -55,6 +56,86 @@ Everything else is a short-lived branch for one change — `nudges`, `cron-healt
 and `main` has gone on to `quota-v86`, so it is one of those spent branches rather than
 work waiting to be published, and merging it now would undo half a month. The others
 still on the remote are spent the same way.
+
+## The store app (native/)
+
+`native/` is the App Store / Play Store app: Capacitor 8 wrapping `app/` unchanged
+(`webDir: ../app`), with its own `package.json` so neither CI nor Vercel installs it. The
+page knows it is inside it through `NATIVE` in `index.html`, and every native branch
+(push through APNs/FCM, haptics, the status bar, the photo picker, camera permission,
+Android's back button) falls straight through in a browser. Push tokens go in
+`push_subscriptions` as `apns:<token>` / `fcm:<token>`, and `send()` in `notify/push.ts`
+delivers them. How to build, sign and submit it is in `STORE_SUBMISSION.md`; reporting,
+blocking and deleting an account (schema v46), and the moderators' Reports screen, strikes,
+suspensions and take-down emails (schema v56, the `moderation` function) are in `MODERATION.md`.
+
+After changing anything in `app/`, run `npx cap sync` in `native/` before building.
+
+### The widgets
+
+The page works out what the phone shows about today (`todayForPhone`) and hands it over with
+`setWidget`; the widgets only read it. The art is the mascot, light and dark, in the widget's
+own asset catalog (`QuotaWidget/Assets.xcassets`) and in `res/drawable-nodpi` and
+`drawable-night-nodpi` on Android; only the picture on show is loaded.
+
+- **Streak** (the default): the art for the moment the day is at, the streak at the top
+  left and one line at the bottom. Morning, nothing posted yet (`posted: false`): the line of
+  the day. Partway, posted but not done: "50 pushups left today". From 8pm with today still
+  owed: the time left, counting down. Done, and a rest day. Lock screen ones stay words only,
+  and the Live Activity and the last-call notification stay at 10:15pm.
+- **Motivation**: one of fourteen pictures and its line a day, all fourteen in turn, with the
+  streak under it. The day picks it the same way on the page (`lineOfDay`), on the iPhone and
+  on Android: the local date's day number since 1 January 1970, mod 14.
+- **Countdown** (iPhone): the first quota still short (`cdLeft`, `cdMetric`, `cdGroup`, `cdPct`),
+  a bar, and the time left to midnight; "Done today" once nothing is owed.
+
+A snapshot from an app older than this has no `posted` in it, and then the Streak widget draws
+the way it did before. After the walkthrough, the store app shows one screen about adding them
+(`widgetsDlg`), once per account on the phone, never on the web. `test/native.test.mjs` checks
+what no compiler here can: the Xcode project file, the pictures the code names, the Android
+ids, and the fourteen lines being the same everywhere.
+
+## Example crews
+
+Somebody who opens the app signed out, and not from an invite link, lands on an example
+crew instead of the welcome screen: the real group page and feed, drawn from files, with
+**Start your crew** and **Log in** pinned at the bottom. Tapping a clip opens them full
+screen, a clip at a time. Nothing in it is an account and nothing in it talks to Supabase.
+
+It is off until `DEMO_READY` in `index.html` is `true`. Until then everyone gets the
+welcome screen as before, and adding `?demo` to the address shows the example anyway:
+`https://app.hitquota.app/?demo` to look at it live.
+
+Everything it shows is in `app/demo/`:
+
+- `crews.json`, the crews themselves.
+- The clips and their stills beside it, named in `crews.json`. The ones there now are
+  placeholders, plain coloured cards that say PLACEHOLDER and which file they stand in for.
+
+```json
+{ "crews": [{
+  "id": "pushups", "label": "Pushups", "name": "Morning Grind",
+  "metric": "pushups", "target": 100, "forfeit": "Buys the coffee", "crewBonusDays": 4,
+  "members": [{ "key": "maya", "name": "Maya", "username": "maya.lifts", "streak": 30 }],
+  "posts": [{ "member": "maya", "daysAgo": 0, "amount": 100, "caption": "Day 30",
+    "media": "demo/pushups-1.mp4", "poster": "demo/pushups-1.jpg",
+    "comments": [{ "member": "jordan", "body": "Thirty! Unreal" }], "reactions": ["🔥", "👏"] }]
+}] }
+```
+
+- `label` is the chip; `name` is the crew.
+- `daysAgo` counts back from the viewer's own today, so the example never looks old. Posts
+  with `daysAgo` 0 are today's and show locked ("Post yours to unlock"), as they do for
+  anybody who has not posted yet.
+- `streak` is each person's run in days. Keep each post's `daysAgo` inside its person's
+  streak, and `crewBonusDays` no bigger than the shortest streak, so the numbers agree.
+- `media` is a clip (`.mp4`) or a picture (`.jpg`); `poster` is the still shown before a
+  clip plays. Portrait, 9:16 is best. Clips start muted, and a tap turns the sound on.
+
+Swapping in real clips is replacing files: put them in `app/demo/` and point `media` and
+`poster` at them. The service worker never caches anything under `/demo/`, so a change
+shows without a version bump, and the files are only fetched by somebody who sees the
+example. They do ship inside the store app, which bundles all of `app/`.
 
 ## Installing it as an app
 
@@ -90,7 +171,7 @@ and downscale to 192.
 After changing any of these, bump `VERSION` in `sw.js` or installed apps keep
 the old icons from cache.
 
-The four `screenshot-*.png` in `manifest.json` are what Chrome and PWABuilder put
+The five `screenshot-*.png` in `manifest.json` are what Chrome and PWABuilder put
 on the install prompt, so they have to look like the app that is actually shipping:
 
 ```bash
@@ -100,9 +181,11 @@ node test/screenshots.mjs
 That renders them from the real page against the test stub. A screenshot taken on a
 phone, of a real run, is better — this is the floor, not the ceiling.
 
-The service worker caches only static assets. Everything from Supabase (sign-in,
-database, video upload, signed video URLs) always goes to the network, so the
-worker can never serve a stale feed or a stale video.
+The service worker caches static assets, and clips somebody has actually played from R2,
+kept by their path rather than their signed URL so a rewatch is not another download
+(`MEDIA` in `sw.js`, the 40 most recent). Everything from Supabase (sign-in, database,
+signed URLs for anything still in its bucket) always goes to the network, so the worker
+can never serve a stale feed.
 
 The Supabase library is vendored under `vendor/` and precached rather than pulled
 from a CDN. An installed app is often opened before the phone has a connection, and
@@ -396,6 +479,14 @@ both end as a row, and until now whoever sent the invitation heard nothing at al
 in the trigger, because by the time `pg_net`'s call lands there is no session left to ask.
 
 **This needs the v29 block of `schema.sql`**, and `wheelday` redeployed as well as `notify`.
+
+**The lapsed one says how long it has been** (v63). Somebody with nothing posted for three
+days gets it at the hour the window would have opened, in place of the window message, so it
+is still one a day. `notices_due_now()` hands back `since_days`, the days since their last
+post that still stands: three to six say "Four days since your last one", and from seven on it
+is a different line, "10 days since your last post, and you're falling behind. Mornings is
+relying on you." Without the number (before v63, or somebody who has never posted) it says
+three days, as it always did.
 
 ## Talking to each other
 
@@ -766,6 +857,18 @@ everyone showed up, is still there underneath as the "Crew bonus".
 - **Rest days never break it**, and do not count toward it either.
 - Nothing is stored: the run is worked out from posts, so it needed no migration.
 
+**The number at the top of Home is every group at once** (`overallRun`, "day streak · all
+groups"): the days in a row you did something somewhere. In groups A and B, finishing A on
+Monday and B on Tuesday is a 2 day streak, though each group's own is 1. A day counts if any
+group counted it (a day group's quota on one of its days, or anything posted towards a week,
+a month or a year); a day a group's pass covers is covered; a day every group rests neither
+adds nor breaks; and it breaks on a day something was expected (a day group's day, or a day a
+week, a month or a year could not do without, `dueToday`) and nothing counted. Today never
+breaks it until it is over. The profile, the colours (`stageOf(myStreak())`), the widget
+(`streak`, `unit`, and `done`: something finished in at least one group today), the badges
+and the confetti all read this one number. Each group's own streak is unchanged, and so is the
+countdown, which is about what is still owed.
+
 **A forfeit is optional and only words**, sixty characters at most, through the same word
 filter as everything else ("buys coffee", "does 20 pushups on camera", ...). Only the
 person who made the group sets, changes or clears it, when making it or from Manage.
@@ -783,6 +886,73 @@ person who owed. The database refuses anyone marking their own.
 | `schema.sql` v45 | `groups.forfeit`, `forfeit_since`, `group_members.joined_at`, `forfeit_settlements` with its policies, and the two notify triggers |
 | `supabase/functions/notify/` | `forfeit` and `forfeit_paid`, muted groups respected |
 | `app/index.html` | `personalRun`, `owedIn`, `noteForfeits`, `markPaid`, the Owed card and the home banner |
+
+## How often: every day, set days, days a week, per month, per year
+
+A group has one of five schedules (`groups.schedule`, schema v60). Streaks are counted in
+the schedule's own unit, still worked out on the phone from posts (`personalRun`, which hands
+anything that is not a day to `periodRun`).
+
+| Schedule | The quota is | A unit counts when | Pass |
+| -------- | ------------ | ------------------ | ---- |
+| `daily` | a day's | the day's quota is hit | one a month |
+| `days` | a day's, on `active_days` | the day's quota is hit; other days are stepped over | one a month |
+| `weekly` | a day's | the day's quota is hit on `per_week` (1 to 6) days of a Monday-to-Sunday week | none |
+| `monthly` | a month's total | every post's amount, added up, reaches it by the month's end | none |
+| `yearly` | a year's total | the same, by 31 December | none |
+
+The stretch still running never breaks a streak: it counts as soon as it is done. A forfeit
+is owed for a whole week, month or year that closed short (kept under its last day), within
+the same fourteen days as a day. The server only has to know when to nag: `quota_owed()` and
+`goal_due()` make a week quiet until the days left are only just enough, and a month or a year
+quiet until one reminder (`period`) in its last three days if the total is short. A group from
+before v60 with fewer than seven days set is moved to `days`; the app reads the same thing
+off `active_days` until the block is run.
+
+**Posting is camera first.** + opens Quota's camera for the first group that still needs
+something (a pill at the top says which, and a tap moves it on); the shot lands on one Post
+screen: how many (filled with what is left today, blank for a total), a "Counts for" chip per
+group with the same metric, a caption, and the profile tick under More. The group page has
+one Crew list, and History holds This month and Recaps.
+
+**A post can be 0** (schema v61: `posts.amount >= 0`, was `> 0`). It goes up like any other
+post, says "0 miles", and adds 0 to every total. Nothing special-cases it: a rule that asks
+whether somebody posted (today unlocked, not lapsed) counts it, and a rule that asks whether a
+quota was reached adds 0 to it. That includes a challenge day in a monthly or yearly group,
+which needs at least 1 to have gone in with the challenge. Negative is refused, and so is an
+empty How many: the app checks the box, and checks again before sending (`amountOf`), because
+`+''` is 0.
+
+## The month's awards
+
+At the end of each month every group of two or more gets three (`monthAwards`): **Most in
+one video**, the biggest single post towards the first quota; **Longest streak**, the longest
+run of days in a row inside the month, counted the way a streak is (over rest days and the
+month's pass), only for groups that count days; and **Never missed a day**, everybody who did
+it on every day that was due (for a week, a month or a year, every one that closed in the
+month made). Ties share an award. Voided posts are already out of `S.totals`, so they count
+for nothing here either.
+
+They are worked out on each phone, not stored when the month closes. Every phone in a group
+holds the same history (every member's posts, blocked people's numbers and posts waiting on
+a report included), the same members, join dates, passes and schedule, so every phone comes
+to the same winners, and the rules for a day live in one place. Storing them would mean
+writing those rules again in SQL, or trusting whichever phone got there first to write the
+winners down honestly. The cost: a post voided after the month closed, or somebody leaving,
+changes that month's awards, the same as it changes the streaks. Blocking somebody leaves
+their award off your screen; it is never handed to the runner-up.
+
+- **Recaps:** a month's recap opens on its awards, one to a dark full screen, a big number,
+  the winner's face and name, and the rest of the month in a small "Also this month" box. A
+  month with awards but no clips still gets a recap for them.
+- **The group page:** "November awards", a soft rounded card with who is on track right now
+  for each, the days left, and "Who's on track right now. Anyone can still take it."
+- **Notifications** (schema v64, `day_notices_now()`): on the 1st, at the hour the window
+  would open, "Mornings' October awards are in. See what you got."; with three days of the
+  month left, to everybody but the leader, "3 days left to beat Sam's 120 pushups for Most in
+  one video." Either stands in for that morning's window message, so it is still one a day.
+  The server only ever needs the leader of Most in one video (`award_top()`), a single post's
+  amount, so nothing about days is written twice.
 
 ## What a person sees when something goes wrong
 
@@ -822,6 +992,11 @@ It also records a real 1080p clip in the browser and posts it through the
 dialog, then checks the bytes that actually reached the wire: that they are
 smaller, that they decode at 720p with the full duration, and that the audio is
 still on them. That recording is why the file takes a minute or so to run.
+
+`supabase/functions/media/rules.test.ts` checks the rules R2 is guarded by against the
+storage policies they copy, and `scripts/r2/migrate.test.mjs` (needs ffmpeg and `npm ci`
+in `scripts/r2`) runs the copy to R2 and its report against a stand-in for both Supabase
+and R2, with real clips.
 
 CI runs all of it on every push and pull request.
 
@@ -908,52 +1083,88 @@ To set it up: run the v7 block (replacing `<HOOK_SECRET>` as in v4) and deploy t
 function — `supabase functions deploy wheelday`. It needs no new secrets; it uses the
 same VAPID pair and `HOOK_SECRET` as `notify`.
 
-## Limits worth knowing (free tiers)
+## Proof lives on Cloudflare R2
 
-**Video size: 50 MB per file.** This is Supabase's hard cap on the free plan, verified by
-testing (50 MB uploads, 51 MB is rejected). It is set in three places that must agree:
-`MAX_MB` in `index.html`, `file_size_limit` on the `proof` bucket in `schema.sql`, and the
-project's own global limit. Raising it means upgrading the Supabase project to Pro, which
-allows far larger files and 100 GB of storage.
+Clips, their stills and pictures are in the private R2 bucket `quota-proof` (schema v50),
+because watching a file on R2 costs nothing and watching one in Supabase Storage was most
+of what the project paid for. Avatars and group pictures stay in Supabase.
 
-**Total storage: 1 GB.** This is the limit that will actually bite. Rough budget:
+- **The `media` edge function** (`supabase/functions/media`, JWT required) is the only
+  thing holding R2 keys. `sign-upload` builds the key itself
+  (`{group_id}/{uid}/{timestamp}.{ext}`, or `stories/{uid}/…`) and hands back presigned
+  PUTs for the file and its still, valid ten minutes, with the type, the exact size and
+  `Cache-Control: private, max-age=31536000, immutable` signed in. `sign-view` signs GETs
+  for a batch of paths. `delete` removes your own. Who may do what is the storage
+  policies the Supabase buckets had, copied from `pg_policies` into `rules.ts` — see the
+  comment at its top, including why "the group's maker removes proof" is not there.
+- **A row says where its file is**: `posts.video_store = 'r2'` (or null for the Supabase
+  bucket, which the app still signs the old way), and `legacy_video_path` where it was
+  before it was copied. Stories have `media_store` / `legacy_media_path`.
+- **Copying the old ones across** is `scripts/r2` — see its README. It never deletes
+  anything in Supabase.
+- **Secrets** on the functions: `R2_ACCOUNT_ID`, `R2_ACCESS_KEY_ID`, `R2_SECRET_ACCESS_KEY`,
+  `R2_BUCKET`. `wheelday` uses them too, to clear expired stories off R2.
 
-| Average clip | Posts before full |
-|---|---|
-| 50 MB | ~20 |
-| 25 MB | ~40 |
-| 10 MB | ~100 |
-| 3 MB | ~340 |
+The bucket's CORS policy has to name every origin the app runs on, and allow the headers
+an upload sends. Without `Cache-Control` in `AllowedHeaders` every upload's preflight is
+refused; without an origin, uploads from it fail and land in the outbox:
 
-Compression (below) is what keeps this off the bottom row: clips arrive at a few MB
-rather than tens, so the same 1 GB holds hundreds of posts instead of dozens. When it
-does get close, either upgrade or delete old proof videos (the posts table keeps the
-numbers either way).
+```json
+[{
+  "AllowedOrigins": ["https://app.hitquota.app", "https://hitquota.app", "https://www.hitquota.app",
+                     "https://quota-ari-d851.vercel.app", "https://quota-jet.vercel.app",
+                     "capacitor://localhost", "quota://localhost", "https://localhost"],
+  "AllowedMethods": ["GET", "PUT", "HEAD"],
+  "AllowedHeaders": ["Content-Type", "Cache-Control", "Range"],
+  "ExposeHeaders": ["Content-Length", "Content-Range", "ETag"],
+  "MaxAgeSeconds": 3600
+}]
+```
+
+The two `vercel.app` names are ones people actually open the app from (the request logs
+say so), and the first post after the switch sat in the outbox until they were added. The
+last three are the store apps: iOS serves the page from `quota://localhost` (the `scheme`
+in `native/capacitor.config.json`), Android from `https://localhost`. Testing from a
+Vercel preview or `localhost:<port>` needs that origin added too.
+
+### Downloading less
+
+- **The feed shows stills.** A clip is `<video preload="none">` with its still as the
+  poster, and is given a source only when it is tapped. Stills themselves are only put on
+  as a post comes near the screen.
+- **The feed is paged.** It opens on everything posted today and the newest
+  `FIRST_PAGE` before that, and fetches `PAGE` more as the end of what is shown comes up
+  (or "Show more" is tapped). A day opened from the month fetches that day. The recaps
+  read the whole history as names (`S.hist`) and sign their clips when they are opened.
+- **One `sign-view` call per page.** URLs are kept in memory until five minutes before
+  they run out, and a signed URL is the same for half an hour (`viewWindow()`), so the
+  browser's own cache gets to answer too.
+- **A clip you watched is kept** by the service worker, by its path.
+
+## Limits worth knowing
+
+**File size: 50 MB per file** (`MAX_MB` in `index.html`, `PROOF_MAX` in the media
+function's `rules.ts`, which signs the size into the upload URL). R2's free tier is 10 GB
+of storage with nothing charged for downloads; a ten-second clip is about 2.5 MB.
 
 ## Video is re-encoded before it is uploaded
 
-The camera writes far more than a 4:5 card on a phone screen needs. By Apple's own figures
-a minute of 1080p is about 65 MB and a minute of 4K about 170 MB, and all of it used to go
-up untouched — which is why posting took so long, and why 1 GB only held about twenty
-posts.
+The camera writes far more than a 4:5 card on a phone screen needs: an iPhone clip is
+1080p or 4K HEVC in a `.mov`, about 12 MB for ten seconds, and a `.mov` in HEVC does not
+play at all in Chrome on Android or Windows.
 
-Anything over 6 MB is now re-encoded to 720p at about 2.5 Mbps (`TARGET_H`, `VIDEO_BPS`,
-`COMPRESS_OVER` in `index.html`) before it is sent, using `MediaRecorder` against a canvas.
-Against a 1080p test clip that is a bit over 9x smaller. It costs a "Compressing…" step
-that runs at roughly the length of the clip, which is a clear win on a phone connection
-and roughly a wash on fast wifi.
+So every clip is converted on the phone before it goes (`convertClip()` in `index.html`):
+H.264 and AAC in an MP4, no more than 720 on its short side, about 1.8 Mbps, AAC at 96k,
+at most 30 frames a second, the index at the front so it starts the moment it is tapped.
+It uses [Mediabunny](app/vendor/mediabunny-1.61.4/README.md) over WebCodecs, so it runs on
+the phone's own encoder several times faster than the clip plays; it is fetched only when
+something is posted, and a browser whose WebCodecs cannot encode AAC also gets ffmpeg's
+AAC encoder in WASM.
 
-Two things it deliberately will not do:
-
-- **It only ever emits H.264 in MP4.** If the browser cannot record that, no compression
-  happens at all. A WebM recorded on an Android phone will not play on an iPhone, and
-  proof nobody can watch is worse than a slow upload.
-- **Every failure returns the original file** — unreadable input, an encoder that throws,
-  output that does not decode or is not meaningfully smaller, or a clip longer than
-  `LONGEST` seconds. The post still goes through, just bigger.
-
-Because it is the re-encoded file that has to fit under the cap, a clip the camera made
-too big for the bucket now usually gets through anyway rather than being turned away.
+Every failure sends the original file instead — no WebCodecs, no H.264 encoder, a file it
+cannot read, a sound track it would have to drop, output that does not decode or comes out
+the wrong length. The post still goes through, just bigger. A still is taken from what is
+actually sent and goes up beside it.
 
 - "Today" is whatever the poster's phone says.
 
@@ -987,18 +1198,43 @@ changes it later through the same screen.
 
 Recovery codes are gone. Email does their job, and v42 drops their tables.
 
+### Apple, Google, and logging in with a code
+
+The welcome screen offers whichever of Apple and Google Supabase has switched on (the app
+asks `/auth/v1/settings`, so turning one on is a dashboard change, not a release). Apple
+only shows on an iPhone; a Samsung or a Pixel gets Google. Inside the App Store app neither
+shows yet: Google refuses to sign in inside a web view, so both wait for native sign-in.
+
+What tapping any of them agrees to is one line under the buttons, not a box to tick. The
+birthday on the next screen is the 18+ check. Gender is no longer asked.
+
+Logging in can be the password or a code: "Email me a code instead" sends one with
+`signInWithOtp` (`shouldCreateUser: false`, so it never makes an account).
+
+Finishing the account calls the `welcome` function, which sends one welcome email per
+account through Resend from hello@, with replies going to support@. `profiles.welcomed_at`
+(v47) is what makes it once.
+
 ### Supabase settings this depends on
 
 - *Authentication → Emails → SMTP Settings*: Resend (`smtp.resend.com`, port 465, user
   `resend`, password a Resend API key), sender `accounts@hitquota.app`, name `Quota`.
-  Codes come from `accounts@`; `hello@` is the address people write to. Both forward to
-  the same inbox through Cloudflare Email Routing.
+  Codes come from `accounts@`; `support@` is the address people write to (the one the app,
+  the legal pages and the website show, and where replies to the welcome email go), and the
+  welcome email is sent from `hello@`. All
+  of them forward to the same inbox through Cloudflare Email Routing.
 - *Authentication → Providers → Email*: **Confirm email** on, **Secure email change**
   off. Secure email change also emails the old address, and an old account's old address
   is made up, so the change could never be finished.
 - *Authentication → Emails → Templates*: "Confirm signup", "Reset password" and "Change
   email address" each show `{{ .Token }}`. The app has nowhere for a link to land.
 - *Authentication → URL Configuration → Site URL*: `https://app.hitquota.app`.
+- *Authentication → URL Configuration → Redirect URLs*: `https://app.hitquota.app/**`, so
+  Apple and Google can send people back to the app.
+- *Authentication → Emails → Templates → Magic Link*: shows `{{ .Token }}`. It is the
+  email "Email me a code instead" sends.
+- *Authentication → Providers → Google* (and *Apple*, once the developer account exists):
+  on, with the client ID and secret from Google Cloud / Apple.
 - `signin` deployed with JWT verification off, since it is called before anybody has a
   token: `supabase functions deploy signin --no-verify-jwt`.
 
@@ -1006,6 +1242,8 @@ Recovery codes are gone. Email does their job, and v42 drops their tables.
 | ----- | ---- |
 | `schema.sql` v42 | username nullable, `birthday`, `gender`, `is_set_up()`, a guard so a username cannot be swapped once taken, and the recovery code tables dropped |
 | `schema.sql` v43 | `private.people`: one row per person, address included, for the SQL editor only |
+| `schema.sql` v47 | `profiles.welcomed_at`, so the welcome email goes once |
+| `supabase/functions/welcome/` | the welcome email, sent through Resend; needs the `RESEND_API_KEY` secret |
 | `supabase/functions/signin/` | username to email, server-side, so the address never leaves |
 | `app/index.html` | signup, the code screen, login by either, the reset screens, the setup screen, and the email step for old accounts |
 

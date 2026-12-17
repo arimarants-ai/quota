@@ -5,15 +5,15 @@
 // this once an hour and public.wheel_due_now() works out whose morning it is. That
 // function also claims each reminder as it returns it, so an overlapping run or a retried
 // call cannot wake the same person twice for the same spin.
-import { send, type Subscription } from '../notify/push.ts';
+import { sameSecret, send, type Subscription } from '../notify/push.ts';
 
 const SUPABASE_URL = Deno.env.get('SUPABASE_URL')!;
 const SERVICE_KEY = Deno.env.get('SUPABASE_SERVICE_ROLE_KEY')!;
 const VAPID_PUBLIC = Deno.env.get('VAPID_PUBLIC_KEY')!;
 const VAPID_PRIVATE = Deno.env.get('VAPID_PRIVATE_KEY')!;
-const VAPID_SUBJECT = Deno.env.get('VAPID_SUBJECT') ?? 'mailto:hello@quota.app';
+const VAPID_SUBJECT = Deno.env.get('VAPID_SUBJECT') ?? 'mailto:support@hitquota.app';
 const HOOK_SECRET = Deno.env.get('HOOK_SECRET')!;
-const SITE_URL = Deno.env.get('SITE_URL') ?? 'https://quota-jet.vercel.app';
+const SITE_URL = Deno.env.get('SITE_URL') ?? 'https://app.hitquota.app';
 // Who to tell when the machinery stops. Unset and none of this runs: an alarm with nowhere
 // to ring is not worth a query an hour.
 const OWNER_USER_ID = Deno.env.get('OWNER_USER_ID') ?? '';
@@ -27,17 +27,19 @@ const rest = async (path: string, init: RequestInit = {}) => {
   return res.status === 204 ? null : res.json();
 };
 
-import { NOTICE_META, noticeBody, remindersFor, type Due, type Notice } from './message.ts';
+import { NOTICE_META, SPIN_TITLE, noticeFor, remindersFor, today, type Due, type Lines, type Notice } from './message.ts';
 import { SWEEP_MAX, sweepStories, type StoryRow } from './sweep.ts';
 import { cronAlertBody, cronAlertDue, type CronFail } from './health.ts';
+import { removeObject } from '../media/r2.ts';
 
 // One place that sends, because there are two reasons to now and they prune dead
 // subscriptions and count what went out identically.
 type Sender = (payload: string, sub: Subscription & { endpoint: string }) => Promise<number>;
 
 // Send one message to each of a set of people, and tidy up after the ones whose browser
-// has thrown the subscription away. Both reminders below go through this.
-async function blast(messages: Map<string, string>, title: string, tag: string) {
+// has thrown the subscription away. Both reminders below go through this. Each person has
+// their own title as well as their own words, because the day's notices say whose day it is.
+async function blast(messages: Map<string, Lines>, tag: string) {
   const ids = [...messages.keys()];
   if (!ids.length) return { people: 0, sent: 0, pruned: 0 };
   const subs: (Subscription & { endpoint: string; user_id: string })[] =
@@ -45,8 +47,7 @@ async function blast(messages: Map<string, string>, title: string, tag: string) 
 
   const results = await Promise.all(subs.map(async (s) => {
     const payload = JSON.stringify({
-      title,
-      body: messages.get(s.user_id),
+      ...messages.get(s.user_id),
       url: `${SITE_URL}/`,
       tag,                           // replaces yesterday's rather than stacking up
     });
@@ -72,43 +73,49 @@ async function blast(messages: Map<string, string>, title: string, tag: string) 
 Deno.serve(async (req) => {
   // The cron job is the only caller; a shared secret keeps the endpoint from being driven
   // by anyone who finds the URL.
-  if (req.headers.get('x-hook-secret') !== HOOK_SECRET) return new Response('forbidden', { status: 403 });
+  if (!sameSecret(req.headers.get('x-hook-secret'), HOOK_SECRET)) return new Response('forbidden', { status: 403 });
 
   // Two questions on the same hourly beat, because both are "whose clock says so right
   // now" and neither is worth a cron job, a function and a secret of its own. Each claims
   // what it returns, so an overlapping run cannot wake anybody twice.
   const [due, notices] = await Promise.all([
     rest('rpc/wheel_due_now', { method: 'POST', body: '{}' }) as Promise<Due[]>,
-    // A project that has not run the v34 block has no such function; that is not a reason
-    // for spin day to stop working.
-    (rest('rpc/notices_due_now', { method: 'POST', body: '{}' }) as Promise<Notice[]>).catch(() => []),
+    // The day's notices with the month's awards in them (v64), and before that block has been
+    // run the same notices without them. A project that has not run the v34 block has neither;
+    // that is not a reason for spin day to stop working.
+    (rest('rpc/day_notices_now', { method: 'POST', body: '{}' }) as Promise<Notice[]>)
+      .catch(() => rest('rpc/notices_due_now', { method: 'POST', body: '{}' }) as Promise<Notice[]>)
+      .catch(() => []),
   ]);
 
   const spin = due.length
-    ? await blast(remindersFor(due), 'Today is wheel spin day', 'wheel-day')
+    ? await blast(new Map([...remindersFor(due)].map(([u, body]) => [u, { title: SPIN_TITLE, body }])), 'wheel-day')
     : { people: 0, sent: 0, pruned: 0 };
 
   // The database already decided who gets what; all that is left is to say it. Each kind
   // goes out as its own blast because the title and the tag differ, and the tag is what
   // makes the lapsed message replace the window one instead of landing beside it.
-  const byKind = new Map<Notice['kind'], Map<string, string>>();
+  const byKind = new Map<Notice['kind'], Map<string, Lines>>();
+  const day0 = today();
   for (const n of notices) {
-    const m = byKind.get(n.kind) ?? new Map<string, string>();
-    m.set(n.user_id, noticeBody(n));
+    const m = byKind.get(n.kind) ?? new Map<string, Lines>();
+    m.set(n.user_id, noticeFor(n, day0));
     byKind.set(n.kind, m);
   }
   const day: Record<string, unknown> = {};
   for (const [kind, msgs] of byKind) {
     const meta = NOTICE_META[kind];
-    day[kind] = await blast(msgs, meta.title, meta.tag);
+    if (!meta) continue;             // a kind from a newer database than this function knows
+    day[kind] = await blast(msgs, meta.tag);
   }
 
   // And the third thing on this beat: yesterday's stories. It is here rather than in
   // pg_cron because deleting a file is the storage API's job and SQL is no longer allowed
-  // to do it — see sweep.ts.
+  // to do it — see sweep.ts. One under review, or taken down, is kept for the moderators
+  // (hidden_at is set on both), so the sweep leaves it alone.
   const swept = await sweepStories({
     list: (cutoff, limit) =>
-      rest(`stories?created_at=lt.${encodeURIComponent(cutoff)}&select=id,media_path&order=created_at.asc&limit=${limit}`) as Promise<StoryRow[]>,
+      rest(`stories?created_at=lt.${encodeURIComponent(cutoff)}&hidden_at=is.null&select=*&order=created_at.asc&limit=${limit}`) as Promise<StoryRow[]>,
     removeFiles: async (paths) => {
       const res = await fetch(`${SUPABASE_URL}/storage/v1/object/stories`, {
         method: 'DELETE',
@@ -117,6 +124,8 @@ Deno.serve(async (req) => {
       });
       return res.ok;
     },
+    // A story on R2 (schema v50) has no bucket to ask; it is removed there, one at a time.
+    removeR2: async (paths) => (await Promise.all(paths.map(removeObject))).every(Boolean),
     removeRows: async (ids) => { await rest(`stories?id=in.(${ids.join(',')})`, { method: 'DELETE' }); },
   }).catch(e => ({ rows: 0, files: 0, held: true, error: String(e) }));
 
@@ -137,7 +146,7 @@ Deno.serve(async (req) => {
       body: JSON.stringify([{ user_id: OWNER_USER_ID, day: today, kind: 'cronalert' }]),
     }).catch(() => []);
     if (!Array.isArray(claimed) || !claimed.length) return { checked: true, failing: rows.length, said: false };
-    const sent = await blast(new Map([[OWNER_USER_ID, cronAlertBody(rows)]]), 'Quota needs a look', 'cron-health');
+    const sent = await blast(new Map([[OWNER_USER_ID, { title: 'Quota needs a look', body: cronAlertBody(rows) }]]), 'cron-health');
     return { checked: true, failing: rows.length, said: true, sent };
   })();
 

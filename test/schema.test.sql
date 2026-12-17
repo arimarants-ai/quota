@@ -106,6 +106,8 @@ end $$;
 
 -- ---- the same rules from a normal user's seat, where row level security applies
 create role app nologin;
+-- A signed-in account, as far as policies written `to authenticated` are concerned.
+grant authenticated to app;
 grant usage on schema public, auth to app;
 grant select, insert, update, delete on all tables in schema public to app;
 grant usage, select on all sequences in schema public to app;
@@ -788,3 +790,1643 @@ begin
   select * into g from public.groups where id = 45;
   if g.forfeit is not null or g.forfeit_since is not null then raise exception 'a cleared forfeit should leave nothing behind'; end if;
 end $$;
+
+-- v46: reports go in and cannot be read back, a block ends a friendship and hides nothing
+-- it should not, the group's maker can take a post down, and an account can delete itself
+-- along with everything hanging off it.
+reset role;
+insert into auth.users (id) values ('44444444-4444-4444-4444-444444444444');
+insert into public.profiles (id, username) values ('44444444-4444-4444-4444-444444444444', 'leaving');
+insert into public.groups (id, name, quotas, created_by) overriding system value values
+  (46, 'Reports', '[{"metric":"pushups","target":10}]', '11111111-1111-1111-1111-111111111111'),
+  (47, 'Alone', '[{"metric":"pushups","target":10}]', '44444444-4444-4444-4444-444444444444'),
+  (48, 'Theirs', '[{"metric":"pushups","target":10}]', '44444444-4444-4444-4444-444444444444');
+insert into public.group_members (group_id, user_id) values
+  (46, '11111111-1111-1111-1111-111111111111'), (46, '22222222-2222-2222-2222-222222222222'), (46, '44444444-4444-4444-4444-444444444444'),
+  (47, '44444444-4444-4444-4444-444444444444'),
+  (48, '44444444-4444-4444-4444-444444444444'), (48, '22222222-2222-2222-2222-222222222222');
+insert into public.posts (id, group_id, user_id, metric, amount, video_path, day) overriding system value values
+  (4601, 46, '22222222-2222-2222-2222-222222222222', 'pushups', 10, '46/22222222-2222-2222-2222-222222222222/a.mp4', current_date),
+  (4602, 46, '44444444-4444-4444-4444-444444444444', 'pushups', 10, '46/44444444-4444-4444-4444-444444444444/b.mp4', current_date),
+  (4603, 47, '44444444-4444-4444-4444-444444444444', 'pushups', 10, '47/44444444-4444-4444-4444-444444444444/c.mp4', current_date);
+insert into public.friendships (a, b) values ('11111111-1111-1111-1111-111111111111', '44444444-4444-4444-4444-444444444444')
+  on conflict do nothing;
+set role app;
+do $$
+declare n int;
+begin
+  -- A report goes in, and nobody can read it back through the API, not even who wrote it.
+  perform set_config('test.uid', '11111111-1111-1111-1111-111111111111', true);
+  insert into public.reports (user_id, what, thing_id, group_id, reason, body)
+    values ('22222222-2222-2222-2222-222222222222', 'post', 4601, 46, 'harassment', 'a caption');
+  insert into public.reports (user_id, what, reason) values ('44444444-4444-4444-4444-444444444444', 'user', 'spam');
+  select count(*) into n from public.reports;
+  if n <> 0 then raise exception 'reports can be read through the API (% visible)', n; end if;
+  begin
+    insert into public.reports (user_id, what, reason) values ('11111111-1111-1111-1111-111111111111', 'user', 'spam');
+    raise exception 'somebody reported themselves';
+  exception when insufficient_privilege then null;
+  end;
+  begin
+    insert into public.reports (by_user, user_id, what, reason)
+      values ('22222222-2222-2222-2222-222222222222', '44444444-4444-4444-4444-444444444444', 'user', 'spam');
+    raise exception 'a report went in under somebody else''s name';
+  exception when insufficient_privilege then null;
+  end;
+  begin
+    insert into public.reports (user_id, what, reason) values ('44444444-4444-4444-4444-444444444444', 'user', 'because');
+    raise exception 'a report went in with a reason nobody offered';
+  exception when check_violation then null;
+  end;
+
+  -- Blocking ends the friendship and is visible only to whoever did it.
+  insert into public.blocks (user_id) values ('44444444-4444-4444-4444-444444444444');
+  select count(*) into n from public.friendships where b = '44444444-4444-4444-4444-444444444444';
+  if n <> 0 then raise exception 'a block left the friendship standing'; end if;
+  perform set_config('test.uid', '44444444-4444-4444-4444-444444444444', true);
+  select count(*) into n from public.blocks;
+  if n <> 0 then raise exception 'somebody can see who has blocked them'; end if;
+
+  -- Only the group's maker takes other people's posts down.
+  perform set_config('test.uid', '22222222-2222-2222-2222-222222222222', true);
+  delete from public.posts where id = 4602;
+  perform set_config('test.uid', '11111111-1111-1111-1111-111111111111', true);
+  select count(*) into n from public.posts where id = 4602;
+  if n <> 1 then raise exception 'a member who did not make the group took somebody else''s post down'; end if;
+  delete from public.posts where id = 4601;
+  select count(*) into n from public.posts where id = 4601;
+  if n <> 0 then raise exception 'the group''s maker could not take a post down'; end if;
+
+  -- Every file somebody uploaded, including in a group they cannot see any more.
+  perform set_config('test.uid', '44444444-4444-4444-4444-444444444444', true);
+  select count(*) into n from public.my_files();
+  if n <> 2 then raise exception 'my_files() should list both of leaving''s clips, got %', n; end if;
+
+  -- Deleting the account takes the account, its posts, and the group nobody else is in,
+  -- and leaves a group other people are still in standing.
+  perform public.delete_account();
+end $$;
+reset role;
+do $$
+declare n int;
+begin
+  if exists (select 1 from auth.users where id = '44444444-4444-4444-4444-444444444444') then raise exception 'the account is still there'; end if;
+  if exists (select 1 from public.profiles where id = '44444444-4444-4444-4444-444444444444') then raise exception 'the profile is still there'; end if;
+  select count(*) into n from public.posts where user_id = '44444444-4444-4444-4444-444444444444';
+  if n <> 0 then raise exception '% posts outlived the account', n; end if;
+  if exists (select 1 from public.groups where id = 47) then raise exception 'a group with nobody left in it outlived its maker'; end if;
+  if not exists (select 1 from public.groups where id = 48) then raise exception 'a group other people are in went with its maker'; end if;
+  -- The reports about them stay, for whoever is looking into it.
+  select count(*) into n from public.reports where user_id = '44444444-4444-4444-4444-444444444444';
+  if n <> 1 then raise exception 'reports about a deleted account went with it'; end if;
+  select count(*) into n from private.open_reports;
+  if n <> 2 then raise exception 'open_reports should show both reports, got %', n; end if;
+end $$;
+
+-- Somebody signed out cannot delete anything.
+set role app;
+do $$
+begin
+  perform set_config('test.uid', '', true);
+  perform public.delete_account();
+  raise exception 'delete_account ran with nobody signed in';
+exception when raise_exception then
+  if sqlerrm <> 'not signed in' then raise; end if;
+end $$;
+reset role;
+
+-- v48: a comment or a message can be edited for 15 minutes, by whoever wrote it, and only
+-- its words change. After that, or by anybody else, it stays as it was said.
+set role app;
+do $$
+declare c bigint; old_c bigint; m bigint; p bigint; n int; row public.comments; mrow public.messages;
+begin
+  perform set_config('test.uid', '11111111-1111-1111-1111-111111111111', true);
+  select id into p from public.posts where group_id = 1 limit 1;
+  insert into public.comments (post_id, user_id, body) values (p, auth.uid(), 'typo') returning id into c;
+  update public.comments set body = 'fixed', post_id = -1, user_id = '22222222-2222-2222-2222-222222222222' where id = c;
+  select * into row from public.comments where id = c;
+  if row.body <> 'fixed' then raise exception 'an edit within 15 minutes did not save'; end if;
+  if row.edited_at is null then raise exception 'an edited comment does not say it was edited'; end if;
+  if row.post_id <> p or row.user_id <> auth.uid() then raise exception 'an edit moved the comment or changed who wrote it'; end if;
+
+  insert into public.messages (group_id, user_id, body) values (1, auth.uid(), 'helo') returning id into m;
+  update public.messages set body = 'hello' where id = m;
+  select * into mrow from public.messages where id = m;
+  if mrow.body <> 'hello' or mrow.edited_at is null then raise exception 'a message edit within 15 minutes did not save'; end if;
+
+  -- Somebody else's: the policy does not let them touch it, so nothing changes.
+  perform set_config('test.uid', '22222222-2222-2222-2222-222222222222', true);
+  update public.messages set body = 'rewritten' where id = m;
+  get diagnostics n = row_count;
+  if n <> 0 then raise exception 'somebody edited a message that was not theirs'; end if;
+end $$;
+reset role;
+-- An old one: written 20 minutes ago (put in as the owner, which the app cannot do).
+insert into public.comments (post_id, user_id, body, created_at)
+  select id, '11111111-1111-1111-1111-111111111111', 'said a while ago', now() - interval '20 minutes'
+  from public.posts where group_id = 1 limit 1;
+set role app;
+do $$
+begin
+  perform set_config('test.uid', '11111111-1111-1111-1111-111111111111', true);
+  update public.comments set body = 'too late' where body = 'said a while ago';
+  raise exception 'a comment was edited after 15 minutes';
+exception when raise_exception then
+  if sqlerrm <> 'too late to edit' then raise; end if;
+end $$;
+reset role;
+
+-- v50: a file moves to R2 only when the copy script moves it. Somebody editing their own
+-- post cannot point it at a different file, or say it is somewhere it is not.
+set role app;
+do $$
+declare pid bigint; p public.posts; n int;
+begin
+  perform set_config('test.uid', '11111111-1111-1111-1111-111111111111', true);
+  insert into public.posts (group_id, user_id, metric, amount, video_path, day)
+    values (1, auth.uid(), 'pushups', 10, '1/11111111-1111-1111-1111-111111111111/r2.mov', current_date) returning id into pid;
+  update public.posts set video_path = 'elsewhere.mp4', video_store = 'r2', legacy_video_path = 'x', caption = 'moved?' where id = pid;
+  select * into p from public.posts where id = pid;
+  if p.video_path <> '1/11111111-1111-1111-1111-111111111111/r2.mov' or p.video_store is not null or p.legacy_video_path is not null then
+    raise exception 'an author moved their own post''s file: %', row_to_json(p);
+  end if;
+  if p.caption is distinct from 'moved?' then raise exception 'the caption edit beside it was lost'; end if;
+  -- The service role is the copy script, and it is let through. Only the file moves.
+  perform set_config('request.jwt.claims', '{"role":"service_role"}', true);
+  update public.posts set video_path = '1/11111111-1111-1111-1111-111111111111/r2.mp4', video_store = 'r2',
+    legacy_video_path = p.video_path, amount = 999 where id = pid;
+  select * into p from public.posts where id = pid;
+  if p.video_path <> '1/11111111-1111-1111-1111-111111111111/r2.mp4' or p.video_store <> 'r2'
+     or p.legacy_video_path <> '1/11111111-1111-1111-1111-111111111111/r2.mov' then
+    raise exception 'the copy script could not point a post at its new file: %', row_to_json(p);
+  end if;
+  if p.amount <> 10 then raise exception 'the service role changed what the group saw'; end if;
+  perform set_config('request.jwt.claims', '', true);
+  begin
+    update public.posts set video_store = 'somewhere' where id = pid;
+    perform set_config('request.jwt.claims', '{"role":"service_role"}', true);
+    update public.posts set video_store = 'somewhere' where id = pid;
+    raise exception 'a post was put in a store that does not exist';
+  exception when check_violation then null;
+  end;
+  perform set_config('request.jwt.claims', '', true);
+  -- Deleting the account removes it from R2, so it is listed as being there.
+  select count(*) into n from public.my_files() f where f.bucket = 'r2' and f.path = '1/11111111-1111-1111-1111-111111111111/r2.mp4';
+  if n <> 1 then raise exception 'my_files() does not say the clip is on R2'; end if;
+  delete from public.posts where id = pid;
+end $$;
+reset role;
+
+
+-- ---- the record of agreeing (v51)
+-- Written by the database from the request, kept whatever happens to the account, and not
+-- open to change by anybody: it is only proof if nobody could have edited it.
+set role app;
+do $$
+declare n int; at timestamptz;
+begin
+  perform set_config('test.uid', '22222222-2222-2222-2222-222222222222', true);
+  perform set_config('request.headers', '{"x-forwarded-for": "203.0.113.7, 10.0.0.1", "user-agent": "TestPhone/1"}', true);
+  at := public.record_consent('2026-10-15', 'reaccept', repeat('a', 64), 'quota-test');
+  select count(*) into n from public.consents where user_id = auth.uid() and method = 'reaccept'
+     and ip = '203.0.113.7' and user_agent = 'TestPhone/1' and terms_version = '2026-10-15' and accepted_at = at;
+  if n <> 1 then raise exception 'agreeing did not write its record, with where it came from'; end if;
+  if (select terms_version from public.profiles where id = auth.uid()) is distinct from '2026-10-15' then
+    raise exception 'the profile does not say what was agreed';
+  end if;
+  -- Refused, or let through to no rows at all: either way it is all still there as it was.
+  begin update public.consents set accepted_at = now() - interval '1 year' where user_id = auth.uid();
+  exception when insufficient_privilege or raise_exception then null; end;
+  begin delete from public.consents where user_id = auth.uid();
+  exception when insufficient_privilege or raise_exception then null; end;
+  if (select count(*) from public.consents where user_id = auth.uid() and accepted_at = at) <> 1 then
+    raise exception 'an agreement was changed or deleted by the account it is about';
+  end if;
+  -- The test role here has every table privilege, which the real one does not; what stands
+  -- between a real account and writing its own record is checked below with has_table_privilege.
+end $$;
+reset role;
+do $$
+begin
+  if has_table_privilege('authenticated', 'public.consents', 'INSERT') or has_table_privilege('authenticated', 'public.consents', 'UPDATE')
+     or has_table_privilege('authenticated', 'public.consents', 'DELETE') or has_table_privilege('anon', 'public.consents', 'SELECT') then
+    raise exception 'an account could write, change or remove an agreement directly, or anyone could read them';
+  end if;
+  if has_function_privilege('anon', 'public.record_consent(text, text, text, text)', 'EXECUTE') then
+    raise exception 'record_consent is open to the anon key';
+  end if;
+end $$;
+reset role;
+do $$
+begin
+  begin
+    delete from public.consents;
+    raise exception 'even the owner deleted an agreement';
+  exception when raise_exception then
+    if sqlerrm = 'even the owner deleted an agreement' then raise; end if;
+  end;
+end $$;
+\echo PASS: agreements are kept
+
+
+-- ---- the agreements screen (v52): moderators see everybody, nobody else sees anything
+set role app;
+do $$
+declare n int;
+begin
+  perform set_config('test.uid', '22222222-2222-2222-2222-222222222222', true);
+  if public.am_moderator() then raise exception 'somebody who is not a moderator is told they are'; end if;
+  begin
+    perform * from public.admin_agreements();
+    raise exception 'a non-moderator read everybody''s agreements';
+  exception when insufficient_privilege then null;
+  end;
+end $$;
+reset role;
+insert into public.moderators values ('22222222-2222-2222-2222-222222222222') on conflict do nothing;
+set role app;
+do $$
+declare n int; h jsonb;
+begin
+  perform set_config('test.uid', '22222222-2222-2222-2222-222222222222', true);
+  if not public.am_moderator() then raise exception 'a moderator is not told so'; end if;
+  select count(*) into n from public.admin_agreements();
+  if n < 1 then raise exception 'a moderator sees nobody'; end if;
+  select history into h from public.admin_agreements() where user_id = '22222222-2222-2222-2222-222222222222';
+  if jsonb_array_length(h) < 1 or h->0->>'ip' is distinct from '203.0.113.7' then
+    raise exception 'the history does not carry the record: %', h;
+  end if;
+end $$;
+reset role;
+delete from public.moderators where user_id = '22222222-2222-2222-2222-222222222222';
+\echo PASS: the agreements screen
+
+
+-- ---- live numbers (v53): counts for anybody with the page, and the table behind
+-- "active" is nobody's to read
+set role app;
+do $$
+begin
+  perform set_config('test.uid', '22222222-2222-2222-2222-222222222222', true);
+  perform public.seen();
+  perform public.seen();                   -- twice is still one row
+  -- This test role is handed every table outright, so the table is reachable here: what
+  -- stands in the way is RLS with no policy, which lets nothing through.
+  if exists (select 1 from public.last_seen) then raise exception 'the last-seen table is readable by the app'; end if;
+end $$;
+reset role;
+do $$
+begin
+  if (select count(*) from public.last_seen where user_id = '22222222-2222-2222-2222-222222222222') <> 1 then
+    raise exception 'seen() did not leave exactly one row';
+  end if;
+  if has_table_privilege('authenticated', 'public.last_seen', 'select') or has_table_privilege('anon', 'public.last_seen', 'select') then
+    raise exception 'the last-seen table is granted to the app''s roles';
+  end if;
+  if not has_function_privilege('anon', 'public.quota_numbers(timestamptz)', 'EXECUTE') then
+    raise exception 'the numbers page cannot read the numbers without signing in';
+  end if;
+  if has_function_privilege('anon', 'public.seen()', 'EXECUTE') then
+    raise exception 'somebody signed out can mark themselves active';
+  end if;
+end $$;
+-- Counted here, as the owner, to compare with: the app's own reads only see what its
+-- policies allow, and the point of the numbers is that they are everybody's.
+select set_config('test.posts', (select count(*) from public.posts)::text, false);
+set role anon;
+do $$
+declare s jsonb;
+begin
+  s := public.quota_numbers(now() - interval '1 hour');
+  if (s->>'posts_total')::int is distinct from current_setting('test.posts')::int then raise exception 'posts_total is wrong: %', s; end if;
+  if (s->>'active_today')::int < 1 or (s->>'active_now')::int < 1 then raise exception 'somebody seen just now is not active: %', s; end if;
+  if (s->>'users_total')::int < 1 then raise exception 'users_total is wrong: %', s; end if;
+  -- Counts and nothing else.
+  if exists (select 1 from jsonb_object_keys(s) k where k not in ('posts_total','posts_today','posters_today','users_total','users_new_today','active_today','active_now','at')) then
+    raise exception 'the numbers carry more than numbers: %', s;
+  end if;
+  -- A "since" a year back is not a day: it is taken as midnight instead.
+  s := public.quota_numbers(now() - interval '400 days');
+  if (s->>'posts_today')::int > (s->>'posts_total')::int then raise exception 'today is more than ever: %', s; end if;
+end $$;
+reset role;
+\echo PASS: live numbers
+
+
+-- ---- mutual friends and "Seen" (v54)
+insert into auth.users (id) values ('a1000000-0000-0000-0000-000000000001'), ('b1000000-0000-0000-0000-000000000002'),
+  ('c1000000-0000-0000-0000-000000000003'), ('d1000000-0000-0000-0000-000000000004'), ('e1000000-0000-0000-0000-000000000005');
+insert into public.profiles (id, username) values ('a1000000-0000-0000-0000-000000000001', 'mf_me'), ('b1000000-0000-0000-0000-000000000002', 'mf_bo'),
+  ('c1000000-0000-0000-0000-000000000003', 'mf_cy'), ('d1000000-0000-0000-0000-000000000004', 'mf_them'), ('e1000000-0000-0000-0000-000000000005', 'mf_nobody');
+-- Me: friends with bo and cy. Them: friends with bo, cy and nobody. Nobody: friends with them only.
+insert into public.friendships (a, b) select least(x::uuid, y::uuid), greatest(x::uuid, y::uuid) from (values
+  ('a1000000-0000-0000-0000-000000000001', 'b1000000-0000-0000-0000-000000000002'),
+  ('a1000000-0000-0000-0000-000000000001', 'c1000000-0000-0000-0000-000000000003'),
+  ('d1000000-0000-0000-0000-000000000004', 'b1000000-0000-0000-0000-000000000002'),
+  ('d1000000-0000-0000-0000-000000000004', 'c1000000-0000-0000-0000-000000000003'),
+  ('d1000000-0000-0000-0000-000000000004', 'e1000000-0000-0000-0000-000000000005')) v(x, y);
+insert into public.groups (id, name, quotas) overriding system value values (9054, 'Seen test', '[{"metric":"pushups","target":5}]');
+insert into public.group_members values (9054, 'a1000000-0000-0000-0000-000000000001'), (9054, 'b1000000-0000-0000-0000-000000000002'),
+  (9054, 'c1000000-0000-0000-0000-000000000003');
+set role app;
+do $$
+declare r record; n int;
+begin
+  perform set_config('test.uid', 'a1000000-0000-0000-0000-000000000001', true);
+  select * into r from public.mutual_friends(array['d1000000-0000-0000-0000-000000000004', 'e1000000-0000-0000-0000-000000000005',
+    'a1000000-0000-0000-0000-000000000001']::uuid[]) where id = 'd1000000-0000-0000-0000-000000000004';
+  if r.friends is distinct from array['b1000000-0000-0000-0000-000000000002', 'c1000000-0000-0000-0000-000000000003']::uuid[] then
+    raise exception 'the friends in common are wrong: %', r.friends;
+  end if;
+  -- Their other friend is not mine, so it never comes back; nor does anybody with none in
+  -- common, nor me.
+  select count(*) into n from public.mutual_friends(array['d1000000-0000-0000-0000-000000000004', 'e1000000-0000-0000-0000-000000000005',
+    'a1000000-0000-0000-0000-000000000001']::uuid[]);
+  if n <> 1 then raise exception 'people with nothing in common came back: %', n; end if;
+  if exists (select 1 from public.mutual_friends(array['d1000000-0000-0000-0000-000000000004']::uuid[]) m, unnest(m.friends) f
+              where f = 'e1000000-0000-0000-0000-000000000005') then
+    raise exception 'a friend of theirs who is not mine came back';
+  end if;
+
+  -- Reading a chat: stamped by the server whatever the phone says.
+  perform set_config('test.uid', 'b1000000-0000-0000-0000-000000000002', true);
+  insert into public.chat_reads (user_id, chat, seen_at) values ('b1000000-0000-0000-0000-000000000002', 'g:9054', '2000-01-01');
+  insert into public.chat_reads (user_id, chat, seen_at) values ('b1000000-0000-0000-0000-000000000002', 'u:a1000000-0000-0000-0000-000000000001', '2000-01-01');
+  perform set_config('test.uid', 'a1000000-0000-0000-0000-000000000001', true);
+  select count(*) into n from public.chat_seen('g:9054');
+  if n <> 2 then raise exception 'a group chat should list the two others in it: %', n; end if;
+  select * into r from public.chat_seen('g:9054') where user_id = 'b1000000-0000-0000-0000-000000000002';
+  if r.seen_at is null or r.seen_at < now() - interval '1 minute' then raise exception 'a read was not stamped by the server: %', r.seen_at; end if;
+  if (select seen_at from public.chat_seen('g:9054') where user_id = 'c1000000-0000-0000-0000-000000000003') is not null then
+    raise exception 'somebody who never opened the chat has seen it';
+  end if;
+  select * into r from public.chat_seen('u:b1000000-0000-0000-0000-000000000002');
+  if r.user_id is distinct from 'b1000000-0000-0000-0000-000000000002'::uuid or r.seen_at is null then
+    raise exception 'their read of our private chat did not come back: %', r;
+  end if;
+  -- A chat you are not in says nothing.
+  if exists (select 1 from public.chat_seen('g:1')) then raise exception 'a group you are not in shows who read it'; end if;
+end $$;
+reset role;
+-- Turned off: they vanish from everybody else's "Seen", and whoever turns it off sees nobody's.
+update public.profiles set hide_seen = true where id = 'b1000000-0000-0000-0000-000000000002';
+set role app;
+do $$
+begin
+  perform set_config('test.uid', 'a1000000-0000-0000-0000-000000000001', true);
+  if exists (select 1 from public.chat_seen('g:9054') where user_id = 'b1000000-0000-0000-0000-000000000002')
+     or exists (select 1 from public.chat_seen('u:b1000000-0000-0000-0000-000000000002')) then
+    raise exception 'somebody who turned Seen off still shows';
+  end if;
+  perform set_config('test.uid', 'b1000000-0000-0000-0000-000000000002', true);
+  if exists (select 1 from public.chat_seen('g:9054')) then raise exception 'somebody with Seen off still sees everybody else''s'; end if;
+end $$;
+reset role;
+do $$
+begin
+  if has_column_privilege('authenticated', 'public.profiles', 'hide_seen', 'select') then
+    raise exception 'whether somebody turned Seen off is readable by everyone';
+  end if;
+  if has_function_privilege('anon', 'public.chat_seen(text)', 'EXECUTE') or has_function_privilege('anon', 'public.mutual_friends(uuid[])', 'EXECUTE') then
+    raise exception 'somebody signed out can ask who read what or who knows whom';
+  end if;
+end $$;
+\echo PASS: mutual friends and Seen
+
+-- v55: when somebody was shown the walkthrough. Their own to read and to set, nobody else's
+-- to see or touch. The accounts above were made after the column was, so all start at null.
+set role app;
+do $$
+declare got timestamptz; n int;
+begin
+  perform set_config('test.uid', 'a1000000-0000-0000-0000-000000000001', true);
+  if (select tour_seen_at from public.my_profile()) is not null then raise exception 'a new account starts out having seen the walkthrough'; end if;
+  update public.profiles set tour_seen_at = now() where id = auth.uid();
+  if (select tour_seen_at from public.my_profile()) is null then raise exception 'you cannot mark the walkthrough seen on your own account'; end if;
+  -- Somebody else's: the row is not yours to edit, so nothing changes.
+  update public.profiles set tour_seen_at = now() where id = 'b1000000-0000-0000-0000-000000000002';
+  get diagnostics n = row_count;
+  if n <> 0 then raise exception 'you can mark the walkthrough seen on somebody else''s account'; end if;
+end $$;
+reset role;
+do $$
+begin
+  if (select tour_seen_at from public.profiles where id = 'b1000000-0000-0000-0000-000000000002') is not null then
+    raise exception 'somebody else''s walkthrough was marked seen';
+  end if;
+  if has_column_privilege('authenticated', 'public.profiles', 'tour_seen_at', 'select') then
+    raise exception 'whether somebody has seen the walkthrough is readable by everyone';
+  end if;
+end $$;
+\echo PASS: the walkthrough, once per account
+
+-- ---- v56: moderation. A report hides, a moderator decides, strikes add up to a suspension.
+reset role;
+insert into auth.users (id) values
+  ('56000000-0000-0000-0000-000000000001'),  -- posts things
+  ('56000000-0000-0000-0000-000000000002'),  -- reports them
+  ('56000000-0000-0000-0000-000000000003'),  -- another member, who should stop seeing them
+  ('56000000-0000-0000-0000-000000000004'),  -- a moderator, not in the group
+  ('56000000-0000-0000-0000-000000000005');  -- a second reporter
+insert into public.profiles (id, username, display_name) values
+  ('56000000-0000-0000-0000-000000000001', 'm_poster', 'Pat'),
+  ('56000000-0000-0000-0000-000000000002', 'm_reporter', 'Rae'),
+  ('56000000-0000-0000-0000-000000000003', 'm_member', 'Mo'),
+  ('56000000-0000-0000-0000-000000000004', 'm_mod', 'Ari'),
+  ('56000000-0000-0000-0000-000000000005', 'm_reporter2', 'Rob');
+insert into public.moderators values ('56000000-0000-0000-0000-000000000004');
+insert into public.groups (id, name, quotas) overriding system value values (56, 'Lifters', '[{"metric":"pushups","target":10}]');
+insert into public.group_members (group_id, user_id) values (56, '56000000-0000-0000-0000-000000000001'),
+  (56, '56000000-0000-0000-0000-000000000002'), (56, '56000000-0000-0000-0000-000000000003'), (56, '56000000-0000-0000-0000-000000000005');
+insert into public.posts (id, group_id, user_id, metric, amount, video_path, day) overriding system value values
+  (5601, 56, '56000000-0000-0000-0000-000000000001', 'pushups', 10, '56/p/1.mp4', current_date),
+  (5602, 56, '56000000-0000-0000-0000-000000000001', 'pushups', 10, '56/p/2.mp4', current_date),
+  (5603, 56, '56000000-0000-0000-0000-000000000001', 'pushups', 10, '56/p/3.mp4', current_date),
+  (5604, 56, '56000000-0000-0000-0000-000000000001', 'pushups', 10, '56/p/4.mp4', current_date);
+insert into public.comments (id, post_id, user_id, body) overriding system value
+  values (5601, 5602, '56000000-0000-0000-0000-000000000001', 'a comment');
+grant select, insert, update, delete on public.strikes to app;
+-- Reports from the v46 checks above are closed first, so the cards below are only these.
+update public.reports set resolved_at = now(), resolution = 'kept' where resolved_at is null;
+set role app;
+
+do $$
+declare n int; x jsonb; r1 bigint; r2 bigint; r3 bigint;
+begin
+  -- A report hides the post from the group at once.
+  perform set_config('test.uid', '56000000-0000-0000-0000-000000000002', true);
+  insert into public.reports (user_id, what, thing_id, group_id, reason) values
+    ('56000000-0000-0000-0000-000000000001', 'post', 5601, 56, 'spam'); r1 := currval(pg_get_serial_sequence('public.reports', 'id'));
+  perform set_config('test.uid', '56000000-0000-0000-0000-000000000003', true);
+  if exists (select 1 from public.posts where id = 5601) then raise exception 'a reported post is still visible to the group'; end if;
+  if not exists (select 1 from public.posts where id = 5602) then raise exception 'reporting one post hid another'; end if;
+  -- ...but its numbers still count for the day.
+  if not exists (select 1 from public.held_posts() where id = 5601 and amount = 10) then raise exception 'a post under review stopped counting for the group'; end if;
+  perform set_config('test.uid', '56000000-0000-0000-0000-000000000001', true);
+  if not exists (select 1 from public.posts where id = 5601 and hidden_at is not null) then raise exception 'the owner cannot see their own post under review'; end if;
+  -- The owner cannot un-hide it.
+  update public.posts set hidden_at = null, caption = 'edited' where id = 5601;
+  if not exists (select 1 from public.posts where id = 5601 and hidden_at is not null and caption = 'edited') then raise exception 'the owner cleared hidden_at, or could not edit the caption'; end if;
+  -- Nobody but a moderator reads reports, or the cards.
+  if exists (select 1 from public.reports) then raise exception 'a non-moderator can read reports'; end if;
+  begin perform public.mod_reports('open'); raise exception 'mod_reports ran for a non-moderator';
+  exception when sqlstate '42501' then null; end;
+  begin perform public.moderate_report(r1, 'kept'); raise exception 'moderate_report ran for a non-moderator';
+  exception when sqlstate '42501' then null; end;
+  if public.mod_open_count() <> 0 then raise exception 'the badge count leaks to a non-moderator'; end if;
+
+  -- A moderator outside the group sees it, and the report.
+  perform set_config('test.uid', '56000000-0000-0000-0000-000000000004', true);
+  if not exists (select 1 from public.posts where id = 5601) then raise exception 'a moderator cannot see the reported post'; end if;
+  if exists (select 1 from public.posts where id = 5602) then raise exception 'a moderator sees ordinary posts in groups they are not in'; end if;
+  if (select count(*) from public.reports where thing_id = 5601) <> 1 then raise exception 'a moderator cannot read reports'; end if;
+  x := public.mod_reports('open');
+  if jsonb_array_length(x) <> 1 or x->0->>'poster_name' <> 'Pat' or x->0->>'group_name' <> 'Lifters' then raise exception 'mod_reports card is wrong: %', x; end if;
+  if x::text ~* 'email' and x::text !~ 'email_(sent_at|error)' then raise exception 'mod_reports exposes an email'; end if;
+  if public.mod_open_count() <> 1 then raise exception 'badge count wrong'; end if;
+
+  -- Keep it up: back, closed as kept, no strike.
+  x := public.moderate_report(r1, 'kept');
+  if (x->>'strike_no') is not null or (x->>'suspended')::boolean then raise exception 'keeping it up struck somebody: %', x; end if;
+  if (select resolution from public.reports where id = r1) <> 'kept' then raise exception 'not closed as kept'; end if;
+  if (select decided_by from public.reports where id = r1) <> auth.uid() then raise exception 'who decided was not recorded'; end if;
+  begin perform public.moderate_report(r1, 'removed'); raise exception 'decided twice';
+  exception when sqlstate 'P0001' then if sqlerrm not like '%already been decided%' then raise; end if; end;
+  perform set_config('test.uid', '56000000-0000-0000-0000-000000000003', true);
+  if not exists (select 1 from public.posts where id = 5601) then raise exception 'kept, but still hidden from the group'; end if;
+  if public.active_strikes('56000000-0000-0000-0000-000000000001') <> 0 then raise exception 'a strike from keeping it up'; end if;
+
+  -- Reported again, by two people: one card, both closed by one decision.
+  perform set_config('test.uid', '56000000-0000-0000-0000-000000000002', true);
+  insert into public.reports (user_id, what, thing_id, group_id, reason) values
+    ('56000000-0000-0000-0000-000000000001', 'post', 5601, 56, 'harassment'); r2 := currval(pg_get_serial_sequence('public.reports', 'id'));
+  perform set_config('test.uid', '56000000-0000-0000-0000-000000000005', true);
+  insert into public.reports (user_id, what, thing_id, group_id, reason) values
+    ('56000000-0000-0000-0000-000000000001', 'post', 5601, 56, 'harassment'); r3 := currval(pg_get_serial_sequence('public.reports', 'id'));
+  perform set_config('test.uid', '56000000-0000-0000-0000-000000000004', true);
+  x := public.mod_reports('open');
+  if jsonb_array_length(x) <> 1 or (x->0->>'n')::int <> 2 then raise exception 'two reports on one post are not one card: %', x; end if;
+  x := public.moderate_report(r2, 'removed', 'its rude', 'Your post was rude.', false);
+  if (x->>'strike_no')::int <> 1 or (x->>'suspended')::boolean then raise exception 'first take-down should be strike 1: %', x; end if;
+  if jsonb_array_length(x->'reporters') <> 2 then raise exception 'both reporters should be thanked: %', x; end if;
+  if exists (select 1 from public.reports where id in (r2, r3) and resolution is distinct from 'removed') then raise exception 'not every report on it closed'; end if;
+  if (select polished_reason from public.reports where id = r3) <> 'Your post was rude.' then raise exception 'reason not kept'; end if;
+  x := public.mod_reports('done');
+  if (select count(*) from jsonb_array_elements(x) e where e->>'resolution' = 'removed' and e->>'decided_by_name' = 'Ari') <> 1 then raise exception 'done list wrong: %', x; end if;
+  perform set_config('test.uid', '56000000-0000-0000-0000-000000000001', true);
+  if exists (select 1 from public.posts where id = 5601) then raise exception 'the owner can still see a post that was taken down'; end if;
+  if exists (select 1 from public.held_posts() where id = 5601) then raise exception 'a removed post still counts'; end if;
+
+  -- The comment, then a self-harm report: taken down, no strike.
+  perform set_config('test.uid', '56000000-0000-0000-0000-000000000002', true);
+  insert into public.reports (user_id, what, thing_id, group_id, reason) values
+    ('56000000-0000-0000-0000-000000000001', 'comment', 5601, 56, 'self_harm'); r1 := currval(pg_get_serial_sequence('public.reports', 'id'));
+  perform set_config('test.uid', '56000000-0000-0000-0000-000000000003', true);
+  if exists (select 1 from public.comments where id = 5601) then raise exception 'a reported comment is still visible'; end if;
+  perform set_config('test.uid', '56000000-0000-0000-0000-000000000004', true);
+  x := public.moderate_report(r1, 'removed', null, null, true);
+  if (x->>'strike_no') is not null or (x->>'suspended')::boolean or not (x->>'self_harm')::boolean then raise exception 'self-harm struck or suspended: %', x; end if;
+  if public.active_strikes('56000000-0000-0000-0000-000000000001') <> 1 then raise exception 'self-harm added a strike'; end if;
+
+  -- Two more take-downs: a final warning, then a suspension.
+  perform set_config('test.uid', '56000000-0000-0000-0000-000000000002', true);
+  insert into public.reports (user_id, what, thing_id, group_id, reason) values ('56000000-0000-0000-0000-000000000001', 'post', 5602, 56, 'spam'); r1 := currval(pg_get_serial_sequence('public.reports', 'id'));
+  insert into public.reports (user_id, what, thing_id, group_id, reason) values ('56000000-0000-0000-0000-000000000001', 'post', 5603, 56, 'spam'); r2 := currval(pg_get_serial_sequence('public.reports', 'id'));
+  perform set_config('test.uid', '56000000-0000-0000-0000-000000000004', true);
+  x := public.moderate_report(r1, 'removed', 'x', 'X.', false);
+  if (x->>'strike_no')::int <> 2 or (x->>'suspended')::boolean then raise exception 'second take-down should be strike 2: %', x; end if;
+  x := public.moderate_report(r2, 'removed', 'x', 'X.', false);
+  if (x->>'strike_no')::int <> 3 or not (x->>'suspended')::boolean then raise exception 'third take-down should suspend: %', x; end if;
+  if not public.is_suspended('56000000-0000-0000-0000-000000000001') then raise exception 'not suspended'; end if;
+
+  -- Suspended: nothing new, enforced here rather than in the app.
+  perform set_config('test.uid', '56000000-0000-0000-0000-000000000001', true);
+  begin
+    insert into public.posts (group_id, user_id, metric, amount, video_path, day) values (56, auth.uid(), 'pushups', 5, '56/p/9.mp4', current_date);
+    raise exception 'a suspended account posted';
+  exception when insufficient_privilege then null; end;
+  begin insert into public.comments (post_id, user_id, body) values (5604, auth.uid(), 'hi'); raise exception 'a suspended account commented';
+  exception when insufficient_privilege then null; end;
+  begin insert into public.messages (group_id, user_id, body) values (56, auth.uid(), 'hi'); raise exception 'a suspended account messaged';
+  exception when insufficient_privilege then null; end;
+  begin insert into public.stories (user_id, kind, body) values (auth.uid(), 'text', 'hi'); raise exception 'a suspended account posted a story';
+  exception when insufficient_privilege then null; end;
+  -- ...and cannot lift it themselves.
+  update public.profiles set suspended_at = null where id = auth.uid();
+  if not public.is_suspended(auth.uid()) then raise exception 'a suspended account lifted its own suspension'; end if;
+  begin perform public.lift_suspension(auth.uid()); raise exception 'lift_suspension ran for a non-moderator';
+  exception when sqlstate '42501' then null; end;
+  perform set_config('test.uid', '56000000-0000-0000-0000-000000000004', true);
+  perform public.lift_suspension('56000000-0000-0000-0000-000000000001');
+  perform set_config('test.uid', '56000000-0000-0000-0000-000000000001', true);
+  insert into public.comments (post_id, user_id, body) values (5604, auth.uid(), 'back');
+
+  -- Serious skips the count.
+  reset role;
+  delete from public.strikes where user_id = '56000000-0000-0000-0000-000000000001';
+  set role app;
+  perform set_config('test.uid', '56000000-0000-0000-0000-000000000002', true);
+  insert into public.reports (user_id, what, thing_id, group_id, reason) values ('56000000-0000-0000-0000-000000000001', 'post', 5604, 56, 'sexual'); r1 := currval(pg_get_serial_sequence('public.reports', 'id'));
+  perform set_config('test.uid', '56000000-0000-0000-0000-000000000004', true);
+  x := public.moderate_report(r1, 'removed', 'x', 'X.', true);
+  if (x->>'strike_no')::int <> 1 or not (x->>'suspended')::boolean then raise exception 'serious should suspend on the first strike: %', x; end if;
+
+  -- A report on somebody else's post, by its number, hides nothing.
+  perform set_config('test.uid', '56000000-0000-0000-0000-000000000003', true);
+  insert into public.reports (user_id, what, thing_id, reason) values ('aaaaaaaa-0000-0000-0000-000000000001', 'post', 900, 'spam');
+end $$;
+
+-- The rules for what a strike leads to, on their own.
+do $$
+begin
+  if (select (x.strike, x.strike_no, x.suspend)::text from public.strike_outcome(0, false, false) x) <> '(t,1,f)' then raise exception 'strike 1 wrong'; end if;
+  if (select (x.strike, x.strike_no, x.suspend)::text from public.strike_outcome(1, false, false) x) <> '(t,2,f)' then raise exception 'strike 2 wrong'; end if;
+  if (select (x.strike, x.strike_no, x.suspend)::text from public.strike_outcome(2, false, false) x) <> '(t,3,t)' then raise exception 'strike 3 should suspend'; end if;
+  if (select (x.strike, x.strike_no, x.suspend)::text from public.strike_outcome(0, true, false) x) <> '(t,1,t)' then raise exception 'serious should suspend'; end if;
+  if (select (x.strike, x.strike_no, x.suspend)::text from public.strike_outcome(2, true, true) x) <> '(f,,f)' then raise exception 'self-harm should never strike'; end if;
+end $$;
+
+-- Ten reports a day, and the eleventh says so in words.
+do $$
+declare i int;
+begin
+  perform set_config('test.uid', '56000000-0000-0000-0000-000000000005', true);
+  -- One already from earlier in this file.
+  for i in 1..9 loop
+    insert into public.reports (user_id, what, reason) values ('56000000-0000-0000-0000-000000000003', 'user', 'spam');
+  end loop;
+  begin
+    insert into public.reports (user_id, what, reason) values ('56000000-0000-0000-0000-000000000003', 'user', 'spam');
+    raise exception 'an eleventh report went through';
+  exception when sqlstate 'P0001' then
+    if sqlerrm not like 'You''ve sent a lot of reports today%' then raise; end if;
+  end;
+end $$;
+reset role;
+do $$
+begin
+  if exists (select 1 from public.posts where id = 900 and hidden_at is not null) then
+    raise exception 'a report by number hid a post the reporter cannot see';
+  end if;
+end $$;
+\echo PASS: moderation
+
+-- ---- v57: a moderator's own name, and nothing under review can be deleted by its owner.
+reset role;
+update public.moderators set name = 'Ari' where user_id = '56000000-0000-0000-0000-000000000004';
+insert into auth.users (id) values ('57000000-0000-0000-0000-000000000006');
+insert into public.profiles (id, username, display_name) values ('57000000-0000-0000-0000-000000000006', 'm_mod2', 'JDoesPushups');
+insert into public.moderators (user_id, name) values ('57000000-0000-0000-0000-000000000006', 'Justin');
+insert into public.posts (id, group_id, user_id, metric, amount, video_path, day) overriding system value values
+  (5701, 56, '56000000-0000-0000-0000-000000000001', 'pushups', 10, '56/p/71.mp4', current_date);
+insert into public.comments (id, post_id, user_id, body) overriding system value
+  values (5701, 5701, '56000000-0000-0000-0000-000000000001', 'a comment to report');
+insert into public.messages (id, group_id, user_id, body) overriding system value
+  values (5701, 56, '56000000-0000-0000-0000-000000000001', 'a message to report');
+insert into public.stories (id, user_id, kind, body) overriding system value
+  values (5701, '56000000-0000-0000-0000-000000000001', 'text', 'a story to report');
+set role app;
+
+do $$
+declare x jsonb; r bigint; n int;
+begin
+  -- Named as the moderators are named, not by whatever display name they post under.
+  perform set_config('test.uid', '56000000-0000-0000-0000-000000000004', true);
+  if public.mod_names() <> array['Justin'] then raise exception 'Ari should see "Justin", saw %', public.mod_names(); end if;
+  perform set_config('test.uid', '57000000-0000-0000-0000-000000000006', true);
+  if public.mod_names() <> array['Ari'] then raise exception 'Justin should see "Ari", saw %', public.mod_names(); end if;
+
+  -- Reported: the owner can delete none of the four while it waits.
+  perform set_config('test.uid', '56000000-0000-0000-0000-000000000002', true);
+  insert into public.reports (user_id, what, thing_id, group_id, reason) values
+    ('56000000-0000-0000-0000-000000000001', 'post', 5701, 56, 'spam'),
+    ('56000000-0000-0000-0000-000000000001', 'comment', 5701, 56, 'spam'),
+    ('56000000-0000-0000-0000-000000000001', 'message', 5701, 56, 'spam'),
+    ('56000000-0000-0000-0000-000000000001', 'story', 5701, null, 'spam');
+  r := currval(pg_get_serial_sequence('public.reports', 'id')) - 3;   -- the post's
+  perform set_config('test.uid', '56000000-0000-0000-0000-000000000001', true);
+  delete from public.comments where id = 5701;
+  delete from public.messages where id = 5701;
+  delete from public.stories where id = 5701;
+  delete from public.posts where id = 5701;
+  reset role;
+  select (select count(*) from public.posts where id = 5701) + (select count(*) from public.comments where id = 5701)
+       + (select count(*) from public.messages where id = 5701) + (select count(*) from public.stories where id = 5701) into n;
+  set role app;
+  if n <> 4 then raise exception 'an owner deleted something under review (% of 4 left)', n; end if;
+
+  -- Decided by Justin, and Done says so by his moderator name.
+  perform set_config('test.uid', '57000000-0000-0000-0000-000000000006', true);
+  perform public.moderate_report(r, 'kept');
+  x := public.mod_reports('done');
+  if not exists (select 1 from jsonb_array_elements(x) e where (e->>'id')::bigint = r and e->>'decided_by_name' = 'Justin') then
+    raise exception 'Done should say Justin decided it, saw %', x;
+  end if;
+
+  -- Decided, so the normal rules are back: the owner can delete it.
+  perform set_config('test.uid', '56000000-0000-0000-0000-000000000001', true);
+  delete from public.posts where id = 5701;
+  reset role;
+  if exists (select 1 from public.posts where id = 5701) then raise exception 'kept, but its owner still cannot delete it'; end if;
+  set role app;
+  -- And a comment nobody has reported is the owner's to delete as always.
+  reset role;
+  insert into public.posts (id, group_id, user_id, metric, amount, video_path, day) overriding system value values
+    (5702, 56, '56000000-0000-0000-0000-000000000003', 'pushups', 10, '56/m/72.mp4', current_date);
+  set role app;
+  perform set_config('test.uid', '56000000-0000-0000-0000-000000000003', true);
+  insert into public.comments (post_id, user_id, body) values (5702, auth.uid(), 'nobody minds this one');
+  delete from public.comments where body = 'nobody minds this one';
+  reset role;
+  if exists (select 1 from public.comments where body = 'nobody minds this one') then raise exception 'an ordinary comment could not be deleted'; end if;
+end $$;
+reset role;
+\echo PASS: moderation follow-ups
+
+-- ---- v58: a report outlives what it is about.
+-- Nothing ties a report to the thing it is about, so nothing can take it away with it.
+do $$
+begin
+  if exists (select 1 from pg_constraint c join pg_attribute a on a.attrelid = c.conrelid and a.attnum = any (c.conkey)
+              where c.conrelid = 'public.reports'::regclass and c.contype = 'f'
+                and a.attname not in ('by_user', 'decided_by')) then
+    raise exception 'a foreign key on reports could delete it along with what it is about';
+  end if;
+end $$;
+
+reset role;
+insert into auth.users (id) values ('58000000-0000-0000-0000-000000000001'), ('58000000-0000-0000-0000-000000000002'), ('58000000-0000-0000-0000-000000000003');
+insert into public.profiles (id, username, display_name) values
+  ('58000000-0000-0000-0000-000000000001', 'g_poster', 'Gil'),      -- posts, then deletes the post
+  ('58000000-0000-0000-0000-000000000002', 'g_commenter', 'Cam'),   -- whose comment is reported
+  ('58000000-0000-0000-0000-000000000003', 'g_reporter', 'Rex');
+insert into public.groups (id, name, quotas) overriding system value values (58, 'Gone Crew', '[{"metric":"pushups","target":10}]');
+insert into public.group_members (group_id, user_id) values (58, '58000000-0000-0000-0000-000000000001'),
+  (58, '58000000-0000-0000-0000-000000000002'), (58, '58000000-0000-0000-0000-000000000003');
+insert into public.posts (id, group_id, user_id, metric, amount, video_path, video_store, day, caption) overriding system value values
+  (5801, 58, '58000000-0000-0000-0000-000000000001', 'pushups', 10, '58/g/1.mp4', 'r2', current_date, 'the real caption'),
+  (5802, 58, '58000000-0000-0000-0000-000000000001', 'pushups', 10, '58/g/2.mp4', 'r2', current_date, 'another one');
+insert into public.comments (id, post_id, user_id, body) overriding system value values
+  (5801, 5801, '58000000-0000-0000-0000-000000000002', 'the words that were reported'),
+  (5802, 5802, '58000000-0000-0000-0000-000000000002', 'and these, on the other post');
+set role app;
+
+do $$
+declare rc bigint; rp bigint; rk bigint; x jsonb; card jsonb; n int;
+begin
+  perform set_config('test.uid', '58000000-0000-0000-0000-000000000003', true);
+  -- The reporter's app says one thing was on screen; the report keeps what was really there.
+  insert into public.reports (user_id, what, thing_id, group_id, reason, body) values
+    ('58000000-0000-0000-0000-000000000002', 'comment', 5801, null, 'harassment', 'something else entirely');
+  rc := currval(pg_get_serial_sequence('public.reports', 'id'));
+  insert into public.reports (user_id, what, thing_id, group_id, reason, body, media_path) values
+    ('58000000-0000-0000-0000-000000000001', 'post', 5802, 58, 'spam', 'not the caption', 'not/the/file.mp4');
+  rp := currval(pg_get_serial_sequence('public.reports', 'id'));
+  insert into public.reports (user_id, what, thing_id, group_id, reason) values
+    ('58000000-0000-0000-0000-000000000002', 'comment', 5802, 58, 'spam');
+  rk := currval(pg_get_serial_sequence('public.reports', 'id'));
+
+  -- The poster deletes the post the reported comment is under. Their post is not under
+  -- review, so that is theirs to do, and the comment goes with it.
+  perform set_config('test.uid', '58000000-0000-0000-0000-000000000001', true);
+  delete from public.posts where id = 5801;
+  reset role;
+  if exists (select 1 from public.posts where id = 5801) then raise exception 'the poster could not delete their own post'; end if;
+  if exists (select 1 from public.comments where id = 5801) then raise exception 'the comment did not go with its post'; end if;
+  -- The comment's report survives, still open, with the copy it saved.
+  select count(*) into n from public.reports where id = rc and resolved_at is null;
+  if n <> 1 then raise exception 'the comment''s report went with the comment'; end if;
+  if (select body from public.reports where id = rc) <> 'the words that were reported' then
+    raise exception 'the saved copy is not what was posted: %', (select body from public.reports where id = rc);
+  end if;
+  if (select group_id from public.reports where id = rc) <> 58 then raise exception 'the saved copy lost which group it was in'; end if;
+  if (select media_path || '|' || media_store from public.reports where id = rp) <> '58/g/2.mp4|r2'
+     or (select body from public.reports where id = rp) <> 'another one' then
+    raise exception 'a post''s report should keep its real caption and file, saw %', (select row(body, media_path, media_store) from public.reports where id = rp);
+  end if;
+  set role app;
+
+  -- It shows on Reports as the saved copy, marked as gone.
+  perform set_config('test.uid', '56000000-0000-0000-0000-000000000004', true);
+  x := public.mod_reports('open');
+  select e into card from jsonb_array_elements(x) e where (e->>'id')::bigint = rc;
+  if card is null then raise exception 'the report on a deleted comment is not on Reports'; end if;
+  if not (card->>'gone')::boolean or card->>'caption' <> 'the words that were reported' or card->>'poster_name' <> 'Cam'
+     or card->>'group_name' <> 'Gone Crew' or card->>'posted_at' is null then
+    raise exception 'the card for a deleted comment is wrong: %', card;
+  end if;
+
+  -- Taking it down still strikes whoever wrote it, with nothing left to remove.
+  x := public.moderate_report(rc, 'removed', 'abusive', 'Your comment was abusive, which is not allowed on Quota.', false);
+  if (x->>'strike_no')::int <> 1 or x->>'poster_id' <> '58000000-0000-0000-0000-000000000002'
+     or jsonb_array_length(x->'reporters') <> 1 or x->>'group_name' <> 'Gone Crew' then
+    raise exception 'taking down a deleted comment should strike its writer and thank the reporter: %', x;
+  end if;
+  if public.active_strikes('58000000-0000-0000-0000-000000000002') <> 1 then raise exception 'no strike recorded'; end if;
+  if (select resolution from public.reports where id = rc) <> 'removed' then raise exception 'not closed as removed'; end if;
+
+  -- Keeping one up just closes it.
+  perform set_config('test.uid', '58000000-0000-0000-0000-000000000001', true);
+  reset role;
+  delete from public.posts where id = 5802;   -- by hand: a post under review is not its owner's to delete
+  set role app;
+  perform set_config('test.uid', '56000000-0000-0000-0000-000000000004', true);
+  x := public.moderate_report(rk, 'kept');
+  if (x->>'strike_no') is not null or (select resolution from public.reports where id = rk) <> 'kept' then
+    raise exception 'keeping up a deleted comment should just close it: %', x;
+  end if;
+  if public.active_strikes('58000000-0000-0000-0000-000000000002') <> 1 then raise exception 'keeping it up added a strike'; end if;
+end $$;
+reset role;
+\echo PASS: a report outlives what it is about
+
+-- ---- v59: a report outlives its reporter.
+do $$
+begin
+  if (select confdeltype from pg_constraint where conname = 'reports_by_user_fkey') <> 'n' then
+    raise exception 'deleting a reporter''s account would delete their reports (by_user is not ON DELETE SET NULL)';
+  end if;
+  if exists (select 1 from pg_constraint c where c.confrelid = 'public.profiles'::regclass and c.conrelid = 'public.reports'::regclass
+              and c.confdeltype = 'c') then
+    raise exception 'a key on reports still cascades from an account';
+  end if;
+end $$;
+
+reset role;
+insert into auth.users (id) values ('59000000-0000-0000-0000-000000000001'), ('59000000-0000-0000-0000-000000000002'),
+  ('59000000-0000-0000-0000-000000000003'), ('59000000-0000-0000-0000-000000000004');
+insert into public.profiles (id, username, display_name) values
+  ('59000000-0000-0000-0000-000000000001', 'v_poster', 'Val'),
+  ('59000000-0000-0000-0000-000000000002', 'v_leaver', 'Lee'),     -- reports, then deletes their account
+  ('59000000-0000-0000-0000-000000000003', 'v_leaver2', 'Lou'),    -- the same, for the take-down
+  ('59000000-0000-0000-0000-000000000004', 'v_stays', 'Sty');      -- reports, and keeps their account
+insert into public.groups (id, name, quotas) overriding system value values (59, 'Leavers', '[{"metric":"pushups","target":10}]');
+insert into public.group_members (group_id, user_id) values (59, '59000000-0000-0000-0000-000000000001'),
+  (59, '59000000-0000-0000-0000-000000000002'), (59, '59000000-0000-0000-0000-000000000003'), (59, '59000000-0000-0000-0000-000000000004');
+insert into public.posts (id, group_id, user_id, metric, amount, video_path, day, caption) overriding system value values
+  (5901, 59, '59000000-0000-0000-0000-000000000001', 'pushups', 10, '59/v/1.mp4', current_date, 'first'),
+  (5902, 59, '59000000-0000-0000-0000-000000000001', 'pushups', 10, '59/v/2.mp4', current_date, 'second');
+set role app;
+
+do $$
+declare r1 bigint; r2 bigint; r3 bigint; x jsonb; card jsonb; n int;
+begin
+  perform set_config('test.uid', '59000000-0000-0000-0000-000000000002', true);
+  insert into public.reports (user_id, what, thing_id, group_id, reason) values ('59000000-0000-0000-0000-000000000001', 'post', 5901, 59, 'spam');
+  r1 := currval(pg_get_serial_sequence('public.reports', 'id'));
+  perform set_config('test.uid', '59000000-0000-0000-0000-000000000003', true);
+  insert into public.reports (user_id, what, thing_id, group_id, reason) values ('59000000-0000-0000-0000-000000000001', 'post', 5902, 59, 'hate');
+  r2 := currval(pg_get_serial_sequence('public.reports', 'id'));
+  -- A second reporter on the same post, who keeps their account and should still be thanked.
+  perform set_config('test.uid', '59000000-0000-0000-0000-000000000004', true);
+  insert into public.reports (user_id, what, thing_id, group_id, reason) values ('59000000-0000-0000-0000-000000000001', 'post', 5902, 59, 'hate');
+  r3 := currval(pg_get_serial_sequence('public.reports', 'id'));
+
+  -- Both of the first two reporters delete their accounts.
+  reset role;
+  delete from auth.users where id in ('59000000-0000-0000-0000-000000000002', '59000000-0000-0000-0000-000000000003');
+  if exists (select 1 from public.profiles where id in ('59000000-0000-0000-0000-000000000002', '59000000-0000-0000-0000-000000000003')) then
+    raise exception 'the accounts were not deleted';
+  end if;
+  select count(*) into n from public.reports where id in (r1, r2) and resolved_at is null and by_user is null;
+  if n <> 2 then raise exception 'reports went with their reporter''s account (% of 2 left open)', n; end if;
+  if (select hidden_at from public.posts where id = 5901) is null then raise exception 'the post came back out of hiding on its own'; end if;
+  set role app;
+
+  -- The card is still there, with no reporter's name to show.
+  perform set_config('test.uid', '56000000-0000-0000-0000-000000000004', true);
+  x := public.mod_reports('open');
+  select e into card from jsonb_array_elements(x) e where (e->>'id')::bigint = r1;
+  if card is null then raise exception 'the report of a deleted account is not on Reports'; end if;
+  if card->'reporters'->0->>'username' is not null or card->>'poster_name' <> 'Val' or card->>'group_name' <> 'Leavers' then
+    raise exception 'the card should have no reporter and everything else: %', card;
+  end if;
+
+  -- Keep it up: closes it, puts the post back, thanks nobody.
+  x := public.moderate_report(r1, 'kept');
+  if jsonb_array_length(x->'reporters') <> 0 then raise exception 'keeping it up tried to thank a deleted account: %', x; end if;
+  if (select resolution from public.reports where id = r1) <> 'kept' then raise exception 'not closed as kept'; end if;
+  reset role;
+  if (select hidden_at from public.posts where id = 5901) is not null then raise exception 'kept, but the post is still hidden'; end if;
+  set role app;
+
+  -- Take it down: strikes the poster, closes both reports on it, thanks only the reporter who is still here.
+  x := public.moderate_report(r2, 'removed', 'x', 'X.', false);
+  if (x->>'strike_no')::int <> 1 or x->'reporters' <> to_jsonb(array['59000000-0000-0000-0000-000000000004'::uuid]) then
+    raise exception 'taking it down should strike the poster and thank only the reporter who is still here: %', x;
+  end if;
+  if exists (select 1 from public.reports where id in (r2, r3) and resolution is distinct from 'removed') then raise exception 'not every report on it closed'; end if;
+  if public.active_strikes('59000000-0000-0000-0000-000000000001') <> 1 then raise exception 'no strike recorded'; end if;
+
+  -- And a live account still has the ten-a-day limit, counted as before.
+  perform set_config('test.uid', '59000000-0000-0000-0000-000000000004', true);
+  for n in 1..9 loop
+    insert into public.reports (user_id, what, reason) values ('59000000-0000-0000-0000-000000000001', 'user', 'spam');
+  end loop;
+  begin
+    insert into public.reports (user_id, what, reason) values ('59000000-0000-0000-0000-000000000001', 'user', 'spam');
+    raise exception 'an eleventh report went through';
+  exception when sqlstate 'P0001' then
+    if sqlerrm not like 'You''ve sent a lot of reports today%' then raise; end if;
+  end;
+end $$;
+reset role;
+\echo PASS: a report outlives its reporter
+
+-- ---- v60: how often. Five schedules, the old "certain days" groups moved onto the second,
+-- and the reminders asking whether today needs anything rather than assuming every day does.
+reset role;
+do $$
+begin
+  if not exists (select 1 from information_schema.columns where table_schema = 'public' and table_name = 'groups'
+                  and column_name = 'schedule' and is_nullable = 'NO' and column_default like '%daily%') then
+    raise exception 'groups.schedule should be there, required, and every day by default';
+  end if;
+  if not exists (select 1 from information_schema.columns where table_schema = 'public' and table_name = 'groups'
+                  and column_name = 'per_week' and is_nullable = 'YES') then
+    raise exception 'groups.per_week should be there, and empty unless the group is a week';
+  end if;
+end $$;
+
+-- Two groups the way they sit in the live project before v60 has been run there: no
+-- schedule of their own yet, so they have the column's default, and one of them has only
+-- weekdays set. Running the block again is what the live project will do, and twice is
+-- what "safe to run twice" means.
+insert into auth.users (id) values ('60000000-0000-0000-0000-000000000001'), ('60000000-0000-0000-0000-000000000002'),
+  ('60000000-0000-0000-0000-000000000003');
+insert into public.profiles (id, username, created_at) values
+  ('60000000-0000-0000-0000-000000000001', 'v60_week', '2026-01-01'),
+  ('60000000-0000-0000-0000-000000000002', 'v60_month', '2026-01-01'),
+  ('60000000-0000-0000-0000-000000000003', 'v60_day', '2026-01-01');
+insert into public.groups (id, name, quotas, active_days) overriding system value values
+  (6001, 'Old weekdays', '[{"metric":"pushups","target":10}]', '{1,2,3,4,5}'),
+  (6002, 'Old every day', '[{"metric":"pushups","target":10}]', '{0,1,2,3,4,5,6}');
+\i :v60
+do $$
+begin
+  if (select schedule from public.groups where id = 6001) <> 'days' then raise exception 'a group with only weekdays set should have moved to set days'; end if;
+  if (select schedule from public.groups where id = 6002) <> 'daily' then raise exception 'a group with all seven days should have stayed every day'; end if;
+  if (select array_length(active_days, 1) from public.groups where id = 6001) <> 5 then raise exception 'moving it lost its days'; end if;
+
+  begin update public.groups set schedule = 'weekly' where id = 6002; raise exception 'a week with no number of days went in';
+  exception when check_violation then null; end;
+  begin update public.groups set schedule = 'weekly', per_week = 7 where id = 6002; raise exception 'seven days a week is every day, not a week';
+  exception when check_violation then null; end;
+  begin update public.groups set schedule = 'fortnightly' where id = 6002; raise exception 'a schedule that is not one went in';
+  exception when check_violation then null; end;
+  update public.groups set schedule = 'weekly', per_week = 3 where id = 6002;
+end $$;
+-- A second run leaves a group that has since been set to a week alone, and moves nothing else.
+\i :v60
+do $$
+begin
+  if (select schedule from public.groups where id = 6002) <> 'weekly' then raise exception 'running v60 again undid a week'; end if;
+  if (select schedule from public.groups where id = 6001) <> 'days' then raise exception 'running v60 again moved set days'; end if;
+end $$;
+
+-- The stretches, over the ends of a month and a year, and February in a leap year.
+do $$
+begin
+  if public.period_start('weekly', '2026-11-01') <> '2026-10-26' or public.period_end('weekly', '2026-10-26') <> '2026-11-01'
+     or public.period_start('weekly', '2026-11-02') <> '2026-11-02' then
+    raise exception 'a week should run Monday to Sunday';
+  end if;
+  if public.period_end('monthly', '2024-02-10') <> '2024-02-29' or public.period_start('monthly', '2026-11-30') <> '2026-11-01' then
+    raise exception 'a month should run from its 1st to its own last day';
+  end if;
+  if public.period_end('yearly', '2026-01-01') <> '2026-12-31' or public.period_start('yearly', '2025-12-31') <> '2025-01-01' then
+    raise exception 'a year should run from January to December';
+  end if;
+  if public.period_start('daily', '2026-11-05') <> '2026-11-05' or public.period_end('days', '2026-11-05') <> '2026-11-05' then
+    raise exception 'a day is its own stretch';
+  end if;
+end $$;
+
+-- Who is owed a nag, on fixed days.
+--   6002 (weekly, 3 days): the week of Mon 16 November. Monday and Tuesday done, Friday short.
+--   6003 (monthly, 10 lb): 2 + 3 + 4 by the 27th.
+--   6004 (yearly, 3 books): one book.
+--   6001 (set days, weekdays).
+insert into public.groups (id, name, quotas, schedule) overriding system value values
+  (6003, 'Monthly', '[{"metric":"lb","target":10}]', 'monthly'),
+  (6004, 'Yearly', '[{"metric":"books","target":3}]', 'yearly');
+insert into public.group_members (group_id, user_id) values
+  (6002, '60000000-0000-0000-0000-000000000001'), (6003, '60000000-0000-0000-0000-000000000002'),
+  (6004, '60000000-0000-0000-0000-000000000002'), (6001, '60000000-0000-0000-0000-000000000003');
+insert into public.posts (group_id, user_id, metric, amount, video_path, day) values
+  (6002, '60000000-0000-0000-0000-000000000001', 'pushups', 10, '6002/a/1.mp4', '2026-11-16'),
+  (6002, '60000000-0000-0000-0000-000000000001', 'pushups', 10, '6002/a/2.mp4', '2026-11-17'),
+  (6002, '60000000-0000-0000-0000-000000000001', 'pushups', 5, '6002/a/3.mp4', '2026-11-20'),
+  (6003, '60000000-0000-0000-0000-000000000002', 'lb', 2, '6003/b/1.mp4', '2026-11-03'),
+  (6003, '60000000-0000-0000-0000-000000000002', 'lb', 3, '6003/b/2.mp4', '2026-11-10'),
+  (6003, '60000000-0000-0000-0000-000000000002', 'lb', 4, '6003/b/3.mp4', '2026-11-27'),
+  (6004, '60000000-0000-0000-0000-000000000002', 'books', 1, '6004/b/1.mp4', '2026-03-01');
+
+do $$
+declare wk uuid := '60000000-0000-0000-0000-000000000001'; mo uuid := '60000000-0000-0000-0000-000000000002';
+        dy uuid := '60000000-0000-0000-0000-000000000003'; n int; r record; at timestamptz;
+begin
+  -- A week with days to spare needs nothing. Thursday, two of three in: four days left for one.
+  if public.week_hits_before(6002, wk, '2026-11-19') <> 2 then raise exception 'two days of the week were done before Thursday'; end if;
+  if public.goal_due(6002, wk, '2026-11-19') then raise exception 'a week with four days left for one was due on Thursday'; end if;
+  -- A short day is not one of the three: on Sunday one is still needed, and Sunday is the last day.
+  if public.week_hits_before(6002, wk, '2026-11-22') <> 2 then raise exception 'a short Friday counted as one of the days'; end if;
+  if not public.goal_due(6002, wk, '2026-11-22') then raise exception 'the last day a week could still be saved on was not due'; end if;
+  select count(*) into n from public.quota_owed(6002, wk, '2026-11-22') o where o.metric = 'pushups' and o.owed = 10 and o.nag = 'day';
+  if n <> 1 then raise exception 'on that Sunday the whole day''s quota is owed'; end if;
+  -- Nothing for the week after a week that counted.
+  if public.goal_due(6002, wk, '2026-11-18') then raise exception 'Wednesday, two in and five days left, was due'; end if;
+
+  -- A month is never nagged mid-way, only in its last three days, and only for what is short.
+  select count(*) into n from public.quota_owed(6003, mo, '2026-11-20');
+  if n <> 0 then raise exception 'a month was chased on the 20th'; end if;
+  select o.owed, o.nag into r from public.quota_owed(6003, mo, '2026-11-28') o;
+  if r.owed is distinct from 1 or r.nag is distinct from 'period' then raise exception 'on the 28th, 9 of 10 lb should be 1 lb owed for the month, got %', r; end if;
+  if public.goal_due(6003, mo, '2026-11-30') then raise exception 'a month is never a day''s goal'; end if;
+  select count(*) into n from public.quota_owed(6004, mo, '2026-12-28');
+  if n <> 0 then raise exception 'a year was chased before its last three days'; end if;
+  select o.owed into r from public.quota_owed(6004, mo, '2026-12-30') o;
+  if r.owed is distinct from 2 then raise exception 'on 30 December, 1 of 3 books should be 2 owed'; end if;
+
+  -- Set days: nothing on a Saturday, the day's quota on a Monday.
+  if public.goal_due(6001, dy, '2026-11-21') then raise exception 'a set-days group was due on a day it rests'; end if;
+  select count(*) into n from public.quota_owed(6001, dy, '2026-11-23') o where o.owed = 10 and o.nag = 'day';
+  if n <> 1 then raise exception 'a set-days group owed nothing on a day it expects'; end if;
+
+  -- And the evening's decision, at fixed moments. Everyone here is on UTC, and each check
+  -- stands on that person's own slot hour (or last-call hour) for that day.
+  -- The month: its slot hour on the 28th is one 'period' message, and nothing else.
+  at := ('2026-11-28'::timestamp + make_interval(hours => public.slot_hour(mo, '2026-11-28'))) at time zone 'UTC';
+  select x.kind, x.line, x.unit, x.days_left, x.group_name into r from public.notices_due_now(at) x where x.user_id = mo;
+  if r.kind is distinct from 'period' or r.line is distinct from '1 lb' or r.unit is distinct from 'month'
+     or r.days_left is distinct from 3 or r.group_name is distinct from 'Monthly' then
+    raise exception 'the month''s last-three-days reminder should say 1 lb, 3 days left this month, in Monthly; got %', r;
+  end if;
+  if (select count(*) from public.day_reminders where user_id = mo and day = '2026-11-28') <> 1 then
+    raise exception 'the month''s reminder should be the only thing that went out that day';
+  end if;
+  -- (asked again, it has been claimed)
+  select count(*) into n from public.notices_due_now(at) x where x.user_id = mo;
+  if n <> 0 then raise exception 'the month''s reminder went out twice'; end if;
+  -- The next day, still short, it is not said again: once a stretch.
+  at := ('2026-11-29'::timestamp + make_interval(hours => public.slot_hour(mo, '2026-11-29'))) at time zone 'UTC';
+  select count(*) into n from public.notices_due_now(at) x where x.user_id = mo;
+  if n <> 0 then raise exception 'the month was chased again the next day'; end if;
+  -- Mid-month nothing at all, not the window and not "lapsed", though nothing went in for days.
+  at := ('2026-11-20'::timestamp + make_interval(hours => public.slot_hour(mo, '2026-11-20'))) at time zone 'UTC';
+  select count(*) into n from public.notices_due_now(at) x where x.user_id = mo;
+  if n <> 0 then raise exception 'a month mid-way was nagged'; end if;
+
+  -- The week: Thursday's window says nothing; Sunday's opens, and Sunday's last call names what is left.
+  at := ('2026-11-19'::timestamp + make_interval(hours => public.slot_hour(wk, '2026-11-19'))) at time zone 'UTC';
+  select count(*) into n from public.notices_due_now(at) x where x.user_id = wk;
+  if n <> 0 then raise exception 'a week with days to spare was nagged on Thursday'; end if;
+  at := ('2026-11-22'::timestamp + make_interval(hours => public.slot_hour(wk, '2026-11-22'))) at time zone 'UTC';
+  select x.kind into r from public.notices_due_now(at) x where x.user_id = wk;
+  if r.kind is distinct from 'open' then raise exception 'the last day a week could be saved on opened nothing, got %', r; end if;
+  at := ('2026-11-22'::timestamp + make_interval(hours => public.lastcall_hour(public.slot_hour(wk, '2026-11-22')))) at time zone 'UTC';
+  select x.kind, x.line into r from public.notices_due_now(at) x where x.user_id = wk;
+  if r.kind is distinct from 'lastcall' or r.line is distinct from '10 pushups' then raise exception 'that Sunday''s last call should say 10 pushups, got %', r; end if;
+
+  -- Set days: the window opens on a Monday and stays shut on a Saturday.
+  at := ('2026-11-21'::timestamp + make_interval(hours => public.slot_hour(dy, '2026-11-21'))) at time zone 'UTC';
+  select count(*) into n from public.notices_due_now(at) x where x.user_id = dy;
+  if n <> 0 then raise exception 'a set-days group nagged on its day off'; end if;
+  insert into public.posts (group_id, user_id, metric, amount, video_path, day) values (6001, dy, 'pushups', 1, '6001/d/1.mp4', '2026-11-22');
+  at := ('2026-11-23'::timestamp + make_interval(hours => public.slot_hour(dy, '2026-11-23'))) at time zone 'UTC';
+  select x.kind into r from public.notices_due_now(at) x where x.user_id = dy;
+  if r.kind is distinct from 'open' then raise exception 'a set-days group said nothing on a day it expects, got %', r; end if;
+end $$;
+
+-- The invite page knows what kind of goal it is inviting somebody to.
+do $$
+declare r record;
+begin
+  update public.groups set join_code = 'v60code00001' where id = 6003;
+  select * into r from public.code_group('v60code00001');
+  if r.schedule is distinct from 'monthly' then raise exception 'the invite page should know a month is a month, got %', r; end if;
+end $$;
+\echo PASS: how often
+
+-- ---- v61: a post of 0. Twice, as a live project might run it, and still exactly one rule
+-- about amounts on posts: 0 and up.
+reset role;
+\i :v61
+\i :v61
+do $$
+declare n int; d text;
+begin
+  select count(*), min(pg_get_constraintdef(oid)) into n, d from pg_constraint
+   where conrelid = 'public.posts'::regclass and contype = 'c' and pg_get_constraintdef(oid) ~ '\mamount\M';
+  if n <> 1 or d !~ 'amount >= 0' then raise exception 'posts should have one check on amount, amount >= 0; got % (%)', n, d; end if;
+end $$;
+
+-- A daily group and two people who joined long ago, for the one rule that asks only whether
+-- somebody posted at all: one posted 0 yesterday, the other nothing for days.
+insert into auth.users (id) values ('61000000-0000-0000-0000-000000000001'), ('61000000-0000-0000-0000-000000000002');
+insert into public.profiles (id, username, created_at) values
+  ('61000000-0000-0000-0000-000000000001', 'v61_zero', '2026-01-01'),
+  ('61000000-0000-0000-0000-000000000002', 'v61_none', '2026-01-01');
+insert into public.groups (id, name, quotas, schedule) overriding system value values
+  (6101, 'Zero', '[{"metric":"miles","target":5}]', 'daily');
+insert into public.group_members (group_id, user_id) values
+  (6101, '61000000-0000-0000-0000-000000000001'), (6101, '61000000-0000-0000-0000-000000000002');
+
+-- From the poster's own seat, the way the app sends it: through row level security, as a
+-- member, with nothing but the row.
+set role app;
+do $$
+declare mo uuid := '60000000-0000-0000-0000-000000000002'; wk uuid := '60000000-0000-0000-0000-000000000001';
+        zr uuid := '61000000-0000-0000-0000-000000000001';
+begin
+  perform set_config('test.uid', mo::text, true);
+  insert into public.posts (group_id, user_id, metric, amount, video_path, day, caption)
+    values (6003, mo, 'lb', 0, '6003/' || mo || '/zero.mp4', '2026-11-28', 'nothing came off this week');
+  insert into public.posts (group_id, user_id, metric, amount, video_path, day)
+    values (6004, mo, 'books', 0, '6004/' || mo || '/zero.mp4', '2026-12-30');
+  -- Below 0 is still nonsense, and no amount at all is still no post.
+  begin
+    insert into public.posts (group_id, user_id, metric, amount, video_path, day) values (6003, mo, 'lb', -1, '6003/x/neg.mp4', '2026-11-28');
+    raise exception 'a negative amount went in';
+  exception when check_violation then null; end;
+  begin
+    insert into public.posts (group_id, user_id, metric, amount, video_path, day) values (6003, mo, 'lb', null, '6003/x/none.mp4', '2026-11-28');
+    raise exception 'a post with no amount went in';
+  exception when not_null_violation then null; end;
+
+  perform set_config('test.uid', wk::text, true);
+  -- A 0 on a day with nothing else (Saturday), and a 0 on a day already met (Monday, 10 of 10).
+  insert into public.posts (group_id, user_id, metric, amount, video_path, day) values
+    (6002, wk, 'pushups', 0, '6002/' || wk || '/z1.mp4', '2026-11-21'),
+    (6002, wk, 'pushups', 0, '6002/' || wk || '/z2.mp4', '2026-11-16');
+
+  perform set_config('test.uid', zr::text, true);
+  insert into public.posts (group_id, user_id, metric, amount, video_path, day)
+    values (6101, zr, 'miles', 0, '6101/' || zr || '/z.mp4', '2026-12-06');
+end $$;
+reset role;
+
+do $$
+declare mo uuid := '60000000-0000-0000-0000-000000000002'; wk uuid := '60000000-0000-0000-0000-000000000001';
+        zr uuid := '61000000-0000-0000-0000-000000000001'; nn uuid := '61000000-0000-0000-0000-000000000002';
+        n int; r record; at timestamptz;
+begin
+  -- It saved, as 0 and with its caption, not as nothing.
+  select amount, caption into r from public.posts where group_id = 6003 and day = '2026-11-28';
+  if r.amount is distinct from 0 or r.caption is distinct from 'nothing came off this week' then raise exception 'the 0 post did not save as 0, got %', r; end if;
+
+  -- 0 adds nothing to a month's total or a year's, and what is owed is what it was (v60 tests: 9 of 10 lb, 1 of 3 books).
+  if public.done_between(6003, mo, 'lb', '2026-11-01', '2026-11-30') <> 9 then raise exception 'a 0 post changed the month''s total'; end if;
+  select o.owed, o.nag into r from public.quota_owed(6003, mo, '2026-11-28') o;
+  if r.owed is distinct from 1 or r.nag is distinct from 'period' then raise exception 'after a 0 post 1 lb is still owed for the month, got %', r; end if;
+  if public.done_between(6004, mo, 'books', '2026-01-01', '2026-12-31') <> 1 then raise exception 'a 0 post changed the year''s total'; end if;
+  select o.owed into r from public.quota_owed(6004, mo, '2026-12-30') o;
+  if r.owed is distinct from 2 then raise exception 'after a 0 post 2 books are still owed for the year, got %', r; end if;
+
+  -- A day that needs 10 is not met by 0, and a day that was met stays met: still two of the
+  -- week's days by Sunday, and Sunday still owes the whole 10.
+  if public.week_hits_before(6002, wk, '2026-11-22') <> 2 then raise exception 'a 0 post changed which days of the week counted'; end if;
+  select o.owed into r from public.quota_owed(6002, wk, '2026-11-22') o where o.metric = 'pushups';
+  if r.owed is distinct from 10 then raise exception 'after a 0 post Sunday still owes 10, got %', r; end if;
+
+  -- Posting at all is what keeps somebody from being "lapsed", and a 0 post is posting. The
+  -- one who posted nothing for days gets the lapsed message; the one who posted 0 yesterday
+  -- gets the ordinary window, and last call still names the whole day's quota as short.
+  at := ('2026-12-07'::timestamp + make_interval(hours => public.slot_hour(zr, '2026-12-07'))) at time zone 'UTC';
+  select x.kind into r from public.notices_due_now(at) x where x.user_id = zr;
+  if r.kind is distinct from 'open' then raise exception 'somebody who posted 0 yesterday should get the window, not %', r; end if;
+  at := ('2026-12-07'::timestamp + make_interval(hours => public.slot_hour(nn, '2026-12-07'))) at time zone 'UTC';
+  select x.kind into r from public.notices_due_now(at) x where x.user_id = nn;
+  if r.kind is distinct from 'lapsed' then raise exception 'somebody who posted nothing for days should be lapsed, got %', r; end if;
+  at := ('2026-12-07'::timestamp + make_interval(hours => public.lastcall_hour(public.slot_hour(zr, '2026-12-07')))) at time zone 'UTC';
+  select x.kind, x.line into r from public.notices_due_now(at) x where x.user_id = zr;
+  if r.kind is distinct from 'lastcall' or r.line is distinct from '5 miles' then raise exception 'last call should still say 5 miles, got %', r; end if;
+end $$;
+\echo PASS: a post of 0
+
+-- ---- v62: a badge at 10 days. Badges earned under the old list go in first, as a live project
+-- has them; then the block twice, as a live project might run it.
+reset role;
+-- The table as v21 made it, on a database that has run every block: put the old check back.
+do $$
+declare c text;
+begin
+  for c in select conname from pg_constraint where conrelid = 'public.badges'::regclass and contype = 'c' loop
+    execute format('alter table public.badges drop constraint %I', c);
+  end loop;
+end $$;
+alter table public.badges add check (streak in (25, 50, 100, 150, 250, 365, 500, 1000));
+insert into public.badges (user_id, streak) values
+  ('61000000-0000-0000-0000-000000000001', 25), ('61000000-0000-0000-0000-000000000001', 1000);
+do $$
+begin
+  insert into public.badges (user_id, streak) values ('61000000-0000-0000-0000-000000000002', 10);
+  raise exception 'before v62 a 10 should be refused, the way the app expects';
+exception when check_violation then null; end $$;
+\i :v62
+\i :v62
+do $$
+declare n int; d text;
+begin
+  select count(*), min(pg_get_constraintdef(oid)) into n, d from pg_constraint
+   where conrelid = 'public.badges'::regclass and contype = 'c' and pg_get_constraintdef(oid) ~ '\mstreak\M';
+  if n <> 1 or d !~ '\m10\M' then raise exception 'badges should have one check on streak, taking 10; got % (%)', n, d; end if;
+  -- Nothing earned before is gone.
+  select count(*) into n from public.badges where user_id = '61000000-0000-0000-0000-000000000001' and streak in (25, 1000);
+  if n <> 2 then raise exception 'running v62 took away a badge somebody had'; end if;
+end $$;
+-- A 10, claimed from your own seat the way the app claims it; still only the listed numbers.
+set role app;
+do $$
+declare zr uuid := '61000000-0000-0000-0000-000000000002';
+begin
+  perform set_config('test.uid', zr::text, true);
+  insert into public.badges (user_id, streak) values (zr, 10);
+  begin
+    insert into public.badges (user_id, streak) values (zr, 11);
+    raise exception 'an 11 day badge went in';
+  exception when check_violation then null; end;
+  begin
+    insert into public.badges (user_id, streak) values (zr, 10);
+    raise exception 'a second 10 went in';
+  exception when unique_violation then null; end;
+end $$;
+reset role;
+\echo PASS: a badge at 10 days
+
+-- ---- v63: how long since somebody last posted, handed to the lapsed notice. Twice, as a live
+-- project might run it. The two people from v61: one whose last post was a 0 on 6 December,
+-- and one who has never posted.
+reset role;
+\i :v63
+\i :v63
+do $$
+declare zr uuid := '61000000-0000-0000-0000-000000000001'; nn uuid := '61000000-0000-0000-0000-000000000002';
+        r record; at timestamptz;
+begin
+  -- Six days on, still the lapsed notice, and it knows it has been six.
+  at := ('2026-12-12'::timestamp + make_interval(hours => public.slot_hour(zr, '2026-12-12'))) at time zone 'UTC';
+  select x.kind, x.since_days into r from public.notices_due_now(at) x where x.user_id = zr;
+  if r.kind is distinct from 'lapsed' or r.since_days is distinct from 6 then raise exception 'six days without a post should say 6, got %', r; end if;
+  -- Ten days on, ten.
+  at := ('2026-12-16'::timestamp + make_interval(hours => public.slot_hour(zr, '2026-12-16'))) at time zone 'UTC';
+  select x.kind, x.since_days into r from public.notices_due_now(at) x where x.user_id = zr;
+  if r.kind is distinct from 'lapsed' or r.since_days is distinct from 10 then raise exception 'ten days without a post should say 10, got %', r; end if;
+  -- Still one a day: asked again the same hour, nothing more goes out, lapsed or window.
+  if exists (select 1 from public.notices_due_now(at) x where x.user_id = zr) then raise exception 'a second notice went out the same day'; end if;
+  -- Somebody who has never posted is still lapsed, with no number to give.
+  at := ('2026-12-16'::timestamp + make_interval(hours => public.slot_hour(nn, '2026-12-16'))) at time zone 'UTC';
+  select x.kind, x.since_days into r from public.notices_due_now(at) x where x.user_id = nn;
+  if r.kind is distinct from 'lapsed' or r.since_days is not null then raise exception 'never posted should be lapsed with no number, got %', r; end if;
+  -- And it is only for the lapsed one: last call carries no number.
+  at := ('2026-12-17'::timestamp + make_interval(hours => public.lastcall_hour(public.slot_hour(zr, '2026-12-17')))) at time zone 'UTC';
+  select x.kind, x.since_days into r from public.notices_due_now(at) x where x.user_id = zr;
+  if r.kind is not null and r.since_days is not null then raise exception 'only a lapsed notice carries since_days, got %', r; end if;
+end $$;
+\echo PASS: how long since the last post
+
+-- ---- v64: the month's awards, told. Twice, as a live project might run it, and then v63
+-- again on top, which must leave both functions callable: v64 makes a function of its own
+-- rather than a second notices_due_now() that would make every call to it ambiguous.
+reset role;
+\i :v64
+\i :v64
+\i :v63
+insert into auth.users (id) values ('64000000-0000-0000-0000-00000000000a'), ('64000000-0000-0000-0000-00000000000b'),
+  ('64000000-0000-0000-0000-00000000000c'), ('64000000-0000-0000-0000-00000000000d'), ('64000000-0000-0000-0000-00000000000e');
+insert into public.profiles (id, username, display_name, created_at) values
+  ('64000000-0000-0000-0000-00000000000a', 'v64_ana', 'Ana', '2026-01-01'),
+  ('64000000-0000-0000-0000-00000000000b', 'v64_ben', 'Ben', '2026-01-01'),
+  ('64000000-0000-0000-0000-00000000000c', 'v64_cal', 'Cal', '2026-01-01'),
+  ('64000000-0000-0000-0000-00000000000d', 'v64_dee', 'Dee', '2026-01-01'),
+  ('64000000-0000-0000-0000-00000000000e', 'v64_eve', 'Eve', '2026-01-01');
+insert into public.groups (id, name, quotas, schedule) overriding system value values
+  (6401, 'Awards', '[{"metric":"pushups","target":10},{"metric":"situps","target":10}]', 'daily'),
+  (6402, 'Solo', '[{"metric":"pushups","target":10}]', 'daily');
+insert into public.group_members (group_id, user_id, joined_at) values
+  (6401, '64000000-0000-0000-0000-00000000000a', '2026-09-01'), (6401, '64000000-0000-0000-0000-00000000000b', '2026-09-01'),
+  (6401, '64000000-0000-0000-0000-00000000000c', '2026-09-01'), (6401, '64000000-0000-0000-0000-00000000000d', '2026-09-01'),
+  (6401, '64000000-0000-0000-0000-00000000000e', '2026-10-31 12:00'),
+  (6402, '64000000-0000-0000-0000-00000000000a', '2026-09-01');
+-- October: Ben and Cal tie at 50 in one post; Cal's 90 was voided, a 200 was taken down, Ana's
+-- 40 + 40 is a day of 80 but no one post of it, and situps are not the first quota.
+insert into public.posts (id, group_id, user_id, metric, amount, video_path, day, removed_at) overriding system value values
+  (640001, 6401, '64000000-0000-0000-0000-00000000000a', 'pushups', 40, 'a1.mp4', '2026-10-05', null),
+  (640002, 6401, '64000000-0000-0000-0000-00000000000a', 'pushups', 40, 'a2.mp4', '2026-10-05', null),
+  (640003, 6401, '64000000-0000-0000-0000-00000000000b', 'pushups', 50, 'b1.mp4', '2026-10-10', null),
+  (640004, 6401, '64000000-0000-0000-0000-00000000000c', 'pushups', 50, 'c1.mp4', '2026-10-12', null),
+  (640005, 6401, '64000000-0000-0000-0000-00000000000c', 'pushups', 90, 'c2.mp4', '2026-10-13', null),
+  (640006, 6401, '64000000-0000-0000-0000-00000000000d', 'pushups', 200, 'd1.mp4', '2026-10-14', now()),
+  (640007, 6401, '64000000-0000-0000-0000-00000000000d', 'situps', 300, 'd2.mp4', '2026-10-15', null),
+  (640008, 6402, '64000000-0000-0000-0000-00000000000a', 'pushups', 99, 's1.mp4', '2026-10-15', null),
+  -- Small ones late in the month, so nobody here is lapsed on the mornings being asked about.
+  (640011, 6401, '64000000-0000-0000-0000-00000000000a', 'pushups', 10, 'a3.mp4', '2026-10-28', null),
+  (640012, 6401, '64000000-0000-0000-0000-00000000000b', 'pushups', 10, 'b3.mp4', '2026-10-28', null),
+  (640013, 6401, '64000000-0000-0000-0000-00000000000c', 'pushups', 10, 'c3.mp4', '2026-10-28', null),
+  (640014, 6401, '64000000-0000-0000-0000-00000000000d', 'pushups', 10, 'd3.mp4', '2026-10-28', null),
+  (640015, 6401, '64000000-0000-0000-0000-00000000000a', 'pushups', 5, 'a4.mp4', '2026-10-31', null),
+  (640016, 6401, '64000000-0000-0000-0000-00000000000c', 'pushups', 5, 'c4.mp4', '2026-10-31', null),
+  (640017, 6401, '64000000-0000-0000-0000-00000000000e', 'pushups', 5, 'e4.mp4', '2026-10-31', null);
+-- Raised the way the app raises one (the database fills in who and when), then decided.
+do $$ begin perform set_config('test.uid', '64000000-0000-0000-0000-00000000000a', false); end $$;
+insert into public.flags (post_id, reason) values (640005, 'not 90');
+update public.flags set outcome = 'upheld', closed_at = now() where post_id = 640005;
+do $$ begin perform set_config('test.uid', '', false); end $$;
+do $$ begin
+  if (select outcome from public.flags where post_id = 640005) is distinct from 'upheld' then raise exception 'the flag did not end upheld'; end if;
+end $$;
+-- Dee has blocked Ben.
+insert into public.blocks (by_user, user_id) values ('64000000-0000-0000-0000-00000000000d', '64000000-0000-0000-0000-00000000000b');
+do $$
+declare a uuid := '64000000-0000-0000-0000-00000000000a'; b uuid := '64000000-0000-0000-0000-00000000000b';
+        c uuid := '64000000-0000-0000-0000-00000000000c'; d uuid := '64000000-0000-0000-0000-00000000000d';
+        e uuid := '64000000-0000-0000-0000-00000000000e';
+        r record; n int; at timestamptz; hr int;
+begin
+  -- The leader: one post, the first quota, nothing voided or taken down, ties together.
+  select string_agg(t.user_id::text, ',' order by t.user_id), max(t.amount), max(t.metric) into r from public.award_top(6401, '2026-10-01', '2026-10-31') t;
+  if r.string_agg is distinct from (b::text || ',' || c::text) or r.max is distinct from 50 then raise exception 'award_top should be Ben and Cal at 50, got %', r; end if;
+
+  -- With three days of October left (the 29th), everybody but the leaders hears who to beat.
+  at := ('2026-10-29'::timestamp + make_interval(hours => public.slot_hour(a, '2026-10-29'))) at time zone 'UTC';
+  select x.kind, x.award_leaders, x.award_amount, x.award_metric, x.group_name into r from public.day_notices_now(at) x where x.user_id = a;
+  if r.kind is distinct from 'beat' or r.award_leaders is distinct from array['Ben', 'Cal'] or r.award_amount is distinct from 50
+     or r.award_metric is distinct from 'pushups' or r.group_name is distinct from 'Awards' then
+    raise exception 'Ana should be told to beat Ben and Cal''s 50 pushups, got %', r; end if;
+  -- One a day: that was the window's place, so nothing else comes at that hour.
+  select count(*) into n from public.day_notices_now(at) x where x.user_id = a;
+  if n <> 0 then raise exception 'a second morning message went to Ana'; end if;
+  -- A leader gets the ordinary window; somebody who blocked a leader is not sent their name.
+  at := ('2026-10-29'::timestamp + make_interval(hours => public.slot_hour(b, '2026-10-29'))) at time zone 'UTC';
+  select x.kind into r from public.day_notices_now(at) x where x.user_id = b;
+  if r.kind is distinct from 'open' then raise exception 'Ben leads, so Ben gets the window, got %', r; end if;
+  at := ('2026-10-29'::timestamp + make_interval(hours => public.slot_hour(d, '2026-10-29'))) at time zone 'UTC';
+  select x.kind into r from public.day_notices_now(at) x where x.user_id = d;
+  if r.kind is distinct from 'open' then raise exception 'Dee blocked Ben, so is not told to beat him, got %', r; end if;
+  -- The day before is not three days out.
+  at := ('2026-10-28'::timestamp + make_interval(hours => public.slot_hour(c, '2026-10-28'))) at time zone 'UTC';
+  select x.kind into r from public.day_notices_now(at) x where x.user_id = c;
+  if r.kind is distinct from 'open' then raise exception 'the 28th is an ordinary morning, got %', r; end if;
+
+  -- The 1st: October's awards are in, in a group of two or more only, and for Eve too: she
+  -- joined on the 31st, before it closed.
+  at := ('2026-11-01'::timestamp + make_interval(hours => public.slot_hour(a, '2026-11-01'))) at time zone 'UTC';
+  select x.kind, x.group_name, x.award_month, x.award_groups into r from public.day_notices_now(at) x where x.user_id = a;
+  if r.kind is distinct from 'awards' or r.group_name is distinct from 'Awards' or r.award_month is distinct from '2026-10-01'
+     or r.award_groups is distinct from 1 then raise exception 'Ana should hear October''s awards are in for Awards (not Solo), got %', r; end if;
+  at := ('2026-11-01'::timestamp + make_interval(hours => public.slot_hour(e, '2026-11-01'))) at time zone 'UTC';
+  select x.kind into r from public.day_notices_now(at) x where x.user_id = e;
+  if r.kind is distinct from 'awards' then raise exception 'Eve was in before October closed, got %', r; end if;
+
+  -- notices_due_now() is still v63's, and knows nothing of awards.
+  at := ('2026-11-01'::timestamp + make_interval(hours => public.slot_hour(c, '2026-11-01'))) at time zone 'UTC';
+  select x.kind into r from public.notices_due_now(at) x where x.user_id = c;
+  if r.kind is distinct from 'open' then raise exception 'notices_due_now should still be the plain window, got %', r; end if;
+  -- And what it claimed is claimed for both: the newer one does not send a second.
+  select count(*) into n from public.day_notices_now(at) x where x.user_id = c and x.kind = 'open';
+  if n <> 0 then raise exception 'the window went out twice'; end if;
+end $$;
+\echo PASS: the awards of the month, told
+
+-- ---- v67: the lock screen card, louder by the stage and ended when a goal is done
+-- Two people far apart: Kai in Kolkata (+5:30) and Lou in Los Angeles (-8:00), each with a
+-- card for their own midnight on 10 December, and a daily group of 10 pushups each.
+insert into auth.users (id) values ('67000000-0000-0000-0000-000000000001'), ('67000000-0000-0000-0000-000000000002'),
+  ('67000000-0000-0000-0000-000000000003');
+insert into public.profiles (id, username, tz) values ('67000000-0000-0000-0000-000000000001', 'lakai', 'Asia/Kolkata'),
+  ('67000000-0000-0000-0000-000000000002', 'lalou', 'America/Los_Angeles'),
+  ('67000000-0000-0000-0000-000000000003', 'lanosy', 'UTC');
+insert into public.groups (id, name, quotas) overriding system value values (6701, 'Kai daily', '[{"metric":"pushups","target":10}]'),
+  (6702, 'Lou daily', '[{"metric":"pushups","target":10}]');
+insert into public.group_members (group_id, user_id) values (6701, '67000000-0000-0000-0000-000000000001'),
+  (6702, '67000000-0000-0000-0000-000000000002');
+insert into public.live_activity_tokens (activity_id, user_id, token, deadline, day, tz, state, created_at) values
+  ('card-kai', '67000000-0000-0000-0000-000000000001', 'aaaaaaaaaaaaaaaa1', '2026-12-11 00:00'::timestamp at time zone 'Asia/Kolkata',
+   '2026-12-10', 'Asia/Kolkata', '{"streak":14,"unit":"day","left":"10 pushups","crew":""}', '2026-12-10 22:15'::timestamp at time zone 'Asia/Kolkata'),
+  ('card-lou', '67000000-0000-0000-0000-000000000002', 'bbbbbbbbbbbbbbbb2', '2026-12-11 00:00'::timestamp at time zone 'America/Los_Angeles',
+   '2026-12-10', 'America/Los_Angeles', '{"streak":3,"unit":"day","left":"10 pushups","crew":""}', '2026-12-10 22:15'::timestamp at time zone 'America/Los_Angeles');
+
+do $$
+declare kai timestamptz := '2026-12-11 00:00'::timestamp at time zone 'Asia/Kolkata';
+        lou timestamptz := '2026-12-11 00:00'::timestamp at time zone 'America/Los_Angeles';
+        n int; r record;
+begin
+  -- The stages, counted back from midnight, at and either side of every edge.
+  if public.quota_stage(241) <> 0 or public.quota_stage(240) <> 1 or public.quota_stage(106) <> 1
+     or public.quota_stage(105) <> 2 or public.quota_stage(61) <> 2 or public.quota_stage(60) <> 3
+     or public.quota_stage(31) <> 3 or public.quota_stage(30) <> 4 or public.quota_stage(6) <> 4
+     or public.quota_stage(5) <> 5 or public.quota_stage(0.1) <> 5 or public.quota_stage(0) <> 0 or public.quota_stage(-3) <> 0 then
+    raise exception 'quota_stage should be 1 from 20:00, 2 from 22:15, 3 from 23:00, 4 from 23:30, 5 from 23:55';
+  end if;
+
+  -- 22:40 in Kolkata: stage 2, which the app already drew. Nothing to push, for either.
+  select count(*) into n from public.live_activity_due(kai - interval '80 minutes');
+  if n <> 0 then raise exception 'stage 2 is the app''s and was pushed again: % rows', n; end if;
+  -- 23:10 in Kolkata is 09:40 in Los Angeles: Kai's card goes to 3, Lou's is not even up.
+  select count(*) into n from public.live_activity_due(kai - interval '50 minutes') x where x.activity_id = 'card-lou';
+  if n <> 0 then raise exception 'Lou''s card was pushed at Kai''s 11pm, the middle of Lou''s morning'; end if;
+  select x.event, x.stage, x.state->>'streak' as streak into r from public.live_activity_due(kai - interval '49 minutes') x;
+  if r is not null then raise exception 'the second run of 23:10 pushed again: %', r; end if;
+  -- Claimed by the first of those two calls; make sure that call is what said stage 3.
+  if (select stage_sent from public.live_activity_tokens where activity_id = 'card-kai') <> 3 then
+    raise exception 'Kai''s card should be at stage 3 after 23:10 Kolkata';
+  end if;
+  -- 23:40 and 23:56: 4, then 5, each once, with what the card says carried along.
+  select x.event, x.stage, x.state->>'streak' as streak into r from public.live_activity_due(kai - interval '20 minutes') x;
+  if r.event is distinct from 'update' or r.stage is distinct from 4 or r.streak is distinct from '14' then
+    raise exception 'at 23:40 Kai''s card should get stage 4 with its streak, got %', r;
+  end if;
+  select count(*) into n from public.live_activity_due(kai - interval '19 minutes');
+  if n <> 0 then raise exception 'stage 4 went out twice'; end if;
+  select x.stage into r from public.live_activity_due(kai - interval '4 minutes') x;
+  if r.stage is distinct from 5 then raise exception 'at 23:56 Kai''s card should get stage 5, got %', r; end if;
+
+  -- v71: a minute after Kai's midnight, with nothing done, the card is ended as missed: once.
+  select x.activity_id, x.event, x.stage into r from public.live_activity_due(kai + interval '1 minute') x;
+  if r.activity_id is distinct from 'card-kai' or r.event is distinct from 'missed' or r.stage is distinct from 0 then
+    raise exception 'at 00:01 Kai''s undone card should be ended as missed, got %', r;
+  end if;
+  select count(*) into n from public.live_activity_due(kai + interval '2 minutes');
+  if n <> 0 then raise exception 'a missed card was ended twice'; end if;
+  -- Its row stays until that end has gone out, then goes ten minutes after midnight.
+  if not exists (select 1 from public.live_activity_tokens where activity_id = 'card-kai' and ended_at is not null) then
+    raise exception 'Kai''s card row went before its end was sent';
+  end if;
+  perform public.live_activity_due(kai + interval '11 minutes');
+  if exists (select 1 from public.live_activity_tokens where activity_id = 'card-kai') then
+    raise exception 'Kai''s card outlived the day';
+  end if;
+
+  -- Lou at 23:05 Los Angeles, with 10 pushups already in: the card ends rather than getting louder.
+  insert into public.posts (group_id, user_id, metric, amount, video_path, day)
+    values (6702, '67000000-0000-0000-0000-000000000002', 'pushups', 10, '6702/l/1.mp4', '2026-12-10');
+  select x.activity_id, x.event into r from public.live_activity_due(lou - interval '55 minutes') x;
+  if r.activity_id is distinct from 'card-lou' or r.event is distinct from 'end' then
+    raise exception 'Lou did the goal, so the card should end at the next look, got %', r;
+  end if;
+  select count(*) into n from public.live_activity_due(lou - interval '25 minutes') x where x.activity_id = 'card-lou';
+  if n <> 0 then raise exception 'an ended card was pushed again'; end if;
+
+  -- A short day is not a done one, and a post on another day is not today's.
+  if public.goal_done('67000000-0000-0000-0000-000000000001', '2026-12-10') then raise exception 'Kai has done nothing'; end if;
+  insert into public.posts (group_id, user_id, metric, amount, video_path, day)
+    values (6701, '67000000-0000-0000-0000-000000000001', 'pushups', 10, '6701/k/1.mp4', '2026-12-09'),
+           (6701, '67000000-0000-0000-0000-000000000001', 'pushups', 6, '6701/k/2.mp4', '2026-12-10');
+  if public.goal_done('67000000-0000-0000-0000-000000000001', '2026-12-10') then raise exception '6 of 10 is not done, and yesterday''s 10 is not today''s'; end if;
+
+end $$;
+
+-- Your own cards and nobody else's; a card is for tonight; and a handful each at most.
+set role authenticated;
+do $$
+-- `authenticated` has no usage on schema auth here, so auth.uid() is only called through the
+-- policy (bound by oid); the rows name the user outright.
+declare n int; me uuid := '67000000-0000-0000-0000-000000000003';
+begin
+  perform set_config('test.uid', me::text, true);
+  insert into public.live_activity_tokens (activity_id, user_id, token, deadline, day)
+    values ('card-nosy', me, 'cccccccccccccccc3', now() + interval '1 hour', current_date);
+  select count(*) into n from public.live_activity_tokens;
+  if n <> 1 then raise exception 'somebody can see % cards, not just their own', n; end if;
+  begin
+    insert into public.live_activity_tokens (activity_id, user_id, token, deadline, day)
+      values ('card-forged', '67000000-0000-0000-0000-000000000001', 'dddddddddddddddd4', now() + interval '1 hour', current_date);
+    raise exception 'a card was put in under somebody else''s name';
+  exception when insufficient_privilege then null;
+  end;
+  begin
+    insert into public.live_activity_tokens (activity_id, user_id, token, deadline, day)
+      values ('card-far', me, 'eeeeeeeeeeeeeeee5', now() + interval '30 days', current_date);
+    raise exception 'a card for a month away was let in';
+  exception when check_violation then null;
+  end;
+  begin
+    insert into public.live_activity_tokens (activity_id, user_id, token, deadline, day)
+      select 'card-' || i, me, 'ffffffffffffffff' || i, now() + interval '1 hour', current_date from generate_series(1, 10) i;
+    raise exception 'eleven cards were let in for one person';
+  exception when raise_exception then
+    if sqlerrm <> 'too many countdown cards' then raise; end if;
+  end;
+  begin
+    perform public.live_activity_due();
+    raise exception 'a signed-in user can run the sender''s query';
+  exception when insufficient_privilege then null;
+  end;
+end $$;
+reset role;
+\echo PASS: the lock screen card, louder by the stage and ended when a goal is done
+
+-- v69: a flag says how much of a post it is about, and an upheld one takes off that much.
+-- Ana flags 20 of Ben's 60; Cal's 30 is flagged whole the old way; Dee's 25 is flagged for
+-- more than it is, which is stored as the whole post. Run after the v64 test's v63 run, which
+-- put done_between() back the way v63 had it.
+reset role;
+\i :v69
+insert into public.posts (id, group_id, user_id, metric, amount, video_path, day, removed_at) overriding system value values
+  (690001, 6401, '64000000-0000-0000-0000-00000000000b', 'pushups', 60, 'p1.mp4', '2026-11-20', null),
+  (690002, 6401, '64000000-0000-0000-0000-00000000000c', 'pushups', 30, 'p2.mp4', '2026-11-20', null),
+  (690003, 6401, '64000000-0000-0000-0000-00000000000d', 'pushups', 25, 'p3.mp4', '2026-11-20', null),
+  (690004, 6401, '64000000-0000-0000-0000-00000000000d', 'pushups', 5, 'p4.mp4', '2026-11-20', null);
+do $$ begin perform set_config('test.uid', '64000000-0000-0000-0000-00000000000a', false); end $$;
+insert into public.flags (post_id, reason, amount) values (690001, 'only 40', 20);
+insert into public.flags (post_id, reason) values (690002, 'not it');
+insert into public.flags (post_id, reason, amount) values (690003, 'none of it', 99);
+do $$ begin
+  begin
+    insert into public.flags (post_id, reason, amount) values (690004, 'zero', 0);
+    raise exception 'a flag for 0 was let in';
+  exception when check_violation then null;
+  end;
+end $$;
+do $$ begin perform set_config('test.uid', '', false); end $$;
+do $$
+declare b uuid := '64000000-0000-0000-0000-00000000000b'; c uuid := '64000000-0000-0000-0000-00000000000c';
+        d uuid := '64000000-0000-0000-0000-00000000000d';
+begin
+  if (select amount from public.flags where post_id = 690003) is not null then raise exception 'a flag bigger than the post should be stored as the whole post'; end if;
+  if public.done_between(6401, b, 'pushups', '2026-11-20', '2026-11-20') <> 60 then raise exception 'an open flag takes nothing off'; end if;
+  update public.flags set outcome = 'upheld', closed_at = now() where post_id in (690001, 690002, 690003);
+  if public.done_between(6401, b, 'pushups', '2026-11-20', '2026-11-20') <> 40 then
+    raise exception 'an upheld flag for 20 of 60 should leave 40, got %', public.done_between(6401, b, 'pushups', '2026-11-20', '2026-11-20'); end if;
+  if public.done_between(6401, c, 'pushups', '2026-11-20', '2026-11-20') <> 0 then raise exception 'an old flag with no amount still takes the whole post'; end if;
+  if public.done_between(6401, d, 'pushups', '2026-11-20', '2026-11-20') <> 5 then raise exception 'a whole-post flag takes that post and nothing else'; end if;
+  -- Never below nothing, and never more than the post, whatever is asked of it.
+  if public.post_counted(690001, 10) <> 0 or public.post_counted(690004, 5) <> 5 then raise exception 'post_counted went out of bounds'; end if;
+  if (select max(t.amount) from public.award_top(6401, '2026-11-20', '2026-11-20') t) is distinct from 40 then
+    raise exception 'most in one video should judge a cut post at what is left of it'; end if;
+end $$;
+\echo PASS: a flag takes off only what it says
+
+-- ---- v71: the night one, around 9 PM, naming the streak. nt did 10 pushups every day of
+-- November but the 4th (the month's pass covers it) up to the 11th, and nothing yet on the 12th.
+-- nb missed the 2nd and the 4th: the second miss of a month ends a streak.
+reset role;
+insert into auth.users (id) values ('71000000-0000-0000-0000-000000000001'), ('71000000-0000-0000-0000-000000000002');
+insert into public.profiles (id, username, tz) values ('71000000-0000-0000-0000-000000000001', 'v71_nt', 'UTC'),
+  ('71000000-0000-0000-0000-000000000002', 'v71_nb', 'UTC');
+insert into public.groups (id, name, quotas) overriding system value values (7101, 'Nights', '[{"metric":"pushups","target":10}]'),
+  (7102, 'Nights two', '[{"metric":"pushups","target":10}]');
+insert into public.group_members (group_id, user_id, joined_at) values
+  (7101, '71000000-0000-0000-0000-000000000001', '2026-10-01'), (7102, '71000000-0000-0000-0000-000000000002', '2026-10-01');
+insert into public.posts (group_id, user_id, metric, amount, video_path, day)
+  select 7101, '71000000-0000-0000-0000-000000000001', 'pushups', 10, '7101/n/' || d::date || '.mp4', d::date
+    from generate_series('2026-11-01'::date, '2026-11-11'::date, interval '1 day') d where d::date <> '2026-11-04';
+insert into public.posts (group_id, user_id, metric, amount, video_path, day)
+  select 7102, '71000000-0000-0000-0000-000000000002', 'pushups', 10, '7102/n/' || d::date || '.mp4', d::date
+    from generate_series('2026-11-01'::date, '2026-11-06'::date, interval '1 day') d where d::date not in ('2026-11-02', '2026-11-04');
+do $$
+declare nt uuid := '71000000-0000-0000-0000-000000000001'; nb uuid := '71000000-0000-0000-0000-000000000002';
+        at timestamptz; r record; n int; hs int[];
+begin
+  -- The hour: 20 or 21 only, both turning up, and the same all day.
+  select array_agg(distinct public.night_hour(nt, d::date)) into hs from generate_series('2026-01-01'::date, '2026-03-01'::date, interval '1 day') d;
+  if hs is distinct from array[20, 21] then raise exception 'the night hour should be 20 or 21 and both, got %', hs; end if;
+  if public.night_hour(nt, '2026-11-12') <> public.night_hour(nt, '2026-11-12') then raise exception 'the night hour moved within a day'; end if;
+
+  -- The streak: yesterday back, today still going; the month's first miss covered, a second not.
+  if public.day_streak(nt, '2026-11-12') <> 11 then raise exception 'nt should be on 11, got %', public.day_streak(nt, '2026-11-12'); end if;
+  if public.day_streak(nt, '2026-11-04') <> 3 then raise exception 'on the 4th, 3 before it, got %', public.day_streak(nt, '2026-11-04'); end if;
+  if public.day_streak(nb, '2026-11-07') <> 2 then raise exception 'a second miss in a month ends it: nb should be on 2, got %', public.day_streak(nb, '2026-11-07'); end if;
+  if public.day_streak(nb, '2026-11-01') <> 0 then raise exception 'nothing before the first post is a streak of 0'; end if;
+
+  -- At an hour that is not the night hour, no night one.
+  at := ('2026-11-12'::timestamp + make_interval(hours => 41 - public.night_hour(nt, '2026-11-12'))) at time zone 'UTC';
+  select count(*) into n from public.day_notices_now(at) x where x.user_id = nt and x.kind = 'lastcall';
+  if n <> 0 then raise exception 'the night one went out at the wrong hour'; end if;
+  -- At it: once, with the streak, what is left and the hours to midnight.
+  at := ('2026-11-12'::timestamp + make_interval(hours => public.night_hour(nt, '2026-11-12'))) at time zone 'UTC';
+  select x.kind, x.streak, x.line, x.hours into r from public.day_notices_now(at) x where x.user_id = nt;
+  if r.kind is distinct from 'lastcall' or r.streak is distinct from 11 or r.line is distinct from '10 pushups'
+     or r.hours is distinct from 24 - public.night_hour(nt, '2026-11-12') then
+    raise exception 'at nt''s night hour: lastcall, streak 11, 10 pushups, got %', r;
+  end if;
+  select count(*) into n from public.day_notices_now(at) x where x.user_id = nt;
+  if n <> 0 then raise exception 'the night one went out twice'; end if;
+  -- Done today: nothing.
+  insert into public.posts (group_id, user_id, metric, amount, video_path, day) values (7101, nt, 'pushups', 10, '7101/n/13.mp4', '2026-11-13');
+  at := ('2026-11-13'::timestamp + make_interval(hours => public.night_hour(nt, '2026-11-13'))) at time zone 'UTC';
+  select count(*) into n from public.day_notices_now(at) x where x.user_id = nt and x.kind = 'lastcall';
+  if n <> 0 then raise exception 'somebody done for the day got the night one'; end if;
+  -- A challenge notice earlier the same day means no night one.
+  insert into public.day_reminders (user_id, day, kind) values (nb, '2026-11-07', 'challenge');
+  at := ('2026-11-07'::timestamp + make_interval(hours => public.night_hour(nb, '2026-11-07'))) at time zone 'UTC';
+  select count(*) into n from public.day_notices_now(at) x where x.user_id = nb and x.kind = 'lastcall';
+  if n <> 0 then raise exception 'the night one went out beside a challenge notice'; end if;
+  -- Only the night one carries a streak.
+  if exists (select 1 from public.day_notices_now(at) x where x.kind <> 'lastcall' and x.streak is not null) then
+    raise exception 'a streak on a notice that is not the night one';
+  end if;
+end $$;
+\echo PASS: the night one, at 8 or 9, with the streak
+
+-- Ten pieces of media a post: the live take and up to nine extras, no more.
+do $$
+declare u uuid := '00000000-0000-0000-0000-0000000000e9';
+  nine jsonb := (select jsonb_agg(jsonb_build_object('key', '5/' || u || '/' || i || '.jpg', 'kind', 'photo')) from generate_series(1, 9) i);
+  ten jsonb := (select jsonb_agg(jsonb_build_object('key', '5/' || u || '/' || i || '.jpg', 'kind', 'photo')) from generate_series(1, 10) i);
+begin
+  if not public.extras_ok(nine, 5, u) then raise exception 'nine extras should be allowed'; end if;
+  if public.extras_ok(ten, 5, u) then raise exception 'ten extras should not be allowed'; end if;
+end $$;
+\echo PASS: up to nine extras on a post
+
+-- v72: a phone's notifications follow whoever is signed in on it. Ari had the phone and
+-- its countdown card; Sam signs in on it and claims it; Sam signs out and releases it.
+set role app;
+do $$
+declare ari uuid := '11111111-1111-1111-1111-111111111111'; sam uuid := '22222222-2222-2222-2222-222222222222';
+  ep text := 'apns:00aa11bb22cc33dd44ee'; n int;
+begin
+  perform set_config('test.uid', ari::text, true);
+  perform public.claim_push(ep);
+  insert into public.live_activity_tokens (activity_id, user_id, token, deadline, day, endpoint)
+    values ('card-ari', ari, repeat('a', 32), now() + interval '2 hours', current_date, ep);
+  if (select user_id from public.push_subscriptions where endpoint = ep) is distinct from ari then
+    raise exception 'claim_push did not register the phone for ari';
+  end if;
+  -- Sam on the same phone: row level security alone would refuse this, which was the bug.
+  perform set_config('test.uid', sam::text, true);
+  begin
+    insert into public.push_subscriptions (endpoint, user_id, p256dh, auth) values (ep, sam, '', '')
+      on conflict (endpoint) do update set user_id = excluded.user_id;
+    raise exception 'row level security let sam take ari''s row by hand';
+  exception when insufficient_privilege then null;
+  end;
+  perform public.claim_push(ep);
+  reset role;
+  if (select user_id from public.push_subscriptions where endpoint = ep) is distinct from sam then
+    raise exception 'claim_push did not move the phone to sam';
+  end if;
+  select count(*) into n from public.live_activity_tokens where endpoint = ep;
+  if n <> 0 then raise exception 'ari''s countdown card stayed on sam''s phone'; end if;
+  set role app;
+  -- Claiming again changes nothing.
+  perform public.claim_push(ep, 'k', 'a');
+  -- Ari cannot release what is no longer theirs.
+  perform set_config('test.uid', ari::text, true);
+  perform public.release_push(ep);
+  reset role;
+  if (select user_id from public.push_subscriptions where endpoint = ep) is distinct from sam then
+    raise exception 'ari released sam''s phone';
+  end if;
+  set role app;
+  perform set_config('test.uid', sam::text, true);
+  perform public.release_push(ep);
+  reset role;
+  select count(*) into n from public.push_subscriptions where endpoint = ep;
+  if n <> 0 then raise exception 'release_push left the row behind'; end if;
+  set role app;
+  -- Signed out: neither does anything.
+  perform set_config('test.uid', '', true);
+  begin perform public.claim_push(ep); raise exception 'claimed while signed out';
+  exception when insufficient_privilege then null; end;
+end $$;
+reset role;
+do $$ begin
+  if has_function_privilege('anon', 'public.claim_push(text, text, text)', 'execute')
+     or has_function_privilege('anon', 'public.release_push(text)', 'execute') then
+    raise exception 'anon can call claim_push or release_push';
+  end if;
+end $$;
+\echo PASS: notifications follow whoever is signed in on the phone

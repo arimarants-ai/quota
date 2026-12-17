@@ -53,14 +53,14 @@ begin
   -- v34 replaced day_due_now() with one decision per person per day. The rule is the same
   -- and it matters more: this one claims all three kinds, so a caller who could spend them
   -- could silence somebody's whole day.
-  if has_function_privilege('anon', 'public.notices_due_now()', 'EXECUTE') then
+  if has_function_privilege('anon', 'public.notices_due_now(timestamptz)', 'EXECUTE') then
     raise exception 'anyone with the anon key could spend everybody''s notifications';
   end if;
-  if has_function_privilege('authenticated', 'public.notices_due_now()', 'EXECUTE') then
+  if has_function_privilege('authenticated', 'public.notices_due_now(timestamptz)', 'EXECUTE') then
     raise exception 'any signed-in account could spend everybody''s notifications';
   end if;
   -- And the one caller that does need it still has it.
-  if not has_function_privilege('service_role', 'public.notices_due_now()', 'EXECUTE') then
+  if not has_function_privilege('service_role', 'public.notices_due_now(timestamptz)', 'EXECUTE') then
     raise exception 'the cron cannot call notices_due_now, so no reminder would ever go out';
   end if;
   -- The window onto cron.job_run_details is the cron's own. It reports what is broken
@@ -138,7 +138,244 @@ begin
   end if;
 end $$;
 
+-- ---- profiles (v49)
+-- The anon key is in the app and on the website, so whatever anon can read, anybody can.
+-- A profile is for signed-in people, and of it only the public side: a birthday, a gender
+-- and a time zone are the owner's alone, fetched through my_profile().
+do $$
+begin
+  if has_table_privilege('anon', 'public.profiles', 'SELECT')
+     or has_column_privilege('anon', 'public.profiles', 'username', 'SELECT') then
+    raise exception 'anyone with the anon key could read profiles';
+  end if;
+  if has_column_privilege('authenticated', 'public.profiles', 'birthday', 'SELECT')
+     or has_column_privilege('authenticated', 'public.profiles', 'gender', 'SELECT')
+     or has_column_privilege('authenticated', 'public.profiles', 'tz', 'SELECT') then
+    raise exception 'any signed-in account could read everybody''s birthday, gender or time zone';
+  end if;
+  if not has_column_privilege('authenticated', 'public.profiles', 'username', 'SELECT')
+     or not has_column_privilege('authenticated', 'public.profiles', 'avatar_path', 'SELECT') then
+    raise exception 'signed-in accounts can no longer see who anybody is';
+  end if;
+  if has_function_privilege('anon', 'public.my_profile()', 'EXECUTE') then
+    raise exception 'my_profile() is open to the anon key';
+  end if;
+  -- The Apple refresh tokens (v68) are the service role's alone.
+  if has_table_privilege('authenticated', 'public.apple_tokens', 'SELECT')
+     or has_table_privilege('anon', 'public.apple_tokens', 'SELECT')
+     or has_table_privilege('authenticated', 'public.apple_tokens', 'INSERT') then
+    raise exception 'apple_tokens is reachable from the API';
+  end if;
+  -- Every table in public has RLS on. A new one without it is open to the anon key.
+  if exists (select 1 from pg_class c join pg_namespace n on n.oid = c.relnamespace
+             where n.nspname = 'public' and c.relkind = 'r' and not c.relrowsecurity) then
+    raise exception 'a table in public has row level security off: %', (select string_agg(c.relname, ', ')
+      from pg_class c join pg_namespace n on n.oid = c.relnamespace
+      where n.nspname = 'public' and c.relkind = 'r' and not c.relrowsecurity);
+  end if;
+end $$;
+
+-- As a signed-in account: somebody else's public side reads, their birthday does not, and
+-- your own birthday comes back through my_profile().
+update public.profiles set birthday = '2000-01-02', tz = 'America/Chicago' where username in ('polari', 'polsam');
+set role authenticated;
+select set_config('test.uid', 'aaaaaaaa-0000-0000-0000-000000000001', false);
+do $$
+declare n int; b date;
+begin
+  select count(*) into n from public.profiles where username = 'polsam';
+  if n <> 1 then raise exception 'a signed-in account cannot see somebody else''s username'; end if;
+  begin
+    perform birthday from public.profiles where username = 'polsam';
+    raise exception 'a signed-in account read somebody else''s birthday';
+  exception when insufficient_privilege then null;
+  end;
+  select (public.my_profile()).birthday into b;
+  if b is distinct from '2000-01-02' then raise exception 'my_profile() did not return your own birthday: %', b; end if;
+end $$;
+reset role;
+set role anon;
+select set_config('test.uid', '', false);
+do $$
+begin
+  begin
+    perform 1 from public.profiles limit 1;
+    raise exception 'the anon key read profiles';
+  exception when insufficient_privilege then null;
+  end;
+end $$;
+reset role;
+
+-- ---- v65: who can call what, length limits, and how fast one person can write
+--
+-- Checked here, before app2 is handed everything below.
+do $$
+declare open_to_anon text[];
+begin
+  select array_agg(p.oid::regprocedure::text order by 1) into open_to_anon
+    from pg_proc p join pg_namespace n on n.oid = p.pronamespace
+   where n.nspname = 'public' and has_function_privilege('anon', p.oid, 'EXECUTE');
+  if cardinality(open_to_anon) <> 2 or not open_to_anon @> array['code_group(text)', 'quota_numbers(timestamp with time zone)'] then
+    raise exception 'the anon key can call more (or less) than the two signed-out functions: %', open_to_anon;
+  end if;
+  if has_function_privilege('authenticated', 'public.unspun(bigint, uuid, date)', 'EXECUTE')
+     or has_function_privilege('authenticated', 'public.rate_ok(text, int, interval, int, interval)', 'EXECUTE')
+     or has_function_privilege('authenticated', 'public.media_held(text[])', 'EXECUTE')
+     or has_function_privilege('authenticated', 'public.write_limit()', 'EXECUTE') then
+    raise exception 'a signed-in account can call a function the app never calls';
+  end if;
+  if not has_function_privilege('authenticated', 'public.is_member(bigint)', 'EXECUTE')
+     or not has_function_privilege('authenticated', 'public.are_friends(uuid, uuid)', 'EXECUTE')
+     or not has_function_privilege('authenticated', 'public.my_profile()', 'EXECUTE')
+     or not has_function_privilege('authenticated', 'public.moderating()', 'EXECUTE') then
+    raise exception 'a signed-in account lost a function the app or its policies call';
+  end if;
+  if not has_function_privilege('service_role', 'public.rate_ok(text, int, interval, int, interval)', 'EXECUTE')
+     or not has_function_privilege('service_role', 'public.media_held(text[])', 'EXECUTE') then
+    raise exception 'the edge functions cannot reach what they call';
+  end if;
+end $$;
+
+-- Everything below writes and then rolls itself back (the QT001 at the end), so the tests
+-- after it start from the same rows as before.
+do $$
+declare got text; ok boolean;
+begin
+  begin
+    -- A function made from now on is closed to anon from the start.
+    create function public.v65_probe() returns int language sql as 'select 1';
+    if has_function_privilege('anon', 'public.v65_probe()', 'EXECUTE') then
+      raise exception 'a new function starts out open to the anon key';
+    end if;
+
+    -- Length limits.
+    begin
+      insert into public.posts (group_id, user_id, metric, amount, video_path, day, caption)
+        values (90, 'aaaaaaaa-0000-0000-0000-000000000001', 'pushups', 1, 'cap.mp4', current_date, repeat('x', 201));
+      raise exception 'a 201-character caption went in';
+    exception when check_violation then null;
+    end;
+    insert into public.posts (group_id, user_id, metric, amount, video_path, day, caption)
+      values (90, 'aaaaaaaa-0000-0000-0000-000000000001', 'pushups', 1, 'cap.mp4', current_date, repeat('x', 200));
+    begin
+      insert into public.posts (group_id, user_id, metric, amount, video_path, day)
+        values (90, 'aaaaaaaa-0000-0000-0000-000000000001', repeat('m', 41), 1, 'met.mp4', current_date);
+      raise exception 'a 41-character metric went in';
+    exception when check_violation then null;
+    end;
+    begin
+      insert into public.groups (name, quotas) values (repeat('n', 41), '[{"metric":"pushups","target":1}]');
+      raise exception 'a 41-character group name went in';
+    exception when check_violation then null;
+    end;
+    begin
+      insert into public.groups (name, goal, quotas) values ('ok', repeat('g', 201), '[{"metric":"pushups","target":1}]');
+      raise exception 'a 201-character goal went in';
+    exception when check_violation then null;
+    end;
+
+    -- How fast: 30 posts in an hour are fine, the 31st is not. Written with nobody signed in
+    -- first, which is not counted against anybody, then once as them.
+    perform set_config('test.uid', '', true);
+    insert into public.posts (group_id, user_id, metric, amount, video_path, day)
+      select 90, 'aaaaaaaa-0000-0000-0000-000000000002', 'pushups', 1, 'burst' || i || '.mp4', current_date
+        from generate_series(1, 30) i;
+    perform set_config('test.uid', 'aaaaaaaa-0000-0000-0000-000000000002', true);
+    begin
+      insert into public.posts (group_id, user_id, metric, amount, video_path, day)
+        values (90, 'aaaaaaaa-0000-0000-0000-000000000002', 'pushups', 1, 'one-more.mp4', current_date);
+      raise exception 'the 31st post in an hour went in';
+    exception when raise_exception then
+      get stacked diagnostics got = message_text;
+      if got not like 'That''s a lot in a short time%' then raise; end if;
+    end;
+    -- Somebody else is not held back by it.
+    insert into public.posts (group_id, user_id, metric, amount, video_path, day)
+      values (90, 'aaaaaaaa-0000-0000-0000-000000000001', 'pushups', 1, 'mine.mp4', current_date);
+    -- And the same rule stands on the other tables.
+    perform set_config('test.uid', '', true);
+    insert into public.comments (post_id, user_id, body)
+      select 900, 'aaaaaaaa-0000-0000-0000-000000000002', 'c' || i from generate_series(1, 60) i;
+    perform set_config('test.uid', 'aaaaaaaa-0000-0000-0000-000000000002', true);
+    begin
+      insert into public.comments (post_id, user_id, body) values (900, 'aaaaaaaa-0000-0000-0000-000000000002', 'again');
+      raise exception 'the 61st comment in an hour went in';
+    exception when raise_exception then
+      get stacked diagnostics got = message_text;
+      if got not like 'That''s a lot in a short time%' then raise; end if;
+    end;
+    if (select count(*) from pg_trigger where tgname in ('messages_write_limit', 'invites_write_limit', 'groups_write_limit')) <> 3 then
+      raise exception 'messages, invites or groups have no write limit';
+    end if;
+    perform set_config('test.uid', '', true);
+
+    -- rate_ok(): yes until a limit, then no, and a no is not counted.
+    if not public.rate_ok('t1', 2, '1 hour', 3, '1 day') or not public.rate_ok('t1', 2, '1 hour', 3, '1 day')
+       or public.rate_ok('t1', 2, '1 hour', 3, '1 day') then
+      raise exception 'rate_ok() did not stop at its hourly limit';
+    end if;
+    if not public.rate_ok('t2', 2, '1 hour', 3, '1 day') then raise exception 'rate_ok() keys are not apart'; end if;
+    if exists (select 1 from public.rate_hits where key in ('t1', 't2')) then
+      raise exception 'rate_ok() kept a key as it was typed';
+    end if;
+
+    -- media_held(): what a report points at, and a file whose post is hidden, are held; a
+    -- post's file with nothing against it is not.
+    insert into public.reports (by_user, user_id, what, thing_id, reason, media_path)
+      values ('aaaaaaaa-0000-0000-0000-000000000002', 'aaaaaaaa-0000-0000-0000-000000000003', 'user', null, 'spam', '90/x/1.mp4');
+    insert into public.posts (id, group_id, user_id, metric, amount, video_path, day, hidden_at) overriding system value
+      values (950, 90, 'aaaaaaaa-0000-0000-0000-000000000001', 'pushups', 1, '90/a/hidden.mp4', current_date, now());
+    select coalesce(array_agg(x order by x), '{}') into got
+      from public.media_held(array['90/x/1.mp4.jpg', '90/a/hidden.mp4', 'ari.mp4', '90/x/other.mp4']) x;
+    if got <> '{90/a/hidden.mp4,90/x/1.mp4}' then
+      raise exception 'media_held() held the wrong files: %', got;
+    end if;
+
+    raise exception using errcode = 'QT001';
+  exception when sqlstate 'QT001' then null;
+  end;
+end $$;
+
+-- ---- v66: the counter split in two, and a fixed search_path where there was none
+do $$
+declare n int;
+begin
+  if has_function_privilege('anon', 'public.rate_count(text, interval)', 'EXECUTE')
+     or has_function_privilege('authenticated', 'public.rate_count(text, interval)', 'EXECUTE')
+     or has_function_privilege('anon', 'public.rate_add(text[])', 'EXECUTE')
+     or has_function_privilege('authenticated', 'public.rate_add(text[])', 'EXECUTE') then
+    raise exception 'the sign-in counters can be reached from the app';
+  end if;
+  if not has_function_privilege('service_role', 'public.rate_count(text, interval)', 'EXECUTE')
+     or not has_function_privilege('service_role', 'public.rate_add(text[])', 'EXECUTE') then
+    raise exception 'the sign-in function cannot reach its counters';
+  end if;
+  begin
+    if public.rate_count('v66-a', '10 minutes') <> 0 then raise exception 'a new key started above nought'; end if;
+    perform public.rate_add(array['v66-a', 'v66-b']);
+    perform public.rate_add(array['v66-a']);
+    if public.rate_count('v66-a', '10 minutes') <> 2 or public.rate_count('v66-b', '10 minutes') <> 1 then
+      raise exception 'rate_add() and rate_count() disagree: % and %', public.rate_count('v66-a', '10 minutes'), public.rate_count('v66-b', '10 minutes');
+    end if;
+    if public.rate_count('v66-c', '10 minutes') <> 0 then raise exception 'keys are not kept apart'; end if;
+    if exists (select 1 from public.rate_hits where key like 'v66-%') then raise exception 'a key was kept as it was typed'; end if;
+    -- The window is the window: an old failure is not counted against a short one.
+    update public.rate_hits set at = now() - interval '1 hour' where key = encode(sha256(convert_to('v66-b', 'UTF8')), 'hex');
+    if public.rate_count('v66-b', '10 minutes') <> 0 or public.rate_count('v66-b', '1 day') <> 1 then
+      raise exception 'rate_count() did not keep to its window';
+    end if;
+    raise exception using errcode = 'QT001';
+  exception when sqlstate 'QT001' then null;
+  end;
+  select count(*) into n from pg_proc p join pg_namespace ns on ns.oid = p.pronamespace
+   where ns.nspname = 'public' and p.proname in ('wheel_cycle', 'consents_append_only', 'chat_reads_stamp', 'borrow_slice')
+     and not exists (select 1 from unnest(coalesce(p.proconfig, '{}')) c where c like 'search_path=%');
+  if n > 0 then raise exception '% of the four still has no fixed search_path', n; end if;
+end $$;
+
 create role app2 nologin;
+-- A signed-in account, as far as policies written `to authenticated` are concerned.
+grant authenticated to app2;
 grant usage on schema public, auth to app2;
 grant select, insert, update, delete on all tables in schema public to app2;
 grant usage, select on all sequences in schema public to app2;

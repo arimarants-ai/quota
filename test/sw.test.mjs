@@ -22,7 +22,7 @@ const check = (name, ok, detail = '') => {
 };
 
 // A cache that remembers what was put in it, and a network that can be told to refuse.
-function browser({ refuse = [] } = {}) {
+function browser({ refuse = [], net = async () => ({ ok: true }) } = {}) {
   const stores = new Map();
   const cache = name => {
     if (!stores.has(name)) stores.set(name, new Map());
@@ -52,7 +52,8 @@ function browser({ refuse = [] } = {}) {
     location: { origin: 'https://example.test' },
     caches, registration: { showNotification() {} },
   };
-  const ctx = vm.createContext({ self, caches, fetch: async () => ({ ok: true }), console, URL, Response: class {}, navigator: { userAgent: '' } });
+  const ctx = vm.createContext({ self, caches, fetch: (...a) => net(...a), console, URL, Response: class { constructor(body) { this.body = body; this.ok = false; } },
+    navigator: { userAgent: '' }, setTimeout, clearTimeout });
   ctx.globalThis = ctx;
   vm.runInContext(SRC, ctx);
   const fire = async (type) => {
@@ -60,7 +61,14 @@ function browser({ refuse = [] } = {}) {
     for (const fn of handlers[type] || []) fn({ waitUntil: p => waits.push(p) });
     await Promise.all(waits);
   };
-  return { stores, caches, fire, version: /const VERSION = '([^']+)'/.exec(SRC)[1],
+  // A page load, the way the browser asks for one: what the worker answered with.
+  const navigate = async () => {
+    let answer;
+    for (const fn of handlers.fetch || []) fn({ request: { method: 'GET', url: 'https://example.test/', mode: 'navigate' },
+      respondWith: p => { answer = p; }, waitUntil() {} });
+    return answer;
+  };
+  return { stores, caches, fire, navigate, version: /const VERSION = '([^']+)'/.exec(SRC)[1],
     precache: JSON.parse(`[${/const PRECACHE = \[([\s\S]*?)\];/.exec(SRC)[1].replace(/'/g, '"').replace(/,\s*$/, '')}]`) };
 }
 
@@ -126,6 +134,79 @@ function browser({ refuse = [] } = {}) {
   await b.fire('activate');
   check('  and once this version is complete, the old one is gone',
     !(await b.caches.keys()).includes('quota-old'), (await b.caches.keys()).join(', '));
+}
+
+// A slow connection is not an offline one: it never fails, it crawls. The page has to come
+// from the copy already here after a few seconds, not whenever the network gets round to it.
+{
+  const fresh = { ok: true, which: 'network', clone: () => ({ ok: true, which: 'network' }) };
+  const kept = { ok: true, which: 'kept' };
+  const b = browser({ net: () => new Promise(r => setTimeout(() => r(fresh), 6000)) });
+  (await b.caches.open(b.version)).put('/', kept);
+  const t0 = Date.now(), res = await b.navigate(), took = Date.now() - t0;
+  check('on a crawling connection the page comes from the kept copy within a few seconds',
+    res && res.which === 'kept' && took < 4500, `${res && res.which} after ${took}ms`);
+
+  const quick = browser({ net: async () => fresh });
+  (await quick.caches.open(quick.version)).put('/', kept);
+  const r2 = await quick.navigate();
+  check('  while a connection that answers still gets the newest page', r2 && r2.which === 'network', r2 && r2.which);
+
+  const none = browser({ net: () => new Promise(r => setTimeout(() => r(fresh), 200)) });
+  const r3 = await none.navigate();
+  check('  and with nothing kept yet it waits for the network rather than giving up', r3 && r3.which === 'network', r3 && r3.which);
+}
+
+// 5. Clips stream straight from R2. Kept here, a clip had to be downloaded whole before the
+// player saw a byte of it, and when that failed the hand-back to the network went black on
+// phones. Nothing from R2 is touched, and the old kept clips are cleared on update.
+{
+  const handlers = {};
+  const self = { addEventListener: (t, fn) => { (handlers[t] ||= []).push(fn); }, skipWaiting() {},
+    clients: { async claim() {} }, location: { origin: 'https://app.example.test' }, registration: {} };
+  const caches = { async open() { return { match: async () => ({}), add: async () => {}, put: async () => {} }; },
+    async keys() { return ['quota-media', 'quota-v1']; }, async delete() {} };
+  const ctx = vm.createContext({ self, caches, fetch: async () => { throw new Error('no network'); }, console, URL, Response, Blob, navigator: { userAgent: '' } });
+  vm.runInContext(SRC, ctx);
+
+  let routed = 0;
+  const ask = url => { for (const fn of handlers.fetch) fn({ request: { method: 'GET', url, mode: 'no-cors', headers: new Headers({ range: 'bytes=0-1' }) }, respondWith() { routed++; } }); };
+  ask('https://acct.r2.cloudflarestorage.com/quota-proof/7/u/1.mp4?X-Amz-Signature=aaa');
+  check('a clip on R2 goes straight to the player', routed === 0);
+  ask('https://acct.r2.cloudflarestorage.com/quota-proof/7/u/1.mp4.jpg');
+  check('  and so does its still', routed === 0);
+  ask('https://txvjakpeyfnzigtsvmja.supabase.co/storage/v1/object/sign/proof/1.mov');
+  check('  and a clip still on Supabase', routed === 0);
+  // The example crews are swapped for real ones without a release; a kept copy of the list
+  // would go on showing the old crew until the next version.
+  ask('https://example.test/demo/crews.json');
+  ask('https://example.test/demo/pushups-1.mp4');
+  check('  and so are the example crews, list and clips', routed === 0);
+
+  const gone = [];
+  caches.delete = async k => { gone.push(k); return true; };
+  const waits = [];
+  for (const fn of handlers.activate || []) fn({ waitUntil: p => waits.push(p) });
+  await Promise.all(waits);
+  check('an update clears the clips the old worker kept', gone.includes('quota-media') && gone.includes('quota-v1'), gone.join(', '));
+}
+
+// 6. A tapped notification lands on what it is about. The address is the hash (#post-12,
+// #report-7), and the page's hashchange listener opens it; a worker that kept only the path
+// opened the app on its feed, every time, for every kind of notification.
+{
+  const handlers = {};
+  const went = [];
+  const win = { url: 'https://app.example.test/', focus: async () => {}, navigate: async u => { went.push(u); } };
+  const self = { addEventListener: (t, fn) => { (handlers[t] ||= []).push(fn); }, skipWaiting() {},
+    clients: { async claim() {}, async matchAll() { return [win]; }, async openWindow(u) { went.push(u); } },
+    location: { origin: 'https://app.example.test' }, registration: {} };
+  const ctx = vm.createContext({ self, caches: {}, fetch: async () => { throw new Error('no network'); }, console, URL, Response, Blob, navigator: { userAgent: '' } });
+  vm.runInContext(SRC, ctx);
+  const waits = [];
+  for (const fn of handlers.notificationclick) fn({ notification: { close() {}, data: { url: 'https://other.example.test/#report-7' } }, waitUntil: p => waits.push(p) });
+  await Promise.all(waits);
+  check('a tapped notification keeps where it was going, on this origin', went[0] === 'https://app.example.test/#report-7', went.join(', '));
 }
 
 console.log(failed ? `\nFAIL: ${failed} check(s)` : '\nPASS: the worker never leaves an app with nothing to start from');

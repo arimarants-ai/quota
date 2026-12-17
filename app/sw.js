@@ -1,14 +1,26 @@
 // Quota service worker.
 // Static assets are cached. Everything from Supabase (auth, database, video upload,
-// signed video URLs) is deliberately left alone so it always hits the network.
+// signed video URLs) is deliberately left alone so it always hits the network, and so is
+// every clip and still on R2.
 // Bump on every change to a precached file, or installed apps keep serving the old one from cache.
-const VERSION = 'quota-v112';
+const VERSION = 'quota-v208';
 // supabase.js is in here on purpose: every line of the app depends on it, so if it is
 // missing on a cold launch the page cannot start at all. Precached, that cannot happen.
 const PRECACHE = ['/', '/manifest.json', '/icon-192.png', '/icon-512.png', '/apple-touch-icon.png',
   '/icon-maskable-192.png', '/icon-maskable-512.png',
   '/vendor/supabase-js-2.49.4/supabase.js', '/vendor/supabase-js-2.49.4/591.supabase.js'];
 const STATIC_HOSTS = ['fonts.googleapis.com', 'fonts.gstatic.com'];
+const NAV_WAIT = 3000;                   // ms the network gets to answer for the page before the kept copy is used
+
+// ---- clips
+// A clip goes straight from R2 to the player, untouched. This worker used to keep the ones
+// you had watched, but to keep one it had to download the whole file before the player got
+// its first byte, and when that download could not happen (R2 answering a CORS fetch is not
+// the same as R2 answering a player) the hand-back to the network is not something every
+// phone plays. Clips went black with their controls showing, and some said they could not
+// be loaded. Streaming them is what a player is built for; a rewatch costing a download is
+// the price, and R2 charges nothing for it. The old kept clips ('quota-media') are cleared
+// with every other old cache on the next update.
 
 self.addEventListener('install', e => {
   self.skipWaiting();
@@ -49,15 +61,28 @@ self.addEventListener('fetch', e => {
   if (url.protocol !== 'http:' && url.protocol !== 'https:') return;
   if (url.hostname.endsWith('supabase.co')) return;      // API, auth and signed video URLs: never cached
   if (url.origin === self.location.origin && url.pathname === '/sw.js') return; // let the browser manage its own updates
+  // The example crews' clips and the file listing them: too big to keep, and swapped for real
+  // ones without a release, so a kept copy would go on showing the old crew. The browser's
+  // own cache is enough.
+  if (url.origin === self.location.origin && url.pathname.startsWith('/demo/')) return;
 
-  // The page itself: network first, so a deploy shows up straight away.
-  // The cached copy is only a fallback for when there is no connection.
+  // The page itself: network first, so a deploy shows up straight away — but only for a
+  // few seconds. A slow connection does not fail, it crawls, and waiting on it was a blank
+  // screen for as long as it took. Past NAV_WAIT the copy already here is used, and the
+  // network answer, whenever it comes, is kept for next time.
   if (req.mode === 'navigate') {
-    e.respondWith(
-      fetch(req)
-        .then(res => { if (res && res.ok) { const copy = res.clone(); caches.open(VERSION).then(c => c.put('/', copy)); } return res; })
-        .catch(() => caches.match('/').then(hit => hit || new Response('Offline', {status: 503, headers: {'content-type': 'text/plain'}})))
-    );
+    e.respondWith((async () => {
+      const net = fetch(req).then(res => {
+        if (res && res.ok) { const copy = res.clone(); caches.open(VERSION).then(c => c.put('/', copy)); }
+        return res;
+      });
+      const kept = await caches.match('/');
+      if (!kept) return net.catch(() => new Response('Offline', {status: 503, headers: {'content-type': 'text/plain'}}));
+      const first = await Promise.race([net.catch(() => null), new Promise(r => setTimeout(() => r(null), NAV_WAIT))]);
+      if (first && first.ok) return first;
+      e.waitUntil(net.catch(() => {}));
+      return kept;
+    })());
     return;
   }
 
@@ -102,10 +127,12 @@ self.addEventListener('push', e => {
 
 self.addEventListener('notificationclick', e => {
   e.notification.close();
-  // Keep only the path. The sender names one site, but the app can be installed from
-  // any of its origins, and sending iOS to a different one opens a signed-out browser view.
+  // Keep the path and the hash, on this origin. The sender names one site, but the app can
+  // be installed from any of its origins, and sending iOS to a different one opens a
+  // signed-out browser view. The hash is where the notification is about (#post-12,
+  // #report-7): the page's hashchange listener opens it, the same way the native app does.
   const sent = new URL(e.notification.data?.url || '/', self.location.origin);
-  const url = self.location.origin + sent.pathname + sent.search;
+  const url = self.location.origin + sent.pathname + sent.search + sent.hash;
   e.waitUntil((async () => {
     // Focus whatever window is already open, whichever tab it happens to be showing.
     for (const c of await self.clients.matchAll({ type: 'window', includeUncontrolled: true })) {
