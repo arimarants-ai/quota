@@ -2407,7 +2407,7 @@ if (typeof supabase === 'undefined') {
 // Kept in step with VERSION in sw.js, and checked by test/static.test.mjs. It is what
 // answers "which build is this phone actually running", which is the first thing worth
 // knowing about a fault that only happens on somebody's own device.
-const BUILD = 'quota-v212';
+const BUILD = 'quota-v213';
 const SUPABASE_URL = 'https://txvjakpeyfnzigtsvmja.supabase.co';
 const SUPABASE_KEY = 'eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBhYmFzZSIsInJlZiI6InR4dmpha3BleWZuemlndHN2bWphIiwicm9sZSI6ImFub24iLCJpYXQiOjE3ODgyOTgzMDgsImV4cCI6MjEwMzg3NDMwOH0.W5YleWkxqjWFN-V9THtpO7Jcwy6LalqIYyAblXjkb9c';
 // Max video size. 50 MB is the hard cap on Supabase's free plan (verified: 50 MB uploads, 51 MB rejected).
@@ -9183,21 +9183,31 @@ const device = () => NATIVE ? Capacitor.getPlatform() : isIOS() ? 'ios' : /Andro
 // nobody has come in through Apple or Google on the web. The buttons stay hidden there
 // whatever Supabase says, until this is true and the web redirect has been tried on a phone.
 const WEB_OAUTH = false;
-const offers = () => !S.providers ? [] : NATIVE ? nativeOffers(S.providers, device(), !!plug('SocialLogin'), GOOGLE_IOS_CLIENT_ID)
+const offers = () => !S.providers ? [] : NATIVE ? nativeOffers(S.providers, device(), !!plug('SocialLogin'), device() === 'android' ? GOOGLE_WEB_CLIENT_ID : GOOGLE_IOS_CLIENT_ID)
   : !WEB_OAUTH ? [] : [device() === 'ios' && S.providers.apple && 'apple', S.providers.google && 'google'].filter(Boolean);
 
 // ---- Apple and Google inside the App Store app
 // The phone's own sheets (@capgo/capacitor-social-login), never a browser, and the ID token
-// they hand back is traded with Supabase for a session. iPhone only for now: Android's app
-// keeps email until it has its own Google setup.
+// they hand back is traded with Supabase for a session. On the iPhone that is Apple and
+// Google; in the Play Store app it is Google alone (Credential Manager), and only once
+// GOOGLE_WEB_CLIENT_ID is filled in.
 //
 // The iOS OAuth client from Google Cloud. Fill this in, and put the same ID reversed
 // (com.googleusercontent.apps.<the part before .apps.googleusercontent.com>) in
 // native/ios/App/App/Info.plist under CFBundleURLSchemes. test/native.test.mjs fails if the
 // two disagree. While it still says REPLACE_WITH the Google button stays hidden.
 const GOOGLE_IOS_CLIENT_ID = '751708833406-608k53po90ovvbk6sapudu271t1sh8s8.apps.googleusercontent.com';
-// Apple first, and Google never without Apple: App Review guideline 4.8.
-const nativeOffers = (on, platform, plugged, googleId) => platform !== 'ios' || !plugged || !on.apple ? []
+// The Web OAuth client from the same Google Cloud project, the one Supabase's Google provider
+// uses. Android's Credential Manager wants this one, never the Android client: the Android
+// client is only the package name and signing certificates, registered in Google Cloud and
+// named nowhere here. While it still says REPLACE_WITH the Android app offers email alone.
+const GOOGLE_WEB_CLIENT_ID = 'REPLACE_WITH_GOOGLE_WEB_CLIENT_ID';
+// On the iPhone: Apple first, and Google never without Apple (App Review guideline 4.8).
+// On Android: Google alone, as Apple's rule is Apple's; Apple on Android would be a web
+// page, which Quota does not offer. Anywhere else: none.
+const nativeOffers = (on, platform, plugged, googleId) => !plugged ? []
+  : platform === 'android' ? [on.google && /\.apps\.googleusercontent\.com$/.test(googleId) && 'google'].filter(Boolean)
+  : platform !== 'ios' || !on.apple ? []
   : ['apple', on.google && /\.apps\.googleusercontent\.com$/.test(googleId) && 'google'].filter(Boolean);
 // A fresh random nonce for every sign-in. Apple and Google are given its SHA-256 and write
 // that into the ID token; Supabase is given the nonce itself, hashes it and compares, so a
@@ -9209,14 +9219,21 @@ async function makeNonce() {
 }
 let socialReady = null;
 async function nativeSignIn(provider) {
-  const SL = plug('SocialLogin'), who = provider === 'apple' ? 'Apple' : 'Google';
+  const SL = plug('SocialLogin'), who = provider === 'apple' ? 'Apple' : 'Google', android = device() === 'android';
   let r;
   try {
-    socialReady ||= SL.initialize({apple: {clientId: 'app.hitquota.quota', useProperTokenExchange: true},
-      ...(nativeOffers({apple: 1, google: 1}, 'ios', true, GOOGLE_IOS_CLIENT_ID).includes('google') && {google: {iOSClientId: GOOGLE_IOS_CLIENT_ID, mode: 'online'}})});
+    // Android: Google only, from the Web client ID. Its online login also asks Google for an
+    // access token Quota never uses, which can hang inside a plain Capacitor activity; the ID
+    // token is all Supabase needs, so that step is skipped.
+    socialReady ||= SL.initialize(android
+      ? {google: {webClientId: GOOGLE_WEB_CLIENT_ID, mode: 'online', skipAuthOnlyAuthorizationAfterSignIn: true}}
+      : {apple: {clientId: 'app.hitquota.quota', useProperTokenExchange: true},
+        ...(nativeOffers({apple: 1, google: 1}, 'ios', true, GOOGLE_IOS_CLIENT_ID).includes('google') && {google: {iOSClientId: GOOGLE_IOS_CLIENT_ID, mode: 'online'}})});
     await socialReady.catch(e => { socialReady = null; throw e; });
     const n = await makeNonce();
-    r = (await SL.login({provider, options: {scopes: provider === 'apple' ? ['email', 'name'] : ['email', 'profile'], nonce: n.hashed}})).result || {};
+    // No scopes on Android: the plugin refuses any list there (email and profile come anyway).
+    r = (await SL.login({provider, options: android ? {nonce: n.hashed}
+      : {scopes: provider === 'apple' ? ['email', 'name'] : ['email', 'profile'], nonce: n.hashed}})).result || {};
     if (!r.idToken) throw new Error(`${who} did not say who you are`);
     const {data, error} = await sb.auth.signInWithIdToken({provider, token: r.idToken, nonce: n.raw});
     if (error) throw error;

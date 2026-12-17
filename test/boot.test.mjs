@@ -3247,7 +3247,13 @@ await withNative({ session: null, providers: { apple: true, google: true } }, as
     return nativeOffers(both, 'ios', true, id).join() === 'apple,google'
       && nativeOffers({google: true}, 'ios', true, id).join() === ''
       && nativeOffers(both, 'ios', true, 'REPLACE_WITH_GOOGLE_IOS_CLIENT_ID').join() === 'apple'
-      && nativeOffers(both, 'android', true, id).join() === '' && nativeOffers(both, 'ios', false, id).join() === '';
+      && nativeOffers(both, 'ios', false, id).join() === '' && nativeOffers(both, 'web', true, id).join() === '';
+  }));
+  check('  on Android: Google alone, only with a real Web client ID, the plugin, and Google switched on', await page.evaluate(() => {
+    const id = '123-abc.apps.googleusercontent.com', both = {apple: true, google: true};
+    return nativeOffers(both, 'android', true, id).join() === 'google' && nativeOffers({google: true}, 'android', true, id).join() === 'google'
+      && nativeOffers({apple: true}, 'android', true, id).join() === '' && nativeOffers(both, 'android', false, id).join() === ''
+      && nativeOffers(both, 'android', true, 'REPLACE_WITH_GOOGLE_WEB_CLIENT_ID').join() === '';
   }));
   const n = await page.evaluate(async () => { const a = await makeNonce(), b = await makeNonce();
     const h = hex(await crypto.subtle.digest('SHA-256', new TextEncoder().encode(a.raw)));
@@ -3286,10 +3292,14 @@ await withNative({ session: null, providers: { apple: true, google: true } }, as
   await page.evaluate(() => nativeSignIn('google'));
   await page.waitForTimeout(900);
   const got = await page.evaluate(() => ({ tokens: self.__idTokens, init: __native.socialInit, apple: (self.__invokes || []).filter(x => x.name === 'apple'),
-    joined: !!self.__joined, code: pendingJoin(), user: !!me()?.username }));
+    joined: !!self.__joined, code: pendingJoin(), user: !!me()?.username, login: __native.socialLogins }));
   check('a returning person through Google is signed in with the Google token', got.tokens && got.tokens[0].provider === 'google' && got.user, JSON.stringify(got));
   check('  with Google set up on the phone from GOOGLE_IOS_CLIENT_ID, online', got.init && !!got.init.apple && got.init.google
     && got.init.google.iOSClientId === GOOGLE_ID && got.init.google.mode === 'online', JSON.stringify(got.init));
+  // The iPhone set-up exactly as before the Android one: nothing of Android's in it.
+  check('  and the iPhone set-up is untouched by Android: the same keys, the same scopes', JSON.stringify(Object.keys(got.init.google)) === '["iOSClientId","mode"]'
+    && JSON.stringify(Object.keys(got.init)) === '["apple","google"]' && JSON.stringify(got.init.apple) === '{"clientId":"app.hitquota.quota","useProperTokenExchange":true}'
+    && JSON.stringify(got.login[0].options.scopes) === '["email","profile"]', JSON.stringify(got));
   check('  nothing sent to the Apple function for a Google sign-in', !got.apple.length);
   check('  and the invite they arrived on taken straight away', got.joined && got.code === '', JSON.stringify(got));
 });
@@ -3300,6 +3310,38 @@ await withNative({ session: null, providers: { apple: true }, socialError: 'The 
   await page.waitForTimeout(400);
   check('cancelling the Apple sheet says nothing and signs nobody in', !alerts.length && !(await page.evaluate(() => self.__idTokens || [])).length, alerts.join());
 });
+
+// ---- The Play Store app: Google alone through Credential Manager, from the Web client ID.
+const GOOGLE_WEB_ID = /const GOOGLE_WEB_CLIENT_ID = '([^']+)'/.exec(readSync(new URL('../app/index.html', import.meta.url), 'utf8'))[1];
+const WEB_ID_SET = /\.apps\.googleusercontent\.com$/.test(GOOGLE_WEB_ID);
+await withNative({ session: null, providers: { apple: true, google: true } }, async page => {
+  await settle(page);
+  const shown = await page.evaluate(() => [...document.querySelectorAll('#app .oauth')].map(b => b.classList[1]).join());
+  check(`inside the Android app: ${WEB_ID_SET ? 'Google alone, never Apple' : 'no Apple or Google while GOOGLE_WEB_CLIENT_ID is a placeholder'}`,
+    shown === (WEB_ID_SET ? 'google' : ''), shown);
+  check('  and email is still the way in', await page.locator('#app button:has-text("Continue with email")').count() === 1);
+}, 'android');
+await withNative({ session: null, providers: { google: true } }, async page => {
+  await page.evaluate(() => setPending('abc123XYZ789'));
+  await settle(page);
+  await page.evaluate(() => nativeSignIn('google'));
+  await page.waitForTimeout(900);
+  const got = await page.evaluate(() => ({ tokens: self.__idTokens, init: __native.socialInit, login: __native.socialLogins,
+    apple: (self.__invokes || []).filter(x => x.name === 'apple'), joined: !!self.__joined, user: !!me()?.username }));
+  const sent = got.login && got.login[0], tok = got.tokens && got.tokens[0];
+  check('Android signs in through Google with the Google token', tok && tok.provider === 'google' && tok.token === 'header.payload.sig' && got.user, JSON.stringify(got));
+  check('  Google set up from the Web client ID, online, skipping the access-token step, and no Apple', got.init && !got.init.apple
+    && JSON.stringify(got.init.google) === JSON.stringify({ webClientId: GOOGLE_WEB_ID, mode: 'online', skipAuthOnlyAuthorizationAfterSignIn: true }), JSON.stringify(got.init));
+  check('  the sheet gets the hashed nonce and no scopes (the plugin refuses them on Android), Supabase the raw one', sent && sent.provider === 'google'
+    && JSON.stringify(Object.keys(sent.options)) === '["nonce"]' && /^[0-9a-f]{64}$/.test(tok.nonce) && sent.options.nonce !== tok.nonce, JSON.stringify(got));
+  check('  nothing sent to the Apple function, and the invite taken', !got.apple.length && got.joined);
+}, 'android');
+await withNative({ session: null, providers: { google: true }, socialError: 'Google Sign-In cancelled by user' }, async (page, alerts) => {
+  await settle(page);
+  await page.evaluate(() => nativeSignIn('google'));
+  await page.waitForTimeout(400);
+  check('cancelling the Android Google sheet says nothing and signs nobody in', !alerts.length && !(await page.evaluate(() => self.__idTokens || [])).length, alerts.join());
+}, 'android');
 
 // Logging in with a code instead of the password.
 await withPage({ session: null }, async page => {

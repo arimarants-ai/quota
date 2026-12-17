@@ -321,17 +321,47 @@ before submitting.
 cd native && npm ci && npx cap sync android && npx cap open android
 ```
 
-In Android Studio: Build → Generate Signed App Bundle or APK → Android App Bundle → create a
-new keystore (**back it up; losing it means you can never update the app**) → release. The
-file lands in `native/android/app/release/app-release.aab`. Or, once a keystore is set up
-in `android/app/build.gradle`:
+**The upload key** (once). Make it outside the repository and keep the `.jks` file and both
+passwords in your password manager and a backup. With Play App Signing, Google holds the key
+that signs what people install; this one only proves an upload is yours, and a lost one can be
+reset through Play support, but not quickly.
+
+```bash
+keytool -genkeypair -v -keystore ~/quota-upload.jks -alias upload -keyalg RSA -keysize 2048 -validity 10000
+```
+
+Then copy `native/android/keystore.properties.example` to `native/android/keystore.properties`
+(git-ignored, as are `*.jks` and `*.keystore`) and fill in the path and passwords. On a build
+server use the environment variables `QUOTA_UPLOAD_STORE_FILE`, `QUOTA_UPLOAD_STORE_PASSWORD`,
+`QUOTA_UPLOAD_KEY_ALIAS` and `QUOTA_UPLOAD_KEY_PASSWORD` instead. With neither, `bundleRelease`
+still builds, unsigned, and Play refuses it.
+
+**Version numbers** need no editing. `versionCode` is the page's `BUILD` number
+(`quota-v208` in `app/index.html`) times ten, so a build from a newer `main` is always
+higher, and `versionName` reads "1.0 (208)". To upload a second time from the same `main`,
+add `-PquotaBuildSuffix=1` (up to 9).
 
 ```bash
 cd native/android && ./gradlew bundleRelease     # app/build/outputs/bundle/release/app-release.aab
 cd native/android && ./gradlew assembleRelease   # an APK, if the Galaxy Store asks for one
+cd native/android && ./gradlew signingReport     # the upload key's SHA-1 and SHA-256
 ```
 
 Enrol in **Play App Signing** when you upload (the default).
+
+**Continue with Google on Android.** Until this is done the Android app offers email only,
+and the iPhone and web apps are unaffected either way. In Google Cloud, in the project that
+holds the iOS client (`751708833406`):
+- Credentials → Create OAuth client ID → **Android**, package `app.hitquota.quota`, and the
+  SHA-1 of the **upload key** (`./gradlew signingReport`). After the first Play upload, make a
+  second Android client with the SHA-1 of Play's **app signing key** (Play Console → Setup →
+  App signing): that is the key on every phone that installs from Play. Neither ID goes in the app.
+- Copy the **Web** client ID, the one already in Supabase → Authentication → Providers →
+  Google → Client IDs, into `GOOGLE_WEB_CLIENT_ID` in `app/index.html`. Supabase must list it
+  (it does if web sign-in with Google works). `test/native.test.mjs` refuses the iOS ID there.
+- Test on a phone with a Google account signed in. If it says the developer console is not set
+  up correctly, the SHA-1 or package doesn't match: `adb logcat | grep GoogleProvider` prints
+  the ones the phone used.
 
 **After the first Play upload**
 10. Fill in `app/.well-known/assetlinks.json`: Play Console → your app → Setup → App signing → "App signing key certificate" → SHA-256 fingerprint. Paste it in place of the placeholder, keeping the colons. If you also sign builds yourself for testing, add your upload key's fingerprint as a second entry in the array (`keytool -list -v -keystore your.keystore`). It's served at `https://app.hitquota.app/.well-known/assetlinks.json`. You only need it if you add app links, or if you publish the PWABuilder/TWA package instead of the Capacitor one.
