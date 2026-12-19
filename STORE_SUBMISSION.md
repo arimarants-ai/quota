@@ -396,6 +396,13 @@ holds the iOS client (`751708833406`):
 
 Then: test the clean install on a phone with `CLIP_HANDOFF` on for the test only, and turn it on in `app/index.html` once the 1.0.1 build is live and the prompt and invite appear.
 
+**Apple and Google sign-in on the web.** Hidden in the browser behind `WEB_OAUTH = false` since v210: 1.0 is email only, and no account has ever come in through either on the web.
+
+5. **Turn `WEB_OAUTH` back on only after both work on a real iPhone.** Set it to `true` in `app/index.html` only after all of these are done:
+   - **Supabase is set up for the web, not just the app.** Authentication → Providers: Apple has a Services ID and its secret key for the web, and Google has a web client ID and secret. In both Apple's and Google's consoles, `https://txvjakpeyfnzigtsvmja.supabase.co/auth/v1/callback` is an allowed return URL. Under Authentication → URL Configuration, `https://app.hitquota.app/` is in Redirect URLs, because the page sends people back to `location.origin + '/'` (`oauth()`).
+   - **Both tested in Safari on a real iPhone, against the live site.** For each of Apple and Google: a new account (username, birthday and terms still asked), an existing account logging back in, and an invite link that ends with the person in the group. Then a cancelled sign-in, which should say so in words.
+   - **Sign in with Apple ships alongside Google, never Google alone.** Switch both on together and test both. On the web, `offers()` shows Apple only on an iPhone, so check there that Apple shows first, above Google.
+
 ---
 
 ## PWABuilder (optional)
