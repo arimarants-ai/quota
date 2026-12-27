@@ -165,3 +165,6 @@ EOF
 psql "$DATABASE_URL" -v ON_ERROR_STOP=1 -q -c "set client_min_messages = warning" -f "$WORK/shim.sql" -f "$WORK/base.sql" -f "$WORK/v6.sql" >/dev/null
 psql "$DATABASE_URL" -v ON_ERROR_STOP=1 -q -f test/policies.test.sql
 psql "$DATABASE_URL" -v ON_ERROR_STOP=1 -q -v v60="$WORK/v60.sql" -v v61="$WORK/v61.sql" -v v62="$WORK/v62.sql" -v v63="$WORK/v63.sql" -v v64="$WORK/v64.sql" -v v69="$WORK/v69.sql" -f test/schema.test.sql
+# The day streak, against the same cases the app is held to (test/streak-cases.json).
+node test/streak-cases.mjs > "$WORK/streaks.sql"
+psql "$DATABASE_URL" -v ON_ERROR_STOP=1 -q -f "$WORK/streaks.sql"

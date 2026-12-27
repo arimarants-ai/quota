@@ -73,6 +73,8 @@ jobs:
       - run: node --experimental-strip-types supabase/functions/liveactivity/message.test.ts
       - run: node --experimental-strip-types supabase/functions/wheelday/message.test.ts
       - run: node --experimental-strip-types supabase/functions/welcome/message.test.ts
+      # The functions that push, run whole as deployed, with the database refusing now and then.
+      - run: node --experimental-strip-types supabase/functions/wheelday/index.test.ts
       - run: node --experimental-strip-types supabase/functions/wheelday/sweep.test.ts
 
       # Who may sign what on R2: the storage policies, moved into the media function.

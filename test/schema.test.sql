@@ -2328,7 +2328,9 @@ begin
   if public.day_streak(nt, '2026-11-12') <> 11 then raise exception 'nt should be on 11, got %', public.day_streak(nt, '2026-11-12'); end if;
   if public.day_streak(nt, '2026-11-04') <> 3 then raise exception 'on the 4th, 3 before it, got %', public.day_streak(nt, '2026-11-04'); end if;
   if public.day_streak(nb, '2026-11-07') <> 2 then raise exception 'a second miss in a month ends it: nb should be on 2, got %', public.day_streak(nb, '2026-11-07'); end if;
-  if public.day_streak(nb, '2026-11-01') <> 0 then raise exception 'nothing before the first post is a streak of 0'; end if;
+  if public.day_streak(nb, '2026-10-31') <> 0 then raise exception 'nothing before the first post is a streak of 0'; end if;
+  -- A day that is done counts from that moment, the way the number in the app does (v73).
+  if public.day_streak(nb, '2026-11-01') <> 1 then raise exception 'the first day done is a streak of 1, got %', public.day_streak(nb, '2026-11-01'); end if;
 
   -- At an hour that is not the night hour, no night one.
   at := ('2026-11-12'::timestamp + make_interval(hours => 41 - public.night_hour(nt, '2026-11-12'))) at time zone 'UTC';
@@ -2430,3 +2432,82 @@ do $$ begin
   end if;
 end $$;
 \echo PASS: notifications follow whoever is signed in on the phone
+
+-- ---- v73: who still owes something, for the nudge in a push. Saturday 12 December 2026, noon UTC.
+reset role;
+insert into auth.users (id) select ('73100000-0000-0000-0000-00000000000' || i)::uuid from generate_series(1, 4) i;
+insert into public.profiles (id, username, tz) values
+  ('73100000-0000-0000-0000-000000000001', 'v73o1', 'UTC'), ('73100000-0000-0000-0000-000000000002', 'v73o2', 'UTC'),
+  ('73100000-0000-0000-0000-000000000003', 'v73o3', 'Pacific/Auckland'), ('73100000-0000-0000-0000-000000000004', 'v73o4', null);
+insert into public.groups (id, name, quotas, schedule, active_days, per_week) overriding system value values
+  (73101, 'd', '[{"metric":"reps","target":10}]', 'daily', '{0,1,2,3,4,5,6}', null),
+  (73102, 's', '[{"metric":"reps","target":10}]', 'days', '{1,2,3,4,5}', null),
+  (73103, 'w', '[{"metric":"reps","target":10}]', 'weekly', '{0,1,2,3,4,5,6}', 2),
+  (73104, 'm', '[{"metric":"reps","target":100}]', 'monthly', '{0,1,2,3,4,5,6}', null),
+  (73105, 'y', '[{"metric":"reps","target":100}]', 'yearly', '{0,1,2,3,4,5,6}', null);
+insert into public.group_members (group_id, user_id) select g, ('73100000-0000-0000-0000-00000000000' || i)::uuid
+  from generate_series(73101, 73105) g, generate_series(1, 4) i;
+insert into public.posts (group_id, user_id, metric, amount, video_path, day) values
+  -- daily: 1 done, 2 short, 3 done on the 12th but already on the 13th in Auckland, 4 nothing
+  (73101, '73100000-0000-0000-0000-000000000001', 'reps', 10, 'x', '2026-12-12'),
+  (73101, '73100000-0000-0000-0000-000000000002', 'reps', 9, 'x', '2026-12-12'),
+  (73101, '73100000-0000-0000-0000-000000000003', 'reps', 10, 'x', '2026-12-12'),
+  -- two days a week: 1 made it, 2 has one and not today, 3 (the 13th) one of them today, 4 today only
+  (73103, '73100000-0000-0000-0000-000000000001', 'reps', 10, 'x', '2026-12-08'),
+  (73103, '73100000-0000-0000-0000-000000000001', 'reps', 10, 'x', '2026-12-09'),
+  (73103, '73100000-0000-0000-0000-000000000002', 'reps', 10, 'x', '2026-12-08'),
+  (73103, '73100000-0000-0000-0000-000000000003', 'reps', 10, 'x', '2026-12-13'),
+  (73103, '73100000-0000-0000-0000-000000000004', 'reps', 10, 'x', '2026-12-12'),
+  -- a month and a year: 1 has the total, over days; 2 does not; 3 made last month's only
+  (73104, '73100000-0000-0000-0000-000000000001', 'reps', 60, 'x', '2026-12-02'),
+  (73104, '73100000-0000-0000-0000-000000000001', 'reps', 40, 'x', '2026-12-05'),
+  (73104, '73100000-0000-0000-0000-000000000002', 'reps', 60, 'x', '2026-12-05'),
+  (73104, '73100000-0000-0000-0000-000000000003', 'reps', 100, 'x', '2026-11-05'),
+  (73105, '73100000-0000-0000-0000-000000000001', 'reps', 100, 'x', '2026-02-05'),
+  (73105, '73100000-0000-0000-0000-000000000003', 'reps', 100, 'x', '2025-12-31');
+do $$
+declare got text; r record;
+begin
+  for r in select * from (values (73101, '2,3,4', 'a day'), (73102, '', 'set days, on a day off'), (73103, '2', 'a week'),
+                                 (73104, '2,3,4', 'a month'), (73105, '2,3,4', 'a year')) v(g, want, what) loop
+    select coalesce(string_agg(right(user_id::text, 1), ',' order by user_id), '') into got from public.group_owing(r.g, '2026-12-12 12:00Z');
+    if got <> r.want then raise exception 'who still owes %: wanted (%), got (%)', r.what, r.want, got; end if;
+  end loop;
+end $$;
+-- One Apple token for everybody, until it is old or the key changes; and only the functions can ask.
+do $$
+declare a text; b text;
+begin
+  select token into a from public.share_push_token('K1', 'first');
+  select token into b from public.share_push_token('K1', 'second');
+  if a <> 'first' or b <> 'first' then raise exception 'a second instance should be given the token in use, got % and %', a, b; end if;
+  update private.push_token set made_at = now() - interval '46 minutes';
+  if (select token from public.share_push_token('K1', 'third')) <> 'third' then raise exception 'an old token was kept'; end if;
+  if (select made_at from public.share_push_token('K1', 'fourth')) < now() - interval '1 minute' then raise exception 'a new token kept the old one''s age'; end if;
+  if (select token from public.share_push_token('K2', 'fifth')) <> 'fifth' then raise exception 'another key''s token was handed out'; end if;
+  delete from private.push_token;
+  if has_function_privilege('authenticated', 'public.share_push_token(text, text)', 'execute') or has_function_privilege('anon', 'public.share_push_token(text, text)', 'execute')
+     or has_function_privilege('authenticated', 'public.group_owing(bigint, timestamptz)', 'execute') then raise exception 'v73''s functions are the servers'' only'; end if;
+end $$;
+\echo PASS: who a push nudges, and one Apple token for every function
+-- Words that go out once: the same client_id from the same person is refused, null never is,
+-- and an edit cannot change it.
+insert into public.messages (group_id, user_id, body, client_id) values (73101, '73100000-0000-0000-0000-000000000001', 'once', '73200000-0000-4000-8000-000000000001');
+insert into public.messages (group_id, user_id, body, client_id) values (73101, '73100000-0000-0000-0000-000000000002', 'once', '73200000-0000-4000-8000-000000000001');
+insert into public.messages (group_id, user_id, body) values (73101, '73100000-0000-0000-0000-000000000001', 'old app'), (73101, '73100000-0000-0000-0000-000000000001', 'old app');
+do $$
+declare p bigint := (select min(id) from public.posts where group_id = 73101);
+begin
+  begin
+    insert into public.messages (group_id, user_id, body, client_id) values (73101, '73100000-0000-0000-0000-000000000001', 'once', '73200000-0000-4000-8000-000000000001');
+    raise exception 'a message went in twice';
+  exception when unique_violation then null; end;
+  insert into public.comments (post_id, user_id, body, client_id) values (p, '73100000-0000-0000-0000-000000000001', 'once', '73200000-0000-4000-8000-000000000001');
+  begin
+    insert into public.comments (post_id, user_id, body, client_id) values (p, '73100000-0000-0000-0000-000000000001', 'once', '73200000-0000-4000-8000-000000000001');
+    raise exception 'a comment went in twice';
+  exception when unique_violation then null; end;
+  update public.messages set body = 'edited', client_id = null where client_id is not null and user_id = '73100000-0000-0000-0000-000000000001';
+  if not exists (select 1 from public.messages where body = 'edited' and edited_at is not null and client_id = '73200000-0000-4000-8000-000000000001') then raise exception 'an edit changed the id a message was sent under'; end if;
+end $$;
+\echo PASS: a message or a comment sent twice goes in once

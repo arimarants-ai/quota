@@ -6020,3 +6020,226 @@ begin
 end $$;
 revoke all on function public.release_push(text) from public, anon;
 grant execute on function public.release_push(text) to authenticated;
+
+-- ============================================================
+-- v73 (one answer for the day streak, whose turn it is, words sent once): safe to run on an
+-- existing project, and safe to run twice. Nothing stored changes. Run it before the app
+-- that goes with it, then redeploy notify, wheelday, liveactivity and moderation; until they
+-- are, and on a phone still running an older copy of the app, everything works as it did.
+--
+-- day_streak (v71) was the server's nearest reading of the number at the top of the app. It
+-- is now the same number: the same rules as overallRun in index.html, kept to them by the
+-- same cases (test/streak-cases.json, run against both). What that changes from v71: today
+-- counts once it is done; a pass belongs to each group rather than to the person; a day
+-- posted towards a week counts; a goal done on a group's day off does not; nothing counts
+-- from before somebody joined; a wheel that breaks the streak breaks it here too; and a
+-- day that would be a miss is a rest day when a set-days or weekly group's own streak was
+-- already going and came through that day unbroken.
+-- ============================================================
+
+-- Whether a wheel set to break the streak broke it on this day: the day its cycle closed,
+-- with no spin, or a challenge not done on enough days (brokeStreak in index.html).
+create or replace function public.wheel_broke(p_group bigint, p_user uuid, p_day date, p_today date) returns boolean
+language sql stable set search_path = public as $$
+  select p_day < p_today and exists (
+    select 1
+      from public.wheels w
+      join public.groups g on g.id = w.group_id
+      left join public.spins sp on sp.wheel_id = w.id and sp.user_id = p_user and sp.cycle = public.wheel_cycle(w, p_day)
+     where w.group_id = p_group and w.active and w.breaks_streak and p_day >= w.starts_on
+       and w.starts_on + ((public.wheel_cycle(w, p_day) + 1) * w.every_days - 1) = p_day
+       and (sp.id is null or (not sp.sat_out and public.challenge_required(sp.id) > (
+         -- The days whose posts with this very challenge met the day's quota on their own.
+         select count(*) from generate_series(p_day - w.every_days + 1, p_day, interval '1 day') d
+          where jsonb_array_length(coalesce(g.quotas, '[]'::jsonb)) > 0
+            and not exists (
+              select 1 from jsonb_array_elements(g.quotas) q
+               where coalesce((
+                       select sum(public.post_counted(po.id, po.amount)) from public.posts po
+                        where po.group_id = g.id and po.user_id = p_user and po.spin_id = sp.id and po.day = d::date
+                          and po.metric = q->>'metric' and po.removed_at is null
+                          and po.challenge = coalesce(nullif(sp.challenge_override, ''),
+                                (select nullif(r->>'value', public.borrow_slice()) from jsonb_array_elements(sp.results) r
+                                  where r->>'kind' = 'challenge' limit 1), '')), 0)
+                     < case when g.schedule in ('monthly', 'yearly') then 1 else (q->>'target')::numeric end)))));
+$$;
+revoke all on function public.wheel_broke(bigint, uuid, date, date) from public, anon, authenticated;
+
+create or replace function public.day_streak(p_user uuid, p_today date) returns int
+language plpgsql stable set search_path = public as $$
+declare
+  first_day date; z int; i int; d date; g record; zone text;
+  posted date[]; good date[]; covered date[]; made date[]; months text[];
+  is_good boolean[]; is_covered boolean[]; is_due boolean[]; is_going boolean[];
+  going boolean; due boolean; wk date; n int := 0; kept int := 0;
+begin
+  select case when p.tz in (select name from pg_timezone_names) then p.tz else 'UTC' end into zone
+    from public.profiles p where p.id = p_user;
+  -- Nothing counts before the first day anything was posted, so that is as far back as it looks.
+  select min(po.day) into first_day from public.posts po
+    join public.group_members gm on gm.group_id = po.group_id and gm.user_id = p_user
+   where po.user_id = p_user and po.day <= p_today and po.removed_at is null;
+  if first_day is null then return 0; end if;
+  z := p_today - first_day + 1;
+  is_good := array_fill(false, array[z]); is_covered := is_good; is_due := is_good; is_going := is_good;
+
+  for g in
+    select gr.id, gr.quotas, gr.schedule in ('daily', 'days') as by_day, gr.schedule, gr.per_week,
+           case when gr.schedule = 'days' and array_length(gr.active_days, 1) > 0 then gr.active_days end as on_days,
+           (coalesce(gm.joined_at, gr.created_at) at time zone coalesce(zone, 'UTC'))::date as start
+      from public.group_members gm join public.groups gr on gr.id = gm.group_id
+     where gm.user_id = p_user
+  loop
+    -- The days anything was posted that the group did not throw out whole.
+    select coalesce(array_agg(distinct po.day), '{}') into posted from public.posts po
+     where po.group_id = g.id and po.user_id = p_user and po.removed_at is null
+       and not exists (select 1 from public.flags f where f.post_id = po.id and f.outcome = 'upheld' and f.amount is null);
+    good := posted; covered := '{}'; made := '{}';
+    if g.by_day or g.schedule = 'weekly' then
+      -- The days the day's quota was met.
+      select coalesce(array_agg(x), '{}') into made from unnest(posted) x
+       where not exists (select 1 from jsonb_array_elements(g.quotas) q
+                          where public.done_between(g.id, p_user, q->>'metric', x, x) < (q->>'target')::numeric);
+    end if;
+    if g.by_day then
+      select coalesce(array_agg(x), '{}') into good from unnest(made) x where not public.wheel_broke(g.id, p_user, x, p_today);
+      -- This group's own pass: the first day of each month it was due and not done.
+      months := '{}';
+      for i in greatest(coalesce(g.start + 1 - p_today, -400), -400) .. -1 loop
+        d := p_today + i;
+        continue when g.on_days is not null and not (extract(dow from d)::int = any (g.on_days));
+        continue when d = any (good) or to_char(d, 'YYYY-MM') = any (months);
+        months := months || to_char(d, 'YYYY-MM'); covered := covered || d;
+      end loop;
+    end if;
+
+    going := false;
+    for i in 1 .. z loop
+      d := first_day + i - 1;
+      continue when d < g.start;
+      if g.on_days is not null and not (extract(dow from d)::int = any (g.on_days)) then
+        if going then is_going[i] := true; end if;      -- its day off, with its streak going
+        continue;
+      end if;
+      if d = any (good) then is_good[i] := true; going := true; continue; end if;
+      continue when d = g.start;                         -- the day they joined counts only if they did it
+      if g.by_day then
+        if d = any (covered) then is_covered[i] := true; else is_due[i] := true; going := false; end if;
+      elsif g.schedule = 'weekly' then
+        wk := public.period_start('weekly', d);
+        n := (select count(*) from unnest(made) x where x between wk and d);
+        due := coalesce(g.per_week, 3) - n > 0 and wk + 7 - d <= coalesce(g.per_week, 3) - n;
+        if due then
+          if d < p_today then is_due[i] := true; end if;
+        elsif not is_good[i] and not is_going[i]
+          and not exists (select 1 from generate_series(wk, d, interval '1 day') e where public.wheel_broke(g.id, p_user, e::date, p_today))
+          and (n >= coalesce(g.per_week, 3)
+            or ((g.start is null or g.start < wk)
+                and (select count(*) from unnest(made) x where x between wk - 7 and wk - 1) >= coalesce(g.per_week, 3)
+                and not exists (select 1 from generate_series(wk - 7, wk - 1, interval '1 day') e where public.wheel_broke(g.id, p_user, e::date, p_today))))
+        then is_going[i] := true;
+        end if;
+      elsif d < p_today and d = public.period_end(g.schedule, d) then
+        -- A month or a year is missed on its last day, unless it was made before it.
+        if exists (select 1 from jsonb_array_elements(g.quotas) q
+                    where public.done_between(g.id, p_user, q->>'metric', public.period_start(g.schedule, d), d - 1) < (q->>'target')::numeric)
+        then is_due[i] := true; end if;
+      end if;
+    end loop;
+  end loop;
+
+  -- Back from today, or from yesterday while today is still going. A covered day only
+  -- carries a run, so the count stops at the earliest day that was done.
+  n := 0;
+  for i in reverse z .. 1 loop
+    continue when i = z and not is_good[i];
+    if is_good[i] then n := n + 1; kept := n;
+    elsif is_covered[i] then n := n + 1;
+    elsif is_due[i] and not is_going[i] then exit;
+    end if;
+  end loop;
+  return kept;
+end $$;
+revoke all on function public.day_streak(uuid, date) from public, anon, authenticated;
+
+-- Who in a group still owes something there today, each on their own clock: what a push
+-- about somebody else's post asks before it says "your turn". On a day group's day off
+-- nobody does, and nor does anybody whose day, week, month or year is already in. A week
+-- still short is owed on any day that is not in yet.
+create or replace function public.group_owing(p_group bigint, p_now timestamptz default now())
+returns table (user_id uuid) language sql stable set search_path = public as $$
+  select x.user_id from (
+    select gm.user_id, g.schedule, g.quotas, coalesce(g.per_week, 3) as per_week,
+           case when g.schedule = 'days' then public.goal_due(g.id, gm.user_id, t.d) else true end as asked,
+           t.d, public.period_start(case when g.schedule in ('monthly', 'yearly') then g.schedule end, t.d) as since
+      from public.group_members gm
+      join public.groups g on g.id = gm.group_id
+      join public.profiles p on p.id = gm.user_id
+      cross join lateral (select (p_now at time zone case when p.tz in (select name from pg_timezone_names) then p.tz else 'UTC' end)::date as d) t
+     where gm.group_id = p_group) x
+   where x.asked
+     and exists (select 1 from jsonb_array_elements(coalesce(x.quotas, '[]'::jsonb)) q
+                  where public.done_between(p_group, x.user_id, q->>'metric', x.since, x.d) < (q->>'target')::numeric)
+     and (x.schedule <> 'weekly' or public.week_hits_before(p_group, x.user_id, x.d) < x.per_week);
+$$;
+revoke all on function public.group_owing(bigint, timestamptz) from public, anon, authenticated;
+grant execute on function public.group_owing(bigint, timestamptz) to service_role;
+
+-- One Apple provider token for every instance of every function that sends. Apple refuses a
+-- sender that changes its token more than once in 20 minutes (429
+-- TooManyProviderTokenUpdates), and each cold start used to bring one of its own. A function
+-- offers the one it just made and is handed the one in use: its own, only when there was
+-- none, the one there is 45 minutes old, or the key has been changed. The token is good for
+-- an hour and signs nothing but pushes; only the functions can ask for it.
+create table if not exists private.push_token (
+  one boolean primary key default true check (one),
+  kid text not null, token text not null, made_at timestamptz not null default now()
+);
+revoke all on private.push_token from public, anon, authenticated;
+create or replace function public.share_push_token(p_kid text, p_token text)
+returns table (token text, made_at timestamptz) language sql security definer set search_path = '' as $$
+  insert into private.push_token as t (one, kid, token, made_at) values (true, p_kid, p_token, now())
+  on conflict (one) do update set
+    token   = case when t.kid = excluded.kid and t.made_at > now() - interval '45 minutes' then t.token else excluded.token end,
+    made_at = case when t.kid = excluded.kid and t.made_at > now() - interval '45 minutes' then t.made_at else excluded.made_at end,
+    kid     = excluded.kid
+  returning t.token, t.made_at;
+$$;
+revoke all on function public.share_push_token(text, text) from public, anon, authenticated;
+grant execute on function public.share_push_token(text, text) to service_role;
+
+-- Words that go out once. The phone gives every comment and message an id of its own before
+-- it sends it, and tries again under the same one, so a message whose answer was lost on the
+-- way back cannot be posted twice: the second is refused, and the refusal says the first is
+-- here. Older copies of the app send none, and nothing changes for them.
+alter table public.comments add column if not exists client_id uuid;
+alter table public.messages add column if not exists client_id uuid;
+create unique index if not exists comments_sent_once on public.comments (user_id, client_id) where client_id is not null;
+create unique index if not exists messages_sent_once on public.messages (user_id, client_id) where client_id is not null;
+
+create or replace function public.words_edit_guard() returns trigger
+language plpgsql security definer set search_path = public as $$
+begin
+  -- Nothing about where it was said, by whom or when can change.
+  new.id := old.id; new.user_id := old.user_id; new.created_at := old.created_at; new.client_id := old.client_id;
+  if tg_table_name = 'comments' then
+    new.post_id := old.post_id;
+  else
+    new.group_id := old.group_id; new.a := old.a; new.b := old.b;
+  end if;
+  -- The one other change: a reply lets go of what it answered when that is deleted, which
+  -- the database does itself through the foreign key.
+  new.reply_to := case when new.reply_to is null then null else old.reply_to end;
+  if new.body is distinct from old.body then
+    if old.created_at < now() - interval '15 minutes' then
+      raise exception 'too late to edit' using errcode = 'P0001', hint = 'edits close 15 minutes after sending';
+    end if;
+    new.edited_at := now();
+  else
+    new.edited_at := old.edited_at;
+  end if;
+  return new;
+end $$;
+
+-- The API reads the new columns from now on.
+notify pgrst, 'reload schema';

@@ -1,0 +1,156 @@
+// Run: node --experimental-strip-types supabase/functions/wheelday/index.test.ts
+//
+// The three functions that push, run whole: bundled.ts, exactly as deployed, against a
+// stand-in for Supabase and Apple. What is checked is what was lost for weeks: a database
+// call refused for a moment used to take the function down after the other one had already
+// claimed its reminders.
+import { mkdtempSync, readFileSync, writeFileSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { pathToFileURL } from 'node:url';
+
+let n = 0;
+const ok = (cond: unknown, msg: string, saw: unknown = '') => {
+  if (!cond) throw new Error(`FAIL ${msg}\n  saw: ${typeof saw === 'string' ? saw : JSON.stringify(saw)}`);
+  console.log('  ok  ' + msg); n++;
+};
+const b64u = (b: ArrayBuffer) => Buffer.from(b).toString('base64');
+const ec = await crypto.subtle.generateKey({ name: 'ECDSA', namedCurve: 'P-256' }, true, ['sign', 'verify']) as CryptoKeyPair;
+const pem = `-----BEGIN PRIVATE KEY-----\n${b64u(await crypto.subtle.exportKey('pkcs8', ec.privateKey))}\n-----END PRIVATE KEY-----`;
+const env: Record<string, string> = { SUPABASE_URL: 'https://db.test', SUPABASE_SERVICE_ROLE_KEY: 'svc', HOOK_SECRET: 'shh',
+  APNS_KEY: pem, APNS_KEY_ID: 'K', APNS_TEAM_ID: 'T', VAPID_PUBLIC_KEY: 'x', VAPID_PRIVATE_KEY: 'x' };
+
+let handler: (r: Request) => Promise<Response>;
+(globalThis as any).Deno = { env: { get: (k: string) => env[k] }, serve: (h: typeof handler) => { handler = h; } };
+
+type Call = { url: string; body: any; auth: string };
+let calls: Call[] = [], logged: string[] = [];
+let db: (path: string, body: any, nth: number) => [number, unknown] = () => [200, []];
+let apple: () => [number, unknown] = () => [200, {}];
+const seen = new Map<string, number>();
+(globalThis as any).fetch = async (url: string, init: any = {}) => {
+  const body = typeof init.body === 'string' && init.body ? JSON.parse(init.body) : null;
+  calls.push({ url, body, auth: init.headers?.authorization ?? '' });
+  if (url.startsWith('https://api.')) { const [s, b] = apple(); return new Response(JSON.stringify(b), { status: s }); }
+  const path = url.replace('https://db.test/rest/v1/', ''), k = path.split('?')[0], nth = (seen.get(k) ?? 0) + 1;
+  seen.set(k, nth);
+  const [s, b] = db(path, body, nth);
+  return new Response(s === 204 ? null : JSON.stringify(b), { status: s });
+};
+console.error = (...a: unknown[]) => { logged.push(a.map(x => typeof x === 'string' ? x : JSON.stringify(x)).join(' ')); };
+// The waits between tries are real ones in the function; here they only have to be in order.
+const waits: number[] = [], realTimeout = setTimeout;
+(globalThis as any).setTimeout = (f: () => void, ms: number) => { waits.push(ms); return realTimeout(f, 0); };
+
+const dir = mkdtempSync(join(tmpdir(), 'quota-fn-'));
+// A fresh copy each time, which is what a cold start is.
+let copy = 0;
+const load = async (name: string) => {
+  const src = readFileSync(new URL(`../${name}/bundled.ts`, import.meta.url), 'utf8')
+    .replace(/^import \{ AwsClient \}.*$/m, 'class AwsClient { constructor(_: any) {} async sign(): Promise<any> {} async fetch(): Promise<any> { return new Response("", { status: 204 }); } }');
+  const f = join(dir, `${name}-${++copy}.ts`);
+  writeFileSync(f, src);
+  await import(pathToFileURL(f).href);
+};
+const run = async (body: unknown = {}) => {
+  calls = []; logged = []; seen.clear(); waits.length = 0;
+  const res = await handler(new Request('https://fn.test/', { method: 'POST', headers: { 'x-hook-secret': 'shh' }, body: JSON.stringify(body) }));
+  const text = await res.text();
+  try { return { status: res.status, body: JSON.parse(text) }; } catch { return { status: res.status, body: text as any }; }
+};
+const EARLY: [number, unknown] = [401, { code: 'PGRST303', details: null, hint: null, message: 'JWT issued at future' }];
+const pushes = () => calls.filter(c => c.url.startsWith('https://api.push.apple.com')).map(c => ({ to: c.url.split('/').at(-1), ...c.body.aps?.alert }));
+
+try {
+  const DUE = [{ user_id: 'a', wheel_name: 'Legs', group_name: 'Mornings' }];
+  const NOTICE = [{ user_id: 'b', kind: 'open', hours: 9, group_name: 'Mornings', others: 0, mates: 2, line: '10 pushups', done: 0, needs: 0 }];
+  const phones = (path: string) => [...path.matchAll(/user_id=in\.\(([^)]*)\)/g)].flatMap(m => m[1].split(',')).filter(Boolean)
+    .map(u => ({ user_id: u, endpoint: `apns:phone-${u}`, p256dh: '', auth: '' }));
+  const base = (path: string, over: Record<string, (nth: number) => [number, unknown]>) => (p: string, _b: any, nth: number): [number, unknown] => {
+    const k = p.split('?')[0];
+    if (over[k]) return over[k](nth);
+    if (k === 'push_subscriptions') return [200, phones(p)];
+    if (k === 'rpc/wheel_due_now') return [200, DUE];
+    if (k === 'rpc/day_notices_now') return [200, NOTICE];
+    return [200, []];
+  };
+
+  await load('wheelday');
+  db = base('', { 'rpc/wheel_due_now': k => k < 3 ? EARLY : [200, DUE] });
+  let r = await run();
+  ok(r.status === 200 && pushes().map(p => p.to).sort().join() === 'phone-a,phone-b', 'a token from the future is asked again, and both reminders go out', { r, p: pushes() });
+  ok(waits.length === 2 && waits[0] < waits[1], '  after a short wait, then a longer one', waits);
+
+  db = base('', { 'rpc/wheel_due_now': () => EARLY });
+  r = await run();
+  ok(seen.get('rpc/wheel_due_now') === 5, 'it gives up after four more tries', seen.get('rpc/wheel_due_now'));
+  ok(r.status === 200 && pushes().map(p => p.to).join() === 'phone-b', '  and the other reminders, already claimed, still go out', { r, p: pushes() });
+  ok(logged.some(l => /wheel_due_now failed/.test(l)) && r.body.failed.join() === 'wheel_due_now', '  and it says so in the log', logged);
+
+  db = base('', { 'rpc/day_notices_now': () => [500, { code: '57014', message: 'statement timeout' }] });
+  r = await run();
+  ok(!seen.has('rpc/notices_due_now') && pushes().map(p => p.to).join() === 'phone-a', 'a day_notices_now that failed is not asked again in the old words', [...seen]);
+  ok(logged.some(l => /day_notices_now failed/.test(l)), '  and is logged', logged);
+  db = base('', { 'rpc/day_notices_now': () => [404, { code: 'PGRST202', message: 'Could not find the function' }], 'rpc/notices_due_now': () => [200, NOTICE] });
+  r = await run();
+  ok(pushes().length === 2 && !r.body.failed.length, '  but one that does not exist falls back to notices_due_now', r);
+  db = base('', { push_subscriptions: k => k === 1 ? [500, { message: 'no' }] : [200, phones('user_id=in.(b)')] });
+  r = await run();
+  ok(r.status === 200 && pushes().map(p => p.to).join() === 'phone-b', 'one kind that cannot be sent does not stop the next', { r, p: pushes() });
+  db = base('', { 'rpc/wheel_due_now': () => [401, { code: 'PGRST301', message: 'JWT expired' }] });
+  await run();
+  ok(seen.get('rpc/wheel_due_now') === 1, 'any other 401 is not worth asking again');
+
+  // ---- the lock screen card, and Apple's token
+  const card = { activity_id: 'c1', token: 'tok-secret-1', event: 'update', stage: 3, state: { streak: 4 }, deadline: new Date(Date.now() + 36e5).toISOString() };
+  let shared: { token: string; made_at: string } | null = null;
+  const cards = (p: string, b: any): [number, unknown] => p === 'rpc/live_activity_due' ? [200, [card]]
+    : p === 'rpc/share_push_token' ? [200, [shared ??= { token: b.p_token, made_at: new Date().toISOString() }]] : [200, []];
+  db = cards; apple = () => [200, {}];
+  await load('liveactivity'); await run();
+  const first = calls.find(c => c.url.startsWith('https://api.push'))!.auth;
+  await load('liveactivity'); await run();                         // another instance, from cold
+  const second = calls.find(c => c.url.startsWith('https://api.push'))!.auth;
+  ok(first === second && first === `bearer ${shared!.token}`, 'two instances of a function use one Apple token');
+  await run();
+  ok(!seen.has('rpc/share_push_token'), '  and a warm one does not ask for it again');
+  apple = () => [429, { reason: 'TooManyProviderTokenUpdates' }];
+  await run();
+  ok(logged.some(l => /429/.test(l) && /TooManyProviderTokenUpdates/.test(l)), "a 429 is logged with Apple's own reason", logged);
+  ok(!logged.some(l => l.includes('tok-secret') || l.includes(shared!.token)), '  and never with a token in it', logged);
+  db = (p, b) => p === 'rpc/share_push_token' ? [404, { code: 'PGRST202', message: 'no such function' }] : cards(p, b);
+  apple = () => [200, {}];
+  await load('liveactivity'); r = await run();
+  ok(r.body.updated === 1, '  and with nowhere to share one, it uses its own', r);
+  db = (p, b, k) => p === 'rpc/live_activity_due' && k === 1 ? EARLY : cards(p, b);
+  r = await run();
+  ok(r.body.updated === 1, 'the card asks again after a token from the future too', r);
+
+  // ---- a post: the nudge is only for somebody who still owes something
+  await load('notify');
+  const people = [{ user_id: 'owes' }, { user_id: 'done' }];
+  const post = (owing: () => [number, unknown]) => (p: string): [number, unknown] => {
+    const k = p.split('?')[0];
+    if (k === 'groups') return [200, [{ id: 1, name: 'Mornings', schedule: 'daily', quotas: [{ metric: 'pushups', target: 50 }] }]];
+    if (k === 'profiles') return [200, [{ username: 'sam', display_name: 'Sam' }]];
+    if (k === 'group_members') return [200, people];
+    if (k === 'posts') return [200, [{ metric: 'pushups', amount: 20 }]];
+    if (k === 'rpc/group_owing') return owing();
+    if (k === 'rpc/share_push_token') return [200, [shared]];
+    if (k === 'push_subscriptions') return [200, phones(p)];
+    return [200, []];
+  };
+  const record = { id: 3, group_id: 1, user_id: 'sam', metric: 'pushups', amount: 20, day: '2026-12-20' };
+  db = post(() => [200, [{ user_id: 'owes' }, { user_id: 'muted' }]]);
+  await run({ kind: 'post', record });
+  const said = () => Object.fromEntries(pushes().map(p => [p.to, p.body]));
+  ok(/then post yours/.test(said()['phone-owes']) && /Go watch it 👀$/.test(said()['phone-done']), 'somebody done gets the news without "post yours"', said());
+  ok(Object.keys(said()).length === 2, '  and nobody who muted the group is brought back in by owing', said());
+  db = post(() => [500, { message: 'down' }]);
+  await run({ kind: 'post', record });
+  ok(Object.values(said()).length === 2 && !Object.values(said()).some(b => /yours/.test(b as string)), 'not knowing who owes, nobody is nudged, and everybody still hears', said());
+  db = (p, b, k) => p.startsWith('groups') && k === 1 ? EARLY : post(() => [200, [{ user_id: 'owes' }]])(p);
+  await run({ kind: 'post', record });
+  ok(Object.values(said()).length === 2, 'a post is told about even when the first read is refused as too early', said());
+} finally { rmSync(dir, { recursive: true, force: true }); }
+console.log(`\nPASS: ${n} checks, the functions that push, run as deployed`);

@@ -5,21 +5,18 @@
 // public.live_activity_due() decides what each card gets and claims it as it returns it, so
 // an overlapping run or a retried call cannot push the same stage twice. This only sends,
 // and lets a card go when Apple says its token is gone. No token is ever logged or returned.
-import { sameSecret, sendLiveActivity } from '../notify/push.ts';
+import { restWith } from '../notify/rest.ts';
+import { sameSecret, sendLiveActivity, shareApnsToken } from '../notify/push.ts';
 import { cardPayload, type CardRow } from './message.ts';
 
 const SUPABASE_URL = Deno.env.get('SUPABASE_URL')!;
 const SERVICE_KEY = Deno.env.get('SUPABASE_SERVICE_ROLE_KEY')!;
 const HOOK_SECRET = Deno.env.get('HOOK_SECRET')!;
 
-const rest = async (path: string, init: RequestInit = {}) => {
-  const res = await fetch(`${SUPABASE_URL}/rest/v1/${path}`, {
-    ...init,
-    headers: { apikey: SERVICE_KEY, Authorization: `Bearer ${SERVICE_KEY}`, 'Content-Type': 'application/json', ...init.headers },
-  });
-  if (!res.ok) throw new Error(`${path} -> ${res.status} ${await res.text()}`);
-  return res.status === 204 ? null : res.json();
-};
+const rest = restWith(SUPABASE_URL, SERVICE_KEY);
+// Apple counts how often a sender changes its provider token, and every cold start here used
+// to mint one of its own. One is kept in the database and every instance uses it (v73).
+shareApnsToken((token, kid) => rest('rpc/share_push_token', { method: 'POST', body: JSON.stringify({ p_kid: kid, p_token: token }) }));
 
 Deno.serve(async (req) => {
   // The cron job is the only caller.

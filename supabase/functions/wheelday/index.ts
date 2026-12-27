@@ -5,7 +5,8 @@
 // this once an hour and public.wheel_due_now() works out whose morning it is. That
 // function also claims each reminder as it returns it, so an overlapping run or a retried
 // call cannot wake the same person twice for the same spin.
-import { sameSecret, send, type Subscription } from '../notify/push.ts';
+import { restWith } from '../notify/rest.ts';
+import { sameSecret, send, shareApnsToken, type Subscription } from '../notify/push.ts';
 
 const SUPABASE_URL = Deno.env.get('SUPABASE_URL')!;
 const SERVICE_KEY = Deno.env.get('SUPABASE_SERVICE_ROLE_KEY')!;
@@ -18,16 +19,13 @@ const SITE_URL = Deno.env.get('SITE_URL') ?? 'https://app.hitquota.app';
 // to ring is not worth a query an hour.
 const OWNER_USER_ID = Deno.env.get('OWNER_USER_ID') ?? '';
 
-const rest = async (path: string, init: RequestInit = {}) => {
-  const res = await fetch(`${SUPABASE_URL}/rest/v1/${path}`, {
-    ...init,
-    headers: { apikey: SERVICE_KEY, Authorization: `Bearer ${SERVICE_KEY}`, 'Content-Type': 'application/json', ...init.headers },
-  });
-  if (!res.ok) throw new Error(`${path} -> ${res.status} ${await res.text()}`);
-  return res.status === 204 ? null : res.json();
-};
+const rest = restWith(SUPABASE_URL, SERVICE_KEY);
+// Apple counts how often a sender changes its provider token, and every cold start here used
+// to mint one of its own. One is kept in the database and every instance uses it (v73).
+shareApnsToken((token, kid) => rest('rpc/share_push_token', { method: 'POST', body: JSON.stringify({ p_kid: kid, p_token: token }) }));
 
-import { NOTICE_META, SPIN_TITLE, noticeFor, remindersFor, today, type Due, type Lines, type Notice } from './message.ts';
+import { NOTICE_META, SPIN_TITLE, noticeFor, remindersFor, today, type Lines, type Notice } from './message.ts';
+import { askBoth } from './due.ts';
 import { SWEEP_MAX, sweepStories, type StoryRow } from './sweep.ts';
 import { cronAlertBody, cronAlertDue, type CronFail } from './health.ts';
 import { removeObject } from '../media/r2.ts';
@@ -78,18 +76,14 @@ Deno.serve(async (req) => {
   // Two questions on the same hourly beat, because both are "whose clock says so right
   // now" and neither is worth a cron job, a function and a secret of its own. Each claims
   // what it returns, so an overlapping run cannot wake anybody twice.
-  const [due, notices] = await Promise.all([
-    rest('rpc/wheel_due_now', { method: 'POST', body: '{}' }) as Promise<Due[]>,
-    // The day's notices with the month's awards in them (v64), and before that block has been
-    // run the same notices without them. A project that has not run the v34 block has neither;
-    // that is not a reason for spin day to stop working.
-    (rest('rpc/day_notices_now', { method: 'POST', body: '{}' }) as Promise<Notice[]>)
-      .catch(() => rest('rpc/notices_due_now', { method: 'POST', body: '{}' }) as Promise<Notice[]>)
-      .catch(() => []),
-  ]);
+  const problem = (what: string, e: unknown) => console.error(`wheelday: ${what}`, String(e));
+  const { due, notices, failed } = await askBoth(rest, problem);
+  // They are claimed now, so each kind goes out whatever happens to the one before it.
+  const tell = (messages: Map<string, Lines>, tag: string) => blast(messages, tag)
+    .catch(e => { failed.push(tag); problem(`could not send ${tag}`, e); return { people: messages.size, sent: 0, pruned: 0 }; });
 
   const spin = due.length
-    ? await blast(new Map([...remindersFor(due)].map(([u, body]) => [u, { title: SPIN_TITLE, body }])), 'wheel-day')
+    ? await tell(new Map([...remindersFor(due)].map(([u, body]) => [u, { title: SPIN_TITLE, body }])), 'wheel-day')
     : { people: 0, sent: 0, pruned: 0 };
 
   // The database already decided who gets what; all that is left is to say it. Each kind
@@ -106,7 +100,7 @@ Deno.serve(async (req) => {
   for (const [kind, msgs] of byKind) {
     const meta = NOTICE_META[kind];
     if (!meta) continue;             // a kind from a newer database than this function knows
-    day[kind] = await blast(msgs, meta.tag);
+    day[kind] = await tell(msgs, meta.tag);
   }
 
   // And the third thing on this beat: yesterday's stories. It is here rather than in
@@ -127,14 +121,14 @@ Deno.serve(async (req) => {
     // A story on R2 (schema v50) has no bucket to ask; it is removed there, one at a time.
     removeR2: async (paths) => (await Promise.all(paths.map(removeObject))).every(Boolean),
     removeRows: async (ids) => { await rest(`stories?id=in.(${ids.join(',')})`, { method: 'DELETE' }); },
-  }).catch(e => ({ rows: 0, files: 0, held: true, error: String(e) }));
+  }).catch(e => { problem('the story sweep failed', e); return { rows: 0, files: 0, held: true, error: String(e) }; });
 
   // Is anything else on this schedule broken? Nothing else asks, which is how stories-expire
   // managed to fail for a day without a word.
   const health = await (async () => {
     if (!OWNER_USER_ID) return { checked: false };
     const rows: CronFail[] = await (rest('rpc/cron_health', { method: 'POST', body: '{}' }) as Promise<CronFail[]>)
-      .catch(() => []);
+      .catch(e => { problem('cron_health failed', e); return []; });
     if (!cronAlertDue(rows)) return { checked: true, failing: 0 };
     // Once a day, not once an hour: an alarm that goes off hourly gets silenced. The claim
     // is day_reminders, which exists to say exactly this — one row per person per day per
@@ -150,5 +144,5 @@ Deno.serve(async (req) => {
     return { checked: true, failing: rows.length, said: true, sent };
   })();
 
-  return Response.json({ due: due.length, spin, notices: notices.length, day, swept, sweepMax: SWEEP_MAX, health });
+  return Response.json({ due: due.length, spin, notices: notices.length, failed, day, swept, sweepMax: SWEEP_MAX, health });
 });

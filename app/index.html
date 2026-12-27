@@ -1370,6 +1370,14 @@ button.helpbtn svg{width:21px;height:21px;fill:none;stroke:currentColor;stroke-w
 .m.them .say{background:var(--soft);color:var(--text);border-bottom-left-radius:4px}
 .m.me .say{background:var(--mk);color:var(--onmk);border-bottom-right-radius:4px}
 .m.pending{opacity:.55}
+.m.failed{opacity:1}
+.m.failed .say{background:none;color:var(--text);box-shadow:inset 0 0 0 1.5px #d1344f}
+/* Words that did not get there: the line under them says so, and is the way to try again. */
+.notsent{display:flex;align-items:center;gap:4px}
+.msgs .notsent{align-self:flex-end}
+.notsent button{background:none;border:0;padding:6px;font-size:12.5px;font-weight:700;color:#d1344f}
+.notsent button.no{color:var(--muted)}
+.clist .notsent button:first-child{padding-left:0}
 /* Reactions hang off the bottom corner, the way every chat does them. */
 .m .mrx{position:absolute;bottom:-10px;display:flex;gap:3px;z-index:2}
 .m.them .mrx{left:10px}
@@ -2407,7 +2415,7 @@ if (typeof supabase === 'undefined') {
 // Kept in step with VERSION in sw.js, and checked by test/static.test.mjs. It is what
 // answers "which build is this phone actually running", which is the first thing worth
 // knowing about a fault that only happens on somebody's own device.
-const BUILD = 'quota-v213';
+const BUILD = 'quota-v214';
 const SUPABASE_URL = 'https://txvjakpeyfnzigtsvmja.supabase.co';
 const SUPABASE_KEY = 'eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBhYmFzZSIsInJlZiI6InR4dmpha3BleWZuemlndHN2bWphIiwicm9sZSI6ImFub24iLCJpYXQiOjE3ODgyOTgzMDgsImV4cCI6MjEwMzg3NDMwOH0.W5YleWkxqjWFN-V9THtpO7Jcwy6LalqIYyAblXjkb9c';
 // Max video size. 50 MB is the hard cap on Supabase's free plan (verified: 50 MB uploads, 51 MB rejected).
@@ -2421,13 +2429,20 @@ const MAX_MB = 50;
 // up forever. Past the limit it fails like any dropped connection, which the app already
 // knows how to say and retry. An upload is the exception — a clip on slow data can take
 // minutes and is still working — and so is anything the caller already put a limit on.
+// The limit covers the whole reply, not just the start of it: headers can arrive and the
+// rest never follow, and when that was the reply to a login refresh, supabase-js held its
+// lock for good and every request after it waited behind one that would never end.
 const NET_MS = 20000;
 const timedFetch = (input, init = {}) => {
   const url = String(typeof input === 'string' ? input : input && input.url || '');
   const method = (init.method || (input && input.method) || 'GET').toUpperCase();
   if (init.signal || (method !== 'GET' && /\/storage\/v1\/object\/(?!sign)/.test(url))) return fetch(input, init);
   const c = new AbortController(), t = setTimeout(() => c.abort(), NET_MS);
-  return fetch(input, {...init, signal: c.signal}).finally(() => clearTimeout(t));
+  return fetch(input, {...init, signal: c.signal}).then(async r => {
+    const body = await r.arrayBuffer();
+    // These three may not be given a body, even an empty one.
+    return new Response([204, 205, 304].includes(r.status) ? null : body, {status: r.status, statusText: r.statusText, headers: r.headers});
+  }).finally(() => clearTimeout(t));
 };
 const sb = supabase.createClient(SUPABASE_URL, SUPABASE_KEY, {global: {fetch: timedFetch}});
 // The App Store and Play Store app is this same page inside Capacitor, which puts its
@@ -3039,6 +3054,9 @@ const streakText = (g, n) => `${n} ${unitOf(g)} streak`;
 // - It breaks on a day something was expected and nothing counted: a day group's day, or a
 //   day a week, a month or a year could not do without (dueToday, the same question the
 //   reminders ask, so a week is never "missed" on a Monday).
+// - Unless some group's own streak was already going and came through that day unbroken: a
+//   set-days group on its day off, or a week still on course. Then the day is a rest day.
+//   Keeping one streak alive is not missing a day. Months and years do not do this.
 // - A day nothing was expected anywhere (every group resting) neither adds nor breaks, and
 //   neither does a day before somebody joined a group, or the day they joined it unless they
 //   did it then. Today never breaks it until it is over.
@@ -3047,23 +3065,34 @@ const streakText = (g, n) => `${n} ${unitOf(g)} streak`;
 function overallRun(uid, gs, from = today()) {
   const per = gs.map(g => {
     const day = byDay(g), posted = totalsIndex().days.get(`${g.id}|${uid}`) || NO_DAYS, good = day ? goodDays(g, uid) : posted;
-    return {g, day, good, covered: day ? passDays(g, uid, from, good) : NO_DAYS, start: joinedDay(g, uid)};
+    return {g, day, good, covered: day ? passDays(g, uid, from, good) : NO_DAYS, start: joinedDay(g, uid),
+      weeks: schedOf(g) === 'weekly' ? goodPeriods(g, uid) : null, going: false};
   });
   // Nothing can count before the first day anything did, so that is as far back as it looks.
   let first = null;
   for (const x of per) for (const d of x.good) if (d <= from && (!first || d < first)) first = d;
   if (!first) return {n: 0, best: 0, done: false, since: null};
+  // Whether a weekly group's own streak was going on a day it was not posted to and could
+  // do without: this week is made already, or last week was. Only what was known by then.
+  const weekGoing = (x, d) => {
+    const w = weekStart(d), prev = fromDayNo(dayNo(w) - 7);
+    for (let i = dayNo(w); i <= dayNo(d); i++) if (brokeStreak(x.g, uid, fromDayNo(i))) return false;
+    return weekHits(x.g, uid, d).length >= perWeek(x.g) || (x.weeks.has(prev) && !(x.start && x.start >= w));
+  };
+  // Asked for every day in order, first to last: `going` is each day group's own streak as it
+  // stood after the day before (personalRun, walked forwards).
   const what = d => {
-    let covered = false, expected = false;
+    let good = false, covered = false, expected = false, going = false;
     for (const x of per) {
       if (x.start && d < x.start) continue;
-      if (x.day && !onDay(x.g, d)) continue;           // its rest day: nothing asked, nothing counted
-      if (x.good.has(d)) return 'good';
+      if (x.day && !onDay(x.g, d)) { going = going || x.going; continue; }   // its rest day: nothing asked, nothing counted
+      if (x.good.has(d)) { good = x.going = true; continue; }
       if (x.start === d) continue;                     // the day they joined counts only if they did it
-      if (x.day) x.covered.has(d) ? covered = true : expected = true;
+      if (x.day) { if (x.covered.has(d)) covered = true; else { expected = true; x.going = false; } }
       else if (d < from && dueToday(x.g, uid, d)) expected = true;
+      else if (x.weeks && !good && weekGoing(x, d)) going = true;
     }
-    return covered ? 'covered' : expected ? 'miss' : 'rest';
+    return good ? 'good' : covered ? 'covered' : expected && !going ? 'miss' : 'rest';
   };
   const days = [], z = dayNo(from);
   for (let x = dayNo(first); x <= z; x++) days.push(what(fromDayNo(x)));
@@ -3395,6 +3424,8 @@ function saveSnap() {
   if (!m) return;
   const data = {};
   for (const k of SNAP_KEYS) data[k] = S[k];
+  // Words still on their way are kept by themselves (localStorage.unsent), not as if they landed.
+  for (const k of ['msgs', 'comments']) data[k] = (data[k] || []).filter(x => !x.pending);
   data.blocked = [...(S.blocked || [])];
   try { snapTx('readwrite', st => st.put({uid: m.id, at: Date.now(), data}, 'last')).catch(() => {}); } catch (e) {}
 }
@@ -3410,6 +3441,8 @@ async function restoreSnap() {
   S.blocked = new Set(snap.data.blocked || []);
   S.me = (S.profiles || {})[uid] || null;
   if (!S.me) return false;
+  bringUnsent(uid);
+  S.msgs = withUnsent('m', S.msgs); S.comments = withUnsent('c', S.comments);
   S.fromSnap = true; S.booting = false; S.loadFailed = false;
   return true;
 }
@@ -3423,6 +3456,7 @@ async function fetchAll() {
   if (!session) { S.me = null; return; }
   const uid = session.user.id;
   VIEWER = uid;
+  bringUnsent(uid);
   // Anything whose time is up is closed before it is read, so nobody is shown a dead clock
   // or asked to vote on something that is over. Cron does the same every ten minutes for
   // the sake of people who are not looking, and this does nothing at all on a project where
@@ -3547,7 +3581,8 @@ async function fetchAll() {
   // Oldest first, which is the order a conversation is read in. The query asks for the
   // newest so the limit takes the right end of a long one.
   S.msgs = (msgs || []).map(x => ({id: x.id, groupId: x.group_id, a: x.a, b: x.b,
-    userId: x.user_id, body: x.body, ts: Date.parse(x.created_at), replyTo: x.reply_to ?? null, edited: !!x.edited_at, review: !!x.hidden_at})).sort((x, y) => x.ts - y.ts);
+    userId: x.user_id, body: x.body, ts: Date.parse(x.created_at), replyTo: x.reply_to ?? null, edited: !!x.edited_at, review: !!x.hidden_at, cid: x.client_id || null})).sort((x, y) => x.ts - y.ts);
+  S.msgs = withUnsent('m', S.msgs);
   S.mreacts = (mreacts || []).map(r => ({m: r.message_id, u: r.user_id, e: r.emoji}));
   S.reads = (reads || []).map(r => ({k: r.chat, ts: Date.parse(r.seen_at)}));
   // A post the group decided did not count is left out of the day it was posted on, which
@@ -3601,7 +3636,7 @@ async function fetchAll() {
     storySigned,
     S.posts.length ? sb.from('comments').select('*').in('post_id', S.posts.map(p => p.id)).order('created_at') : {data: []},
   ]);
-  S.noComments = !!ce; S.comments = unhide(cm || []).map(asComment);
+  S.noComments = !!ce; S.comments = withUnsent('c', unhide(cm || []).map(asComment));
   hideBlocked();
   const ids = [...new Set([uid, ...S.blocked, ...S.friends, ...S.invites.flatMap(i => [i.from, i.to]), ...gm.map(m => m.user_id), ...S.posts.map(p => p.userId), ...Object.values(S.spost).map(p => p.userId), ...S.comments.map(c => c.userId), ...S.stories.map(x => x.u), ...S.views.map(v => v.u), ...S.slikes.map(l => l.u), ...S.sreacts.map(r => r.u)])];
   // Everybody's public side, and your own row in full. A birthday, a time zone and the like
@@ -3643,7 +3678,7 @@ async function historyRows() {
   return r.error && (r.error.code === '42703' || /video_store|hidden_at|removed_at/.test(r.error.message || '')) ? sb.from('posts').select(HIST_COLS) : r;
 }
 
-const asComment = c => ({id: c.id, postId: c.post_id, userId: c.user_id, body: c.body, ts: Date.parse(c.created_at), replyTo: c.reply_to ?? null, edited: !!c.edited_at, review: !!c.hidden_at});
+const asComment = c => ({id: c.id, postId: c.post_id, userId: c.user_id, body: c.body, ts: Date.parse(c.created_at), replyTo: c.reply_to ?? null, edited: !!c.edited_at, review: !!c.hidden_at, cid: c.client_id || null});
 
 // Posts fetched after the first load — an older page, or a day opened from the month —
 // arrive with what the feed draws beside them: their comments and the names of whoever
@@ -6949,7 +6984,7 @@ function feed(ps, showGroup, bare, scope) {
       ${isPhoto(p) ? '' : clipControls()}
       <div class="bust"><p></p><button type="button" onclick="retryClip(this,${p.id})">Retry</button></div>
       ${reactBubbles(p.id)}</div>`}
-      ${locked(p) ? '' : bare ? '' : acts(p, cs.length)}
+      ${locked(p) ? '' : bare ? '' : acts(p, cs.filter(c => !c.failed).length)}
       ${locked(p) || !p.caption ? '' : `<div class="cap"><b>${esc(u.username || name(u))}</b>${esc(p.caption)}</div>`}
       ${locked(p) || bare ? '' : commentsFor(p, cs)}</div>`;
   }).join('') + (older || (scope != null && !S.feedEnd[scope])
@@ -7523,14 +7558,14 @@ async function refreshChat() {
   ]);
   if (!rows) return;
   const msgs = rows.map(x => ({id: x.id, groupId: x.group_id, a: x.a, b: x.b,
-    userId: x.user_id, body: x.body, ts: Date.parse(x.created_at), replyTo: x.reply_to ?? null, edited: !!x.edited_at, review: !!x.hidden_at})).sort((x, y) => x.ts - y.ts);
+    userId: x.user_id, body: x.body, ts: Date.parse(x.created_at), replyTo: x.reply_to ?? null, edited: !!x.edited_at, review: !!x.hidden_at, cid: x.client_id || null})).sort((x, y) => x.ts - y.ts);
   const mreacts = (rx || []).map(r => ({m: r.message_id, u: r.user_id, e: r.emoji}));
-  const same = msgs.length === S.msgs.length && mreacts.length === S.mreacts.length
-    && msgs.every((x, i) => x.id === S.msgs[i].id && x.body === S.msgs[i].body);
+  const landed = S.msgs.filter(x => !x.pending);
+  const same = msgs.length === landed.length && mreacts.length === S.mreacts.length
+    && msgs.every((x, i) => x.id === landed[i].id && x.body === landed[i].body);
   if (same) return;
   // Anything still in flight keeps its place until the real row arrives.
-  const pending = S.msgs.filter(x => x.pending && !msgs.some(y => y.body === x.body && y.userId === x.userId));
-  S.msgs = [...msgs, ...pending];
+  S.msgs = withUnsent('m', msgs);
   S.mreacts = mreacts;
   // The lines, and not the screen. render() would rebuild the composer along with
   // everything else, and this runs every five seconds — redraw() puts a half-typed message
@@ -7649,11 +7684,11 @@ function chatBody(key) {
     const whoTo = to && (to.userId === m.id ? (mine ? 'yourself' : 'you') : esc(name(user(to.userId))));
     const quote = to ? `<button type="button" class="cquote ${mine ? 'me' : 'them'}" onclick="jumpToMsg(${to.id})"><b>${
       mine ? 'You' : esc(name(user(msg.userId)))} replied to ${whoTo}</b><span>${esc(clip(to.body, 90))}</span></button>` : '';
-    return head + nameLine + quote + `<div class="m ${mine ? 'me' : 'them'}${msg.pending ? ' pending' : ''}" data-msg="${msg.id}">
-      <button type="button" class="say"${msg.pending ? '' : ` onclick="pickMsgReact(event,${msg.id})"`}>${esc(msg.body)}${msg.edited ? '<em class="ed">Edited</em>' : ''}${msg.review ? '<em class="ed">Under review</em>' : ''}</button>
+    return head + nameLine + quote + `<div class="m ${mine ? 'me' : 'them'}${msg.failed ? ' failed' : ''}${msg.pending ? ' pending' : ''}" data-msg="${msg.id}">
+      <button type="button" class="say"${msg.failed ? ` onclick="retryUnsent(${jsq(msg.cid)})"` : msg.pending ? '' : ` onclick="pickMsgReact(event,${msg.id})"`}>${esc(msg.body)}${msg.edited ? '<em class="ed">Edited</em>' : ''}${msg.review ? '<em class="ed">Under review</em>' : ''}</button>
       ${grouped.length ? `<div class="mrx">${grouped.map(r => `<button type="button" class="${r.mine ? 'mine' : ''}"
         onclick="pickMsgReact(event,${msg.id})">${r.e}${r.n > 1 ? `<b>${r.n}</b>` : ''}</button>`).join('')}</div>` : ''}
-</div>` + (seen && seen.id === msg.id ? seen.html : '');
+</div>` + (msg.failed ? notSent(msg.cid) : '') + (seen && seen.id === msg.id ? seen.html : '');
   }).join('');
 }
 
@@ -7743,7 +7778,8 @@ function chatView(key) {
 
 // Shown before the write lands, the way a comment is: a line that waits on a round trip
 // reads as a Send that did nothing. It carries no real id until load() brings the row back,
-// so it cannot be reacted to or deleted yet.
+// so it cannot be reacted to or deleted yet. What happens if it does not get there is below,
+// under "words on their way".
 async function sendMessage(f, key) {
   const body = f.body.value.trim();
   if (!body) return;
@@ -7753,22 +7789,116 @@ async function sendMessage(f, key) {
   const m = me(), isGroup = key.startsWith('g:');
   const replyTo = S.mreply && S.mreply.key === key ? S.mreply.id : null;
   S.mreply = null;
-  const row = {...(isGroup ? {group_id: +key.slice(2)} : pairOf(key.slice(2))), user_id: m.id, body, ...(replyTo ? {reply_to: replyTo} : {})};
-  const tmp = {id: -Date.now(), groupId: isGroup ? +key.slice(2) : null,
-    a: isGroup ? null : row.a, b: isGroup ? null : row.b, userId: m.id, body, ts: Date.now(), pending: true, replyTo};
-  S.msgs = [...S.msgs, tmp];
+  const w = keepUnsent('m', {...(isGroup ? {group_id: +key.slice(2)} : pairOf(key.slice(2))), user_id: m.id, body, ...(replyTo ? {reply_to: replyTo} : {})});
+  S.msgs = [...S.msgs, w.item];
   render(); chatToEnd();
-  try { await q(sb.from('messages').insert(row)); }
-  catch (e) {
-    S.msgs = S.msgs.filter(x => x !== tmp);
+  const no = await sendUnsent(w);
+  if (no) {
+    forgetUnsent(w);
     const back = document.querySelector('#app .csend [name=body]');
-    if (back) back.value = body;           // it did not send: give them back what they wrote
+    if (back && !back.value) back.value = body;   // it was turned down: give them back what they wrote
     if (replyTo) S.mreply = {key, id: replyTo};
     render();
-    return showErr('That message did not send.', String(e && e.message || e));
+    return showErr('That message did not send.', String(no.message || no));
   }
-  await load(); chatToEnd();
   loadSeen(key);
+}
+// ---- words on their way
+// A comment or a message is drawn the moment it is sent and dimmed until the server has it.
+// One that has not been confirmed after SEND_MS stops looking sent: the words stay where
+// they are, with "Not sent. Tap to retry." under them. Not hearing back is not the same as
+// not arriving, so every one carries an id of its own from the start (client_id, v73) and
+// goes out under the same one each time: a second copy is refused by the database, and that
+// refusal is the proof the first got there. Kept on the phone until it lands, so closing the
+// app does not lose what somebody wrote.
+const SEND_MS = 25000, UNSENT_DAYS = 14;
+let UNSENT = [], unsentOf = null;
+const unsentItem = (kind, row, ts, failed) => ({id: -(++unsentN), cid: row.client_id, userId: row.user_id, body: row.body, ts, replyTo: row.reply_to ?? null,
+  pending: true, failed, ...(kind === 'm' ? {groupId: row.group_id ?? null, a: row.a ?? null, b: row.b ?? null} : {postId: row.post_id})});
+let unsentN = Date.now();
+const newId = () => crypto.randomUUID ? crypto.randomUUID()
+  : '10000000-1000-4000-8000-100000000000'.replace(/[018]/g, c => (c ^ crypto.getRandomValues(new Uint8Array(1))[0] & 15 >> c / 4).toString(16));
+function keepUnsent(kind, row) {
+  row = {...row, client_id: newId()};
+  const w = {kind, row, ts: Date.now(), item: null, turn: 0};
+  w.item = unsentItem(kind, row, w.ts, false);
+  UNSENT.push(w); unsentOf = row.user_id; writeUnsent();
+  return w;
+}
+function writeUnsent() {
+  const list = UNSENT.filter(w => !w.landed).map(({kind, row, ts}) => ({kind, row, ts}));
+  try { if (list.length) localStorage.unsent = JSON.stringify({uid: unsentOf, list}); else delete localStorage.unsent; } catch (e) {}
+}
+function dropUnsent() { UNSENT.forEach(w => clearTimeout(w.timer)); UNSENT = []; unsentOf = null; writeUnsent(); }
+// What was still on its way when the app was last closed, for whoever is signed in now.
+function bringUnsent(uid) {
+  if (unsentOf === uid) return;
+  UNSENT.forEach(w => clearTimeout(w.timer)); UNSENT = []; unsentOf = uid;
+  try {
+    const kept = JSON.parse(localStorage.unsent || 'null');
+    if (kept && kept.uid === uid) UNSENT = kept.list.filter(w => w.row && w.row.client_id && Date.now() - w.ts < UNSENT_DAYS * 864e5)
+      .map(w => ({...w, turn: 0, item: unsentItem(w.kind, w.row, w.ts, true)}));
+  } catch (e) {}
+}
+// What the server has, and after it whatever it does not have yet. One it has is finished
+// with, however the phone came to think otherwise.
+function withUnsent(kind, list) {
+  const have = new Set((list || []).map(x => x.cid).filter(Boolean)), n = UNSENT.length;
+  UNSENT = UNSENT.filter(w => {
+    const over = w.kind === kind && (have.has(w.row.client_id) || (w.landed && Date.now() - w.landed > 10000));
+    if (over) clearTimeout(w.timer);
+    return !over;
+  });
+  if (UNSENT.length !== n) writeUnsent();
+  return [...(list || []), ...UNSENT.filter(w => w.kind === kind).map(w => w.item)];
+}
+function drawUnsent(w) {
+  if (w.kind === 'm' && S.chat === keyOf(w.item) && $('#msgs')) return repaintChat(S.chat);
+  render();
+}
+const notSent = cid => `<div class="notsent"><button type="button" onclick="retryUnsent(${jsq(cid)})">Not sent. Tap to retry.</button><button type="button" class="no" onclick="giveUpUnsent(${jsq(cid)})" aria-label="Delete this unsent message">Delete</button></div>`;
+function forgetUnsent(w) {
+  clearTimeout(w.timer);
+  UNSENT = UNSENT.filter(x => x !== w); writeUnsent();
+  if (w.kind === 'm') S.msgs = S.msgs.filter(x => x !== w.item); else S.comments = S.comments.filter(x => x !== w.item);
+}
+// Comes back with nothing once it has landed or is waiting to be tried again, and with the
+// error if the server read it and said no, which trying again would not change.
+const SAID_NO = /^(22|23|42|P0)[0-9A-Z]{3}$/;
+async function sendUnsent(w) {
+  const turn = ++w.turn, fail = () => {
+    clearTimeout(w.timer);
+    if (turn !== w.turn || w.landed || !UNSENT.includes(w)) return;
+    w.item.failed = true; drawUnsent(w);
+  };
+  w.item.failed = false;
+  clearTimeout(w.timer); w.timer = setTimeout(fail, SEND_MS);
+  let error;
+  try { ({error} = await sb.from(w.kind === 'm' ? 'messages' : 'comments').insert(w.row)); } catch (e) { error = e; }
+  // An earlier try may have settled it, or it was deleted or signed out of while this one was out.
+  if (w.landed || !UNSENT.includes(w)) return null;
+  if (error && error.code !== '23505') {
+    if (!SAID_NO.test(error.code || '')) { fail(); return null; }
+    if (turn !== w.turn) return null;
+    clearTimeout(w.timer);
+    tell(friendlyError(error)); error.shown = true;
+    return error;
+  }
+  clearTimeout(w.timer);
+  w.landed = Date.now(); w.item.failed = false; writeUnsent();
+  const y = scrollY; await load();
+  if (w.kind === 'm') { if (S.chat === keyOf(w.item)) chatToEnd(); } else scrollTo(0, y);
+  return null;
+}
+async function retryUnsent(cid) {
+  const w = UNSENT.find(x => x.row.client_id === cid);
+  if (!w || !w.item.failed || suspendedStop()) return;
+  w.item.failed = false; drawUnsent(w);
+  if (await sendUnsent(w)) { w.item.failed = true; drawUnsent(w); }
+}
+function giveUpUnsent(cid) {
+  const w = UNSENT.find(x => x.row.client_id === cid);
+  if (w) { forgetUnsent(w); drawUnsent(w); }
 }
 // The pair, sorted, which is how the row is stored and how the policy looks it up.
 const pairOf = other => { const [a, b] = [me().id, other].sort(); return {a, b}; };
@@ -8096,8 +8226,8 @@ function commentsFor(p, cs) {
       // A reply to a reply says who it is answering; a reply to the comment it sits under
       // does not need to, because that is the one right above it.
       const at = to && to.replyTo ? `<em class="at">@${esc(user(to.userId).username || '')}</em> ` : '';
-      return `<div class="c${c.pending ? ' pending' : ''}${to ? ' reply' : ''}" data-cmt="${c.id}" data-cpost="${p.id}">${av(user(c.userId), 'sm')}<div class="grow"><b>${esc(name(user(c.userId)))}</b>
-      <span>${at}${esc(c.body)}${c.edited ? ' <em class="ed">Edited</em>' : ''}${c.review ? ' <em class="review">Under review</em>' : ''}</span>${c.pending ? '' : `<button type="button" class="creply" onclick="replyComment(${p.id},${c.id})">Reply</button>`}</div>${
+      return `<div class="c${c.failed ? ' failed' : ''}${c.pending ? ' pending' : ''}${to ? ' reply' : ''}" data-cmt="${c.id}" data-cpost="${p.id}">${av(user(c.userId), 'sm')}<div class="grow"><b>${esc(name(user(c.userId)))}</b>
+      <span>${at}${esc(c.body)}${c.edited ? ' <em class="ed">Edited</em>' : ''}${c.review ? ' <em class="review">Under review</em>' : ''}</span>${c.failed ? notSent(c.cid) : c.pending ? '' : `<button type="button" class="creply" onclick="replyComment(${p.id},${c.id})">Reply</button>`}</div>${
         c.pending ? '' : `<button type="button" class="clk${iLikeComment(c.id) ? ' on' : ''}" onclick="toggleCommentLike(${c.id})" aria-label="${iLikeComment(c.id) ? 'Unlike' : 'Like'} this comment">${HEART}${
         commentLikes(c.id).length ? `<i>${num(commentLikes(c.id).length)}</i>` : ''}</button>`}</div>`;
     }).join('')}</div>` : ''}
@@ -12136,7 +12266,7 @@ async function confirmEmail(f) {
 }
 // Where you were goes with you. Settings was left open behind the welcome screen, so the
 // next account to sign in on this phone opened on it, before it even had a group.
-async function logout() { ageAskedFor = null; pushKnown = false; await releasePhone(); try { await sb.auth.signOut({scope: 'local'}); } catch (e) {} clearDrafts(); SIGNED.clear(); dropSnap(); S.isMod = undefined; S.admin = null; S.reports = S.report = null; S.modCount = 0; VIEWER = null; S.me = null; S.auth = 'welcome'; clearTo('feed'); scrollTo(0, 0); syncPhone(); } // local scope: clears this device even if the server call fails
+async function logout() { ageAskedFor = null; pushKnown = false; await releasePhone(); try { await sb.auth.signOut({scope: 'local'}); } catch (e) {} clearDrafts(); dropUnsent(); SIGNED.clear(); dropSnap(); S.isMod = undefined; S.admin = null; S.reports = S.report = null; S.modCount = 0; VIEWER = null; S.me = null; S.auth = 'welcome'; clearTo('feed'); scrollTo(0, 0); syncPhone(); } // local scope: clears this device even if the server call fails
 // ---- finding somebody to add
 // Typing a username into a box and pressing Invite meant guessing: a name with a letter
 // out of place looked exactly like a name that was not there, and with more than a
@@ -15114,20 +15244,17 @@ async function addComment(f, postId) {
   // is marked pending and offers no delete until load() brings back the real row.
   const replyTo = S.creply && S.creply.post === postId ? S.creply.id : null;
   S.creply = null;
-  const tmp = {id: -Date.now(), postId, userId: me().id, body, pending: true, replyTo};
-  S.comments = [...S.comments, tmp];
+  const w = keepUnsent('c', {post_id: postId, user_id: me().id, body, ...(replyTo ? {reply_to: replyTo} : {})});
+  S.comments = [...S.comments, w.item];
   render();
-  try {
-    await q(sb.from('comments').insert({post_id: postId, user_id: me().id, body, ...(replyTo ? {reply_to: replyTo} : {})}));
-  } catch (e) {
-    S.comments = S.comments.filter(c => c !== tmp);
-    const back = document.querySelector(`#app .post[data-post="${postId}"] .cin [name=body]`);
-    if (back) back.value = body;           // it did not send: give them back what they wrote
-    if (replyTo) S.creply = {post: postId, id: replyTo};
-    render();
-    throw e;
-  }
-  const y = scrollY; await load(); scrollTo(0, y);
+  const no = await sendUnsent(w);
+  if (!no) return;
+  forgetUnsent(w);
+  const back = document.querySelector(`#app .post[data-post="${postId}"] .cin [name=body]`);
+  if (back && !back.value) back.value = body;     // it was turned down: give them back what they wrote
+  if (replyTo) S.creply = {post: postId, id: replyTo};
+  render();
+  throw no;
 }
 // Starts a reply: the box under that post says who it is to, and has the keyboard.
 function replyComment(postId, id) {
