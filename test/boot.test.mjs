@@ -3450,12 +3450,15 @@ await withPage(SIGNED_IN, async page => {
   const r = await page.evaluate(async () => {
     self.__realAsk = true;
     const d = document.getElementById('ask');
+    // Waited for by name: the second opens only once the first is quite gone, however long
+    // a busy machine takes over it.
+    const up = async t => { for (let i = 0; i < 200 && !(d.open && d.querySelector('p')?.textContent === t); i++) await new Promise(r => setTimeout(r, 25)); };
     const yes = ask('Delete this?', 'Delete');
-    await new Promise(r => setTimeout(r, 50));
+    await up('Delete this?');
     const shown = { open: d.open, text: d.querySelector('p').textContent, btns: [...d.querySelectorAll('button')].map(b => b.textContent) };
     d.querySelector('button.bad').click();
     const no = ask('Leave?', 'Leave');
-    await new Promise(r => setTimeout(r, 50));
+    await up('Leave?');
     d.querySelector('button:not(.bad)').click();
     return { shown, yes: await yes, no: await no };
   });
