@@ -214,4 +214,12 @@ for (const [name, folder, targetId, groupId] of [['the app', 'App', '504EC3031FE
   for (const f of ['App.entitlements', 'App.Release.entitlements'])
     ok(/<key>com\.apple\.developer\.declared-age-range<\/key>\s*<true\/>/.test(read(`native/ios/App/App/${f}`)), `${f} has the Declared Age Range entitlement`);
 }
+// Saving a password for the app: iOS offers it only when the app names the website and the
+// website names the app.
+{
+  for (const f of ['App.entitlements', 'App.Release.entitlements'])
+    ok(/<string>webcredentials:app\.hitquota\.app<\/string>/.test(read(`native/ios/App/App/${f}`)), `${f} asks for passwords saved for app.hitquota.app`);
+  const site = JSON.parse(read('app/.well-known/apple-app-site-association'));
+  ok(site.webcredentials?.apps?.join() === 'MPM273PR2Q.app.hitquota.quota' && site.applinks.details[0].appIDs.join() === 'MPM273PR2Q.app.hitquota.quota', '  and the website names the app back, with its invite links as they were');
+}
 console.log('PASS: the widgets hold together where no compiler looks');

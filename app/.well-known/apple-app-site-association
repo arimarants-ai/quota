@@ -9,5 +9,8 @@
         ]
       }
     ]
+  },
+  "webcredentials": {
+    "apps": ["MPM273PR2Q.app.hitquota.quota"]
   }
 }
