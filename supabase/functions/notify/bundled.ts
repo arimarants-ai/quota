@@ -1,4 +1,4 @@
-// GENERATED — do not edit. Built from rest.ts, push.ts, message.ts, index.ts by test/bundle.mjs.
+// GENERATED — do not edit. Built from rest.ts, push.ts, ../media/r2.ts, ../media/gone.ts, message.ts, index.ts by test/bundle.mjs.
 // This is the same function in one file, for pasting into the Supabase dashboard when
 // the CLI is not to hand. Deploying either one gives the same behaviour.
 
@@ -296,6 +296,96 @@ export function sameSecret(given: string | null, want: string | undefined): bool
   return d === 0;
 }
 
+// Talking to Cloudflare R2 through its S3 API. aws4fetch rather than the AWS SDK: it is a
+// few kilobytes of SigV4 and nothing else, which is all a signed URL needs.
+//
+// Needs R2_ACCOUNT_ID, R2_ACCESS_KEY_ID, R2_SECRET_ACCESS_KEY and R2_BUCKET as function
+// secrets. Nothing here ever prints them.
+import { AwsClient } from 'npm:aws4fetch@1.0.20';
+
+const r2env = (k: string) => (typeof Deno !== 'undefined' ? Deno.env.get(k) : undefined) ?? '';
+
+let client: AwsClient | null = null;
+const r2 = () => client ??= new AwsClient({
+  accessKeyId: r2env('R2_ACCESS_KEY_ID'), secretAccessKey: r2env('R2_SECRET_ACCESS_KEY'),
+  service: 's3', region: 'auto',
+});
+// Path-style, so every object is under /<bucket>/ on one host — which is also what lets
+// the app's service worker know an R2 file by its path whatever the signature on it.
+export const objectUrl = (key: string) =>
+  `https://${r2env('R2_ACCOUNT_ID')}.r2.cloudflarestorage.com/${r2env('R2_BUCKET')}/${key.split('/').map(encodeURIComponent).join('/')}`;
+
+const stamp = (d: Date) => d.toISOString().replace(/[:-]|\.\d{3}/g, '');
+
+// A URL that does one thing to one object until it runs out. Every header given here is
+// signed, so whoever uses the URL has to send exactly these values.
+export async function presign(method: 'GET' | 'PUT', key: string, seconds: number,
+  headers: Record<string, string> = {}, signedAt?: Date): Promise<string> {
+  const url = `${objectUrl(key)}?X-Amz-Expires=${seconds}`;
+  const signed = await r2().sign(url, {
+    method, headers,
+    aws: { signQuery: true, allHeaders: true, ...(signedAt ? { datetime: stamp(signedAt) } : {}) },
+  });
+  return signed.url;
+}
+
+// Deleting something already gone is a success in S3, which is what a retry wants.
+export async function removeObject(key: string): Promise<boolean> {
+  const res = await r2().fetch(objectUrl(key), { method: 'DELETE' });
+  await res.body?.cancel();
+  return res.ok || res.status === 404;
+}
+
+// Files whose rows are already gone (schema v74). A deleted group writes down every file it
+// had; this removes them, at once from notify and every hour from wheelday, and crosses off
+// only the ones that really went. Anything else is handed out again later.
+export type GoneFile = { id: number; store: 'r2' | 'proof' | 'avatars'; path: string };
+export type GoneDeps = {
+  due: (max: number) => Promise<GoneFile[]>;
+  done: (ids: number[]) => Promise<unknown>;
+  removeR2: (path: string) => Promise<boolean>;
+  removeFiles: (bucket: string, paths: string[]) => Promise<boolean>;
+};
+export const GONE_MAX = 200;            // handed out in one go
+export const GONE_ROUNDS = 5;           // and this many goes in one run, so one run ends
+const AT_ONCE = 10;
+
+export async function removeGone(d: GoneDeps): Promise<{ removed: number; left: number }> {
+  let removed = 0, left = 0;
+  for (let round = 0; round < GONE_ROUNDS; round++) {
+    const files = await d.due(GONE_MAX);
+    if (!files.length) break;
+    const ok: number[] = [];
+    for (const bucket of ['proof', 'avatars'] as const) {
+      const mine = files.filter(f => f.store === bucket);
+      if (mine.length && await d.removeFiles(bucket, mine.map(f => f.path)).catch(() => false)) ok.push(...mine.map(f => f.id));
+    }
+    const r2 = files.filter(f => f.store === 'r2');
+    for (let i = 0; i < r2.length; i += AT_ONCE) {
+      await Promise.all(r2.slice(i, i + AT_ONCE).map(async f => { if (await d.removeR2(f.path).catch(() => false)) ok.push(f.id); }));
+    }
+    if (ok.length) await d.done(ok);
+    removed += ok.length; left += files.length - ok.length;
+    if (files.length < GONE_MAX) break;
+  }
+  return { removed, left };
+}
+
+/** The database and the two stores, for the functions that run it. */
+export const goneDeps = (rest: (path: string, init?: RequestInit) => Promise<any>, url: string, key: string, removeR2: (path: string) => Promise<boolean>): GoneDeps => ({
+  due: async max => await rest('rpc/gone_files_due', { method: 'POST', body: JSON.stringify({ p_max: max }) }) ?? [],
+  done: ids => rest('rpc/gone_files_done', { method: 'POST', body: JSON.stringify({ p_ids: ids }) }),
+  removeR2,
+  removeFiles: async (bucket, paths) => {
+    const res = await fetch(`${url}/storage/v1/object/${bucket}`, {
+      method: 'DELETE', headers: { apikey: key, Authorization: `Bearer ${key}`, 'Content-Type': 'application/json' },
+      body: JSON.stringify({ prefixes: paths }),
+    });
+    await res.body?.cancel();
+    return res.ok;
+  },
+});
+
 // Pure notification-text logic, kept out of index.ts so it can be tested without Deno.
 export type Quota = { metric: string; target: number };
 export type Post = { metric: string; amount: number };
@@ -416,6 +506,20 @@ export function socialFor(kind: 'friend' | 'group' | 'comment' | 'reply' | 'like
     case 'reply': return { title: `↩️ ${name} replied`, body: `${name} replied to your comment. Keep the convo going!` };
     default: return { title: `💬 ${name} commented`, body: `${name} commented on your proof. Tap to see what they said 👀` };
   }
+}
+
+/**
+ * Asking to join a group (schema v74): to its owner, and to whoever they let in. A no is
+ * never sent. And a group its owner deleted, to everybody who was in it.
+ */
+export function joinRequestFor(name: string, group: string): Lines {
+  return { title: `🙋 ${name} wants to join`, body: `${name} asked to join ${group}. Accept or decline?` };
+}
+export function joinAcceptedFor(group: string): Lines {
+  return { title: "🎉 You're in!", body: `You were accepted into ${group}. See what the crew's up to 👀` };
+}
+export function groupDeletedFor(name: string, group: string): Lines {
+  return { title: `${group} was deleted`, body: `${name} deleted the group. Your badges are still yours.` };
 }
 
 /**
@@ -567,6 +671,51 @@ Deno.serve(async (req) => {
       url: `${SITE_URL}/#${isGroup ? 'groups' : 'friends'}`,
       tag: `invite-${record.id ?? to_user}`,
     }));
+  }
+
+  // Somebody asked to join a group. Only its owner is told, because only its owner can answer.
+  if (kind === 'join_request') {
+    const { group_id: gid, user_id: asker } = record ?? {};
+    if (!gid || !asker) return new Response('ignored', { status: 200 });
+    const [[group], [from]] = await Promise.all([
+      rest(`groups?id=eq.${gid}&select=name,created_by`),
+      rest(`profiles?id=eq.${asker}&select=username,display_name`),
+    ]);
+    if (!group?.created_by || !from) return new Response('ignored', { status: 200 });
+    return blast([group.created_by], JSON.stringify({
+      ...joinRequestFor(who(from), group.name), url: `${SITE_URL}/#groups`, tag: `join-${gid}-${asker}`,
+    }));
+  }
+
+  // And was let in. They are told, and so is the rest of the group, the way it is when
+  // somebody accepts an invite; not the owner, who did it.
+  if (kind === 'join_accepted') {
+    const { group_id: gid, user_id: joined } = record ?? {};
+    if (!gid || !joined) return new Response('ignored', { status: 200 });
+    const [[group], members, [from]] = await Promise.all([
+      rest(`groups?id=eq.${gid}&select=name,created_by`),
+      rest(`group_members?group_id=eq.${gid}&user_id=neq.${joined}&muted=is.false&select=user_id`),
+      rest(`profiles?id=eq.${joined}&select=username,display_name`),
+    ]);
+    if (!group || !from) return new Response('ignored', { status: 200 });
+    await blast([joined], JSON.stringify({ ...joinAcceptedFor(group.name), url: `${SITE_URL}/#group-${gid}`, tag: `joined-${gid}` }));
+    return blast(members.map((m: { user_id: string }) => m.user_id).filter((u: string) => u !== group.created_by), JSON.stringify({
+      ...socialFor('joined_group', who(from), group.name), url: `${SITE_URL}/#groups`, tag: `joined-${gid}-${joined}`,
+    }));
+  }
+
+  // A group came to an end. Its rows are gone, so who was in it and what it was called come
+  // with the call; `people` is empty when nobody else was in it. Then its files, which were
+  // written down as it went. Any that do not go now, wheelday tries again.
+  if (kind === 'group_ended') {
+    const { group_id: gid, name, by, people = [] } = record ?? {};
+    const [from] = by ? await rest(`profiles?id=eq.${by}&select=username,display_name`).catch(() => []) : [];
+    const told = people.length && name ? await blast(people, JSON.stringify({
+      ...groupDeletedFor(from ? who(from) : 'The owner', name), url: `${SITE_URL}/#groups`, tag: `group-gone-${gid}`,
+    })).then(r => r.json()).catch(e => ({ error: String(e) })) : { sent: 0 };
+    const files = await removeGone(goneDeps(rest, SUPABASE_URL, SERVICE_KEY, removeObject))
+      .catch(e => { console.error('notify: could not remove a deleted group\'s files', String(e)); return { error: String(e) }; });
+    return Response.json({ told, files });
   }
 
   // A story is gone in a day, so its notification goes to the story rather than to a post.

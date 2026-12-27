@@ -746,6 +746,40 @@ button.rg{border:0;font:inherit}
 .menu button{background:none;text-align:left;padding:14px 4px;font-size:15px;font-weight:700;border-bottom:1px solid var(--hair);border-radius:0}
 .menu button:last-child{border-bottom:0}
 .menu button.bad{color:#d1344f}
+.menu button em{display:block;font-style:normal;font-size:12.5px;font-weight:600;color:var(--muted);margin-top:2px}
+.menu button.swrow{padding-right:4px;white-space:normal;display:flex;align-items:center;justify-content:space-between;gap:12px}
+/* Finding a group: the three ways in, the search, and what comes back. */
+.ways{display:flex;flex-direction:column;gap:10px;margin-top:20px}
+.way{display:flex;align-items:center;gap:14px;width:100%;text-align:left;white-space:normal;background:var(--soft);color:var(--text);border-radius:var(--r-card);padding:16px}
+.way svg{width:21px;height:21px;flex:none;fill:none;stroke:currentColor;stroke-width:2;stroke-linecap:round;stroke-linejoin:round}
+.way svg.go{width:17px;height:17px}
+.way .grow{min-width:0}
+.way b{display:block;font-size:15.5px;font-weight:700}
+.way em{display:block;font-style:normal;font-size:13px;font-weight:500;opacity:.72;margin-top:2px}
+.way.first{background:var(--mk);color:var(--onmk)}
+.auth.start .foot .ghost{width:auto;margin:0;padding:8px 0}
+.auth.start .foot{margin-top:auto;padding-top:24px;display:flex;align-items:center;justify-content:space-between;gap:12px}
+.find{padding:0 18px calc(110px + env(safe-area-inset-bottom))}
+.find h2{font-size:26px;margin:18px 0 14px}
+.find .fbox{display:flex;align-items:center;gap:10px;background:var(--soft);border-radius:var(--r-box);padding:0 14px}
+.find .fbox svg{width:19px;height:19px;flex:none;fill:none;stroke:var(--muted);stroke-width:2;stroke-linecap:round}
+.find .fbox input{background:none;padding-left:0;padding-right:0;margin:0;outline:none;box-shadow:none}
+.find .fbox:focus-within{box-shadow:0 0 0 2px var(--mk)}
+.find .sec{font-size:12px;font-weight:700;letter-spacing:.08em;text-transform:uppercase;color:var(--muted);margin:20px 0 10px}
+.fcard{display:flex;align-items:center;gap:12px;width:100%;text-align:left;white-space:normal;background:var(--soft);color:var(--text);border-radius:var(--r-card);padding:14px;margin-bottom:10px}
+.fcard .grow{min-width:0}
+.fcard b{display:block;font-size:15px;font-weight:700;overflow-wrap:anywhere}
+.fcard .grow span{display:block;font-size:13px;color:var(--muted);font-weight:500;margin-top:1px}
+.fcard>button{flex:none}
+.fcard>button.asked{background:none;color:var(--mkt);padding-left:4px;padding-right:4px}
+.fcard svg.go{width:17px;height:17px;flex:none;fill:none;stroke:currentColor;stroke-width:2;stroke-linecap:round;stroke-linejoin:round}
+.find .fnote{text-align:center;color:var(--muted);font-size:13px;font-weight:500;margin:22px 0 0}
+.two2{display:flex;gap:10px;margin:0 18px}
+.two2 button{flex:1}
+.two2 .dark{background:var(--text);color:var(--bg)}
+.card.asking{background:var(--mktint)}
+.card.asking .muted{color:var(--mkt)}
+.card.asking .no{background:var(--card)}
 #story .seenby b{font-size:14.5px;font-weight:800}
 /* Answering one: a heart and an emoji, along the bottom where a thumb already is. */
 #story .answer{position:absolute;right:10px;bottom:calc(10px + env(safe-area-inset-bottom));z-index:3;
@@ -2416,7 +2450,7 @@ if (typeof supabase === 'undefined') {
 // Kept in step with VERSION in sw.js, and checked by test/static.test.mjs. It is what
 // answers "which build is this phone actually running", which is the first thing worth
 // knowing about a fault that only happens on somebody's own device.
-const BUILD = 'quota-v215';
+const BUILD = 'quota-v216';
 const SUPABASE_URL = 'https://txvjakpeyfnzigtsvmja.supabase.co';
 const SUPABASE_KEY = 'eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBhYmFzZSIsInJlZiI6InR4dmpha3BleWZuemlndHN2bWphIiwicm9sZSI6ImFub24iLCJpYXQiOjE3ODgyOTgzMDgsImV4cCI6MjEwMzg3NDMwOH0.W5YleWkxqjWFN-V9THtpO7Jcwy6LalqIYyAblXjkb9c';
 // Max video size. 50 MB is the hard cap on Supabase's free plan (verified: 50 MB uploads, 51 MB rejected).
@@ -2525,6 +2559,8 @@ let quiet = 0;
 // A request that never reached the server, as opposed to one the server said no to.
 const netErr = e => /failed to fetch|load failed|networkerror|network request failed|fetch failed|aborted|abort/i.test(String((e && (e.message || e.name)) || e || ''));
 const q = async p => { const {data, error} = await p; if (error) { if (!quiet) { tell(friendlyError(error)); error.shown = true; } throw error; } return unhide(data); };
+// The same, for whoever says what went wrong themselves.
+const must = async p => { const {data, error} = await p; if (error) throw error; return data; };
 // ---- what a report took out of sight (schema v56)
 // A reported post, story, comment or message is hidden at once from everybody but whoever
 // made it, and one taken down is gone for good. The database already does this for
@@ -2573,7 +2609,7 @@ function friendlyError(err, fallback) {
   const m = String((err && (err.message || err.error_description || err.msg)) || (typeof err === 'string' ? err : '') || '');
   const code = String((err && (err.code || err.error_code)) || ''), status = err && err.status;
   if ((typeof navigator !== 'undefined' && navigator.onLine === false) || /failed to fetch|load failed|networkerror|network request failed|fetch failed|could not reach/i.test(m)) return "Couldn't reach Quota. Check your connection.";
-  if (/a lot in a short time/i.test(m)) return m;
+  if (/a lot in a short time|a lot of searching|a lot of requests for one day|is under review, so it can't|isn't the group's name|that group can't be joined/i.test(m)) return m[0].toUpperCase() + m.slice(1) + (/[.!?]$/.test(m) ? '' : '.');
   if (code === '23514' && /_len\b/.test(m)) return "That's too long. Shorten it and try again.";
   if (status === 429 || /rate limit|too many|security purposes/i.test(m)) return "That's a lot of tries in a row. Wait a minute and try again.";
   if (/otp_expired/.test(code) || /token has expired or is invalid|invalid otp/i.test(m)) return 'That code is wrong or has expired. Send a new one and try again.';
@@ -2587,6 +2623,7 @@ function friendlyError(err, fallback) {
   if (/no content provided|upload (failed|interrupted)|aborted|interrupted/i.test(m)) return "The upload didn't finish. Try again.";
   if (['42703', '42P01', '42883', 'PGRST202', 'PGRST204', 'PGRST205'].includes(code) || /does not exist|schema cache|could not find the/i.test(m)) return "This isn't available yet.";
   if (/sent a lot of reports today/i.test(m)) return m;
+  if (/this account is suspended/i.test(m)) return SUSPENDED_LINE;
   if (typeof S !== 'undefined' && S.me && S.me.suspended_at && (code === '42501' || /row-level security/i.test(m))) return SUSPENDED_LINE;
   if (code === '42501' || /row-level security|permission denied|not a member of that group/i.test(m)) return "You can't do that here.";
   if (status === 401 || /jwt expired|not authenticated/i.test(m)) return 'You were signed out. Log in again.';
@@ -2648,7 +2685,7 @@ const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt
 const jsq = s => esc(JSON.stringify(String(s ?? '')));
 // Made by a function rather than written out once, so the example crews (demoState) start
 // from exactly the same shape the app does and every screen finds what it expects.
-const freshS = () => ({blocked: new Set(), mut: {}, cseen: {}, settle: [], joined: {}, noForfeits: true, creply: null, mreply: null, needEmail: false, emailLater: false, editEmail: false, email: '', emailTo: '', sentTo: '', sub: null, installAfter: null, more: 0, invited: undefined, me: null, profiles: {}, friends: [], groups: [], posts: [], comments: [], totals: [], invites: [], wheels: [], spins: [], ticks: [], likes: [], reacts: [], stories: [], seen: [], views: [], slikes: [], sreacts: [], badges: [], clikes: [], spost: {}, hist: [], feedEnd: {}, cursor: {}, days: {}, allFrom: 0, flags: [], fvotes: [], flag: null,
+const freshS = () => ({find: null, asks: [], blocked: new Set(), mut: {}, cseen: {}, settle: [], joined: {}, noForfeits: true, creply: null, mreply: null, needEmail: false, emailLater: false, editEmail: false, email: '', emailTo: '', sentTo: '', sub: null, installAfter: null, more: 0, invited: undefined, me: null, profiles: {}, friends: [], groups: [], posts: [], comments: [], totals: [], invites: [], wheels: [], spins: [], ticks: [], likes: [], reacts: [], stories: [], seen: [], views: [], slikes: [], sreacts: [], badges: [], clikes: [], spost: {}, hist: [], feedEnd: {}, cursor: {}, days: {}, allFrom: 0, flags: [], fvotes: [], flag: null,
   msgs: [], mreacts: [], reads: [], chat: null, flagFrom: null, who: null, pro: {}, settings: false, one: null, story: null, draft: null, openPost: null, fq: '', frows: [], fbusy: false, ferr: '', tab: 'feed', open: null, noComments: false, noFlags: false, noChat: false, auth: 'welcome', push: 'checking', booting: true, legal: null});
 let S = freshS();
 const me = () => S.me;
@@ -3402,7 +3439,7 @@ const names = ids => { const n = ids.map(id => id === me().id ? 'you' : name(use
 const SNAPDB = 'quota-snap', SNAPSTORE = 'snap';
 const SNAP_KEYS = ['friends', 'invites', 'groups', 'posts', 'totals', 'wheels', 'spins', 'ticks', 'likes', 'reacts',
   'stories', 'views', 'slikes', 'sreacts', 'badges', 'clikes', 'seen', 'flags', 'fvotes', 'msgs', 'mreacts', 'reads',
-  'settle', 'joined', 'comments', 'profiles', 'spost', 'feedEnd', 'cursor', 'days', 'allFrom', 'noFlags', 'noForfeits', 'noChat', 'noComments', 'needEmail', 'email', 'meta'];
+  'settle', 'joined', 'asks', 'comments', 'profiles', 'spost', 'feedEnd', 'cursor', 'days', 'allFrom', 'noFlags', 'noForfeits', 'noChat', 'noComments', 'needEmail', 'email', 'meta'];
 const snapTx = (mode, run) => new Promise((res, rej) => {
   const r = indexedDB.open(SNAPDB, 1);
   r.onupgradeneeded = () => r.result.createObjectStore(SNAPSTORE);
@@ -3467,7 +3504,7 @@ async function fetchAll() {
   // of the load, which takes the whole app with it. A missing function comes back as
   // {error} rather than a rejection anyway; the catch is for the network failing.
   try { await sb.rpc('close_due_flags'); } catch (e) {}
-  const [fr, inv, gm, groups, posts, totals, wheels, stages, spins, ticks, likes, reacts, stories, seen, slikes, sreacts, badges, clikes, flags, fvotes, msgs, mreacts, reads, settle, blocks, held] = await Promise.all([
+  const [fr, inv, gm, groups, posts, totals, wheels, stages, spins, ticks, likes, reacts, stories, seen, slikes, sreacts, badges, clikes, flags, fvotes, msgs, mreacts, reads, settle, blocks, held, asks] = await Promise.all([
     q(sb.from('friendships').select('a,b')),
     q(sb.from('invites').select('*')),
     q(sb.from('group_members').select('*')),
@@ -3512,12 +3549,15 @@ async function fetchAll() {
     // Somebody else's post waiting on a report: hidden from you, but its numbers still count
     // for their day, so the group's chips and streaks do not change while it waits (v56).
     soft(sb.rpc('held_posts')),
+    // Who is asking to join a group of yours. Softly: nobody can until v74 is run.
+    soft(sb.rpc('join_requests_for_me')),
   ]);
   // Somebody you blocked is gone from everything you see, on this load and every one after:
   // what they posted, their stories, comments, messages, likes and invites. Their numbers
   // still count toward the group's day. Blocking hides them from you; it does not rewrite
   // anybody else's streak.
   S.blocked = new Set((blocks || []).map(b => b.user_id));
+  S.asks = (Array.isArray(asks) ? asks : []).map(a => ({id: a.id, groupId: a.group_id, u: {id: a.user_id, username: a.username, display_name: a.display_name, avatar_path: a.avatar_path}}));
   S.noFlags = flags === null;
   S.noForfeits = settle === null;
   S.settle = (settle || []).map(r => ({g: r.group_id, u: r.user_id, d: r.day, at: r.settled_at ? Date.parse(r.settled_at) : null, by: r.settled_by}));
@@ -3908,6 +3948,7 @@ function screenHTML() {
   if (S.askJoin) return askJoinView(S.askJoin);
   // Nothing else is reachable until there is a group. Checked after the terms so the
   // order of the two screens is always the same one.
+  if (S.find) return findView();
   if (!myGroups().length && !S.settings) return needGroupView();
   if (S.installAfter) return installView(S.installAfter);
   const g = S.open && S.groups.find(x => x.id === S.open && x.members.includes(m.id));
@@ -5684,10 +5725,15 @@ function groupCard(g) {
 }
 function groupsView() {
   const mine = myGroups(), invites = S.invites.filter(i => i.type === 'group' && i.to === me().id && S.groups.some(g => g.id === i.groupId));
-  return smallHdr('Groups') + (invites.length ? `<h3>Invites</h3>` + invites.map(i => { const g = S.groups.find(x => x.id === i.groupId); return `<div class="card"><div class="row">${av(user(i.from), 'lg')}<div class="grow"><b>${esc(g.name)}</b><div class="muted">${esc(name(user(i.from)))} invited you · ${quotaText(g)}</div></div></div>
+  // Only your own groups' requests ever come back from the server; asked again here for the
+  // moment between somebody getting in and the next load.
+  const asks = (S.asks || []).map(a => ({...a, g: mine.find(g => g.id === a.groupId)})).filter(a => a.g && !a.g.members.includes(a.u.id));
+  return smallHdr('Groups') + `<div class="two2"><button onclick="openFind()">Join a group</button><button class="dark" onclick="groupDlg()">New group</button></div>`
+    + asks.map(a => `<div class="card asking" data-ask="${a.id}"><div class="row">${av(a.u, 'lg')}<div class="grow"><b>${esc(name(a.u))} requested to join ${esc(a.g.name)}</b><div class="muted">@${esc(a.u.username || '')}</div></div></div>
+      <div class="row" style="margin-top:12px"><button class="primary grow" onclick="answerAsk(${a.id},true)">Accept</button><button class="grow no" onclick="answerAsk(${a.id},false)">Decline</button></div></div>`).join('')
+    + (invites.length ? `<h3>Invites</h3>` + invites.map(i => { const g = S.groups.find(x => x.id === i.groupId); return `<div class="card"><div class="row">${av(user(i.from), 'lg')}<div class="grow"><b>${esc(g.name)}</b><div class="muted">${esc(name(user(i.from)))} invited you · ${quotaText(g)}</div></div></div>
       <div class="row" style="margin-top:12px"><button class="small primary grow" onclick="accept(${i.id})">Accept</button><button class="small grow" onclick="decline(${i.id})">Decline</button></div></div>`; }).join('') : '')
-    + `<div class="row between" style="margin:18px 18px 0"><h3 style="margin:0">My groups</h3><button class="small teal" onclick="groupDlg()">＋ New group</button></div>`
-    + (mine.length ? mine.map(groupCard).join('') : `<div class="card empty"><b>No groups yet</b><p class="muted">Start one and invite your friends.</p></div>`);
+    + (mine.length ? mine.map(groupCard).join('') : `<div class="card empty"><b>No groups yet</b><p class="muted">Join one, or start your own.</p></div>`);
 }
 // ---- who is still out, and how long they have
 // Only ever drawn inside a group's own screen, so it is only ever read by that group:
@@ -5894,19 +5940,111 @@ const PRESETS = [
 const presetGroup = i => ({name: PRESETS[i].name, goal: '', quotas: [{metric: PRESETS[i].metric, target: PRESETS[i].target}]});
 // A group whose goal is what the practice was, at the size it was done.
 const practiceGroup = () => ({name: '', goal: '', quotas: [{metric: practice.metric, target: practice.amount}]});
+const ICO = {
+  search: '<svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="11" cy="11" r="6.5"/><path d="M16 16l4.5 4.5"/></svg>',
+  link: '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M10 14a4 4 0 0 0 5.7 0l3-3a4 4 0 0 0-5.7-5.7l-1 1M14 10a4 4 0 0 0-5.7 0l-3 3A4 4 0 0 0 11 18.7l1-1"/></svg>',
+  plus: '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 5v14M5 12h14"/></svg>',
+  go: '<svg class="go" viewBox="0 0 24 24" aria-hidden="true"><path d="M9 5l7 7-7 7"/></svg>'};
+// ---- finding a group
+// The server answers with a group's picture, name, goal and how many are in it, and that is
+// all this screen has to draw with (v74). Every group is private: asking is a request, and
+// whoever owns the group says yes or no.
+let findSeq = 0, findTimer = null;
+function openFind() { S.find = {q: '', groups: [], people: [], busy: false, err: '', who: null}; S.settings = false; stackOn(); }
+function closeFind() {
+  if (S.find && S.find.who) { S.find = {...S.find, who: null}; return stackOff(); }
+  S.find = null; stackOff();
+}
+function typeFind(v) {
+  const f = S.find; if (!f) return;
+  f.q = v; f.err = '';
+  clearTimeout(findTimer);
+  const term = v.trim();
+  findSeq++;                               // whatever is on its way back is for what was typed before
+  if (term.replace(/^@/, '').length < 2) { f.groups = []; f.people = []; f.busy = false; f.done = ''; return paintFind(); }
+  f.busy = true; paintFind();
+  findTimer = setTimeout(() => runFind(term), 300);
+}
+async function runFind(term) {
+  const seq = ++findSeq, f = S.find;
+  try {
+    const d = await must(sb.rpc('find_groups', {p_q: term}));
+    if (seq !== findSeq || S.find !== f && !(S.find && S.find.q === f.q)) return;
+    Object.assign(S.find, {groups: d.groups || [], people: d.people || [], busy: false, done: term});
+  } catch (e) {
+    if (seq !== findSeq || !S.find) return;
+    Object.assign(S.find, {busy: false, err: friendlyError(e, "Couldn't search right now. Try again in a moment.")});
+  }
+  paintFind();
+}
+async function openFinder(id) {
+  const p = S.find.people.find(x => x.id === id); if (!p) return;
+  const who = {p, groups: null, err: ''};
+  S.find = {...S.find, who}; stackOn();
+  try { who.groups = await must(sb.rpc('groups_of_person', {p_user: id})) || []; }
+  catch (e) { who.err = friendlyError(e, "Couldn't load their groups. Try again in a moment."); }
+  paintFind();
+}
+function paintFind() { if (S.find && $('#fgr')) redraw('#fgr', findList()); }
+const goalOf = g => { const x = {...g, quotas: Array.isArray(g.quotas) ? g.quotas : []}; return doesLine(x.quotas, x) || 'No goal yet'; };
+const findCard = g => `<div class="fcard" data-find="${g.id}">${gav(g, 'lg')}<div class="grow"><b>${esc(g.name)}</b><span>${esc(goalOf(g))} · ${+g.people || 0} ${+g.people === 1 ? 'person' : 'people'}</span></div>
+  <button type="button" class="${g.requested ? 'asked' : 'primary'}" onclick="askJoin(${g.id})">${g.requested ? 'Requested' : 'Request'}</button></div>`;
+function findList() {
+  const f = S.find;
+  if (f.who) return f.who.err ? `<p class="warn">${esc(f.who.err)}</p>` : !f.who.groups ? `<p class="muted">Loading…</p>`
+    : f.who.groups.map(findCard).join('') || `<p class="muted">No groups you can ask to join.</p>`;
+  if (f.err) return `<p class="warn" style="margin-top:16px">${esc(f.err)}</p>`;
+  const none = !f.groups.length && !f.people.length;
+  if (none && f.busy) return `<p class="muted" style="margin-top:16px">Searching…</p>`;
+  if (none && f.done && f.q.trim()) return `<p class="muted" style="margin-top:16px">Nothing goes by that.</p>`;
+  if (none) return `<div class="ways" style="margin-top:14px"><button type="button" class="way" onclick="joinDlg()">${ICO.link}<span class="grow"><b>I have an invite link</b><em>Paste it and you're in</em></span>${ICO.go}</button></div>`;
+  return (f.groups.length ? `<p class="sec">Groups</p>${f.groups.map(findCard).join('')}` : '')
+    + (f.people.length ? `<p class="sec">People</p>${f.people.map(p => `<button type="button" class="fcard" onclick="openFinder(${jsq(p.id)})">${av(p, 'lg')}<span class="grow"><b>${esc(name(p))}</b><span>@${esc(p.username || '')} · ${plural(+p.groups || 0, 'group')}</span></span>${ICO.go}</button>`).join('')}` : '');
+}
+function findView() {
+  const w = S.find.who;
+  return `<button class="backx" onclick="closeFind()" aria-label="Back"><svg viewBox="0 0 24 24"><path d="M15 5l-7 7 7 7"/></svg></button><div class="find">
+    ${w ? `<h2>${esc(name(w.p))}'s groups</h2>` : `<h2>Find a group</h2>
+    <label class="fbox">${ICO.search}<input id="findq" type="search" value="${esc(S.find.q)}" placeholder="Group name or person" aria-label="Group name or person" maxlength="60"
+      autocapitalize="none" autocomplete="off" autocorrect="off" spellcheck="false" enterkeyhint="search" oninput="typeFind(this.value)"></label>`}
+    <div id="fgr">${findList()}</div>
+    <p class="fnote">Groups are private. The owner accepts your request.</p></div>`;
+}
+// Asking, and taking it back. The button answers at once and the server is told behind it.
+async function askJoin(gid) {
+  const all = S.find ? [...S.find.groups, ...((S.find.who || {}).groups || [])].filter(g => g.id === gid) : [];
+  if (!all.length || all[0].asking) return;
+  const was = !!all[0].requested, g = all[0];
+  if (was && !await ask({title: `Cancel your request to ${g.name}?`, ok: 'Cancel request', cancel: 'Keep it'})) return;
+  const set = (on, busy) => { all.forEach(x => { x.requested = on; x.asking = busy; }); paintFind(); };
+  set(!was, true);
+  try {
+    const got = await must(sb.rpc(was ? 'cancel_join' : 'ask_to_join', {gid}));
+    set(!was, false);
+    if (got === 'member') { S.find = null; backY.length = 0; await load(); openGroup(gid); }
+  } catch (e) { set(was, false); tell(friendlyError(e, "That didn't go through. Try again in a moment.")); }
+}
+async function answerAsk(id, yes) {
+  const a = (S.asks || []).find(x => x.id === id); if (!a) return;
+  S.asks = S.asks.filter(x => x !== a); render();
+  try { await must(sb.rpc('answer_join', {p_id: id, p_yes: yes})); }
+  catch (e) { S.asks = [...S.asks, a]; render(); return tell(friendlyError(e, "That didn't go through. Try again in a moment.")); }
+  if (yes) toast(`${name(a.u)} is in ${(S.groups.find(g => g.id === a.groupId) || {}).name || 'the group'}`);
+  load();
+}
 function needGroupView() {
-  // A practice waiting to be posted: its goal first and marked, and New group already set to
-  // it when there is no such goal among these.
+  // A practice waiting to be posted: Start a group opens already set to it.
   const x = practiceToday(), at = x ? PRESETS.findIndex(p => p.metric === x.metric) : -1;
-  const order = at < 0 ? PRESETS.map((_, i) => i) : [at, ...PRESETS.map((_, i) => i).filter(i => i !== at)];
   return `<div class="auth start"><div class="word">${LOGO(true)}Quota</div>
     ${x ? `<div class="saved"><b>Your ${esc(amountText(x))} ${x.amount === 1 ? 'is' : 'are'} saved</b>
       <p>${x.amount === 1 ? 'It posts' : 'They post'} as your first proof today, as soon as your crew is made.</p></div>` : ''}
-    <h2>Start your crew</h2><p>Quota is a group thing: proof goes to the people doing it with you. Pick a goal to start from, or make your own.</p>
-    <div class="presets">${order.map(i => `<button type="button"${i === at ? ' class="on"' : ''} onclick="groupDlg(presetGroup(${i}))">${esc(PRESETS[i].label)}<span>a day</span></button>`).join('')}</div>
-    <button class="primary" onclick="${x && at < 0 ? 'groupDlg(practiceGroup())' : 'groupDlg()'}">New group</button>
-    <button class="alt" onclick="joinDlg()">Join with a link</button>
-    <p class="muted small" style="margin-top:auto;padding-top:24px">Signed in as ${esc(name(me()))}. <button type="button" class="ghost" onclick="logout()">Log out</button></p></div>`;
+    <h2>Find your crew</h2><p>Quota works in groups. Join one, or start your own.</p>
+    <div class="ways">
+      <button type="button" class="way first" onclick="openFind()">${ICO.search}<span class="grow"><b>Find a group</b><em>Search by name or person</em></span>${ICO.go}</button>
+      <button type="button" class="way" onclick="joinDlg()">${ICO.link}<span class="grow"><b>I have an invite link</b><em>Paste it and you're in</em></span>${ICO.go}</button>
+      <button type="button" class="way" onclick="groupDlg(${x ? at < 0 ? 'practiceGroup()' : `presetGroup(${at})` : ''})">${ICO.plus}<span class="grow"><b>Start a group</b><em>Pick a goal and invite friends</em></span>${ICO.go}</button>
+    </div>
+    <div class="foot"><span class="muted small">Signed in as @${esc(me().username || '')}</span><button type="button" class="ghost" onclick="logout()">Log out</button></div></div>`;
 }
 // The same starting points inside the form, for a group started from the Groups tab.
 // Only an empty name is filled: one already typed is somebody's choice.
@@ -6835,7 +6973,7 @@ function groupView(g) {
       <svg viewBox="0 0 24 24"><path d="M20.5 12a8 8 0 0 1-8.5 8 9 9 0 0 1-3.6-.7L4 20.5l1.3-4a8.2 8.2 0 0 1-.8-3.6 8 8 0 0 1 8-8 8 8 0 0 1 8 7.1z"/></svg>
       Chat${unreadIn(gKey(g.id)) ? `<i class="num">${num(unreadIn(gKey(g.id)))}</i>` : ''}</button></div>`}
     ${demo ? '' : `<div class="row" style="margin-top:8px"><button class="teal grow" onclick="inviteDlg(${g.id})">Invite a friend</button></div>`}
-    <div class="row" style="margin-top:8px"><button class="small grow" id="histbtn" onclick="openSub('month',${g.id})">History${!demo && freshRecaps(g) ? `<i class="num dot">${freshRecaps(g)}</i>` : ''}</button></div>
+    <div class="row" style="margin-top:8px"><button class="small grow" id="histbtn" onclick="openSub('month',${g.id})">History${!demo && freshRecaps(g) ? `<i class="num dot">${freshRecaps(g)}</i>` : ''}</button>${demo ? '' : `<button class="small grow" onclick="shareStreak(${g.id})">Share streak</button>`}</div>
     ${demo ? '' : `<div class="row" style="margin-top:8px"><button class="ghost grow" onclick="manageDlg(${g.id})">Manage${g.muted ? ' \u00b7 muted' : ''}</button></div>`}</div>
   <h3>Crew</h3>
   ${missLine(g)}
@@ -9121,7 +9259,7 @@ async function deleteAccount(f) {
 }
 function groupsShownDlg() {
   const m = me(), gs = myGroups(), want = m.shown_groups || [];
-  dlg(`<h2>Groups on your profile</h2><p class="muted">Whichever you tick shows as a chip with your streak in it. Nobody sees a group they are not already in.</p>
+  dlg(`<h2>Groups on your profile</h2><p class="muted">Whichever you tick shows as a chip with your streak in it. Only people in that group see its chip. Others can find a group by searching, but only its picture, name, goal and size.</p>
     <form onsubmit="event.preventDefault();saveShownGroups(this)">
       ${gs.length ? gs.map(g => `<label class="check" style="margin-top:14px"><input type="checkbox" name="g" value="${g.id}" ${want.includes(g.id) ? 'checked' : ''}><span>${esc(g.name)}</span></label>`).join('')
         : '<p class="muted" style="margin-top:12px">You are not in any groups yet.</p>'}
@@ -9971,10 +10109,10 @@ function setupView() {
 // Bump TERMS_VERSION when any of them changes in a way that matters. It is written down
 // against each account, so it is always possible to say which wording somebody agreed to,
 // and an account on an older one is asked to agree again.
-const TERMS_VERSION = '2026-11-17';
+const TERMS_VERSION = '2026-12-27';
 // The date the documents say they were last changed. Usually TERMS_VERSION; later than it
 // when the wording moved in a way that asks nobody to agree again, like a new contact address.
-const LEGAL_UPDATED = '2026-12-14';
+const LEGAL_UPDATED = '2026-12-27';
 // Where every contact line in the documents points. support@ reaches both co-founders.
 const CONTACT = 'support@hitquota.app';
 // The website, where the same documents are published for anyone without the app, and
@@ -10006,7 +10144,7 @@ const LEGAL = {
 <li><b>Words.</b> What you type is checked against a list of slurs, sexually explicit words and strong swearing before it is saved, and refused if it has one in it.</li>
 <li><b>Reporting.</b> Every post, story, comment, message and profile can be reported from inside the app. A post, story, comment or message that is reported is hidden from everybody but whoever posted it while we look, and every report is reviewed within 24 hours. You can also report by email to <a href="mailto:${CONTACT}">${CONTACT}</a>.</li>
 <li><b>Blocking.</b> Anybody can be blocked. Everything they make is hidden from you straight away, and they are not told.</li>
-<li><b>Groups.</b> Whoever made a group can remove any post from it. Anybody in a group can question a post's proof, and the group decides whether it counts.</li>
+<li><b>Groups.</b> The owner of a group decides who may join from a search, can remove any post from it, and can delete the group with everything in it. The owner is whoever made it, or whoever has been in it longest once they leave. Anybody in a group can question a post's proof, and the group decides whether it counts.</li>
 <li><b>Take-downs.</b> Content that breaks these terms or the guidelines is taken down. Whoever posted it is emailed from safety@hitquota.app saying what was taken down and why, and it counts as a strike.</li>
 <li><b>Warnings and suspension.</b> Strikes count for 180 days. The first is a warning, the second a final warning, and the third suspends the account. Nudity or sexual content, threats, and hate suspend an account the first time. A suspended account can still sign in and look, but cannot post, comment or message.</li>
 <li><b>Removal.</b> We can also delete an account, or stop it from signing in again, when it breaks these terms badly or repeatedly. Anything sexual involving somebody under 18 is reported to the authorities.</li>
@@ -10019,7 +10157,9 @@ const LEGAL = {
 <h3>If things go wrong</h3>
 <p>Quota is free and is provided as it is. We work to keep it running and your data safe, but we cannot promise it will never be unavailable or lose something. As far as the law allows, we are not liable for indirect losses, or for what other people post or do. Nothing here takes away rights you have under the law where you live.</p>
 <h3>Ending it</h3>
-<p>You can stop using Quota and delete your account whenever you like. We can suspend or remove an account that breaks these terms, and we may change or stop the app. If these terms change in a way that matters you will be asked to agree again before carrying on.</p>
+<p>You can stop using Quota and delete your account whenever you like. We can suspend or remove an account that breaks these terms.</p>
+<h3>Changes to Quota and to these terms</h3>
+<p>We may change Quota, or any part of it, or stop it, at any time. We may also change these terms at any time. When a change to the terms matters, you will be asked to agree again before carrying on. The date at the top says when they last changed.</p>
 <h3>The app stores</h3>
 <p>If you download Quota from Apple's App Store, it is licensed to you under Apple's <a href="https://www.apple.com/legal/internet-services/itunes/dev/stdeula/" target="_blank" rel="noopener noreferrer">standard licence agreement for apps</a>, and these terms of use apply on top of it. These terms are between you and Quota, not Apple, and Apple has no responsibility for the app or its content. Apple and its subsidiaries may enforce these terms as third-party beneficiaries.</p>
 <h3>Contact</h3>
@@ -10037,13 +10177,13 @@ const LEGAL = {
 <h3>What Quota keeps</h3>
 <ul>
 <li><b>Your account.</b> Your email address, a username, and a password stored only as a hash — nobody, including whoever runs Quota, can read it back. Your email is used to confirm the account, to reset your password, and for the emails described below, and is never shown to anyone else.</li><li><b>About you.</b> Your full name and date of birth, which you give when you finish signing up. Accounts made before October 2026 may also have a gender on them, which is no longer asked for.</li><li><b>Signing in with Apple or Google.</b> If you use one of them, it tells Quota your name and email address. If you choose to hide your email from Apple, Quota only ever sees the forwarding address Apple gives it. If you sign in with Apple, Quota also keeps the token Apple gives it for your account on its server, only so it can tell Apple to disconnect Quota when you delete your account; it is deleted with the account.</li>
-<li><b>Your profile.</b> A display name, a bio and a picture, if you add them, and which of your groups you have chosen to show on it.</li>
+<li><b>Your profile.</b> A display name, a bio and a picture, if you add them, and which of your groups you have chosen to show on it as a chip.</li>
 <li><b>What you post.</b> Proof clips and pictures, the amount and the metric, the caption, the day, and whether you put it on your profile.</li>
 <li><b>What you write.</b> Comments, messages, stories, and the words on them.</li>
 <li><b>What you tap.</b> Likes, reactions, and which stories you have watched.</li>
 <li><b>Your groups.</b> Names, goals, quotas, active days, wheels, spins and results, forfeits and who marked them paid, and the group's awards each month.</li>
 <li><b>Questioned proof.</b> If you question a post's proof, that you did and why, and each person's vote on it.</li>
-<li><b>Friends and invites.</b> Who you are friends with, and invitations sent or received.</li>
+<li><b>Friends, invites and requests.</b> Who you are friends with, invitations sent or received, and the groups you have asked to join, with the answer.</li>
 <li><b>Your time zone</b>, so that a reminder arrives in your morning and not somebody else's.</li>
 <li><b>A push subscription</b>, only if you turn notifications on. Turning them off deletes it.</li>
 <li><b>When you last read each chat.</b> The people in that chat can see it, as "Seen" under what they sent you. Turn off Seen in Settings and nobody can, and you no longer see theirs.</li>
@@ -10061,7 +10201,8 @@ const LEGAL = {
 <li>When you question somebody's proof, the group sees that you did and why, and how the vote went.</li>
 <li>Anything you tick onto your profile is visible to anyone who can open your profile.</li>
 <li>Your stories are visible for 24 hours to the people you share a group with. Whoever posted a story is shown who watched it.</li>
-<li>Your username, display name and picture are visible to anyone searching for somebody to add.</li>
+<li>Your username, display name and picture are visible to anyone searching for somebody to add, or for a group to join.</li>
+<li>Your groups can be found. Anyone with an account can search for a group by its name, or by somebody in it, and see its picture, its name, its goal and how many people are in it. They cannot see who is in it, its posts, its chat or its forfeit. Opening a person in that search lists the groups they are in, whether or not they show them on their profile. When you ask to join, the group's owner sees your username, display name and picture.</li>
 <li>Reports, strikes and suspensions are seen only by you and by the two people who run Quota, who review them. Whoever you report is never told it was you.</li>
 <li>If you add a Quota widget, or the countdown on your lock screen, it shows your streak, what is left today, and which of your crew are done, to anyone who can see your phone's screen.</li>
 <li>Your password is visible to nobody.</li>
@@ -10080,7 +10221,7 @@ const LEGAL = {
 <h3>When we would share it otherwise</h3>
 <p>Only if the law requires it, or to protect somebody from serious harm. Anything sexual involving somebody under 18 is reported to the National Center for Missing &amp; Exploited Children and kept as evidence.</p>
 <h3>How long it is kept</h3>
-<p>Posts, comments, messages and profiles are kept until you delete them or delete your account. Deleting a post deletes its file, and deleting your account (Settings → Delete account) deletes everything in it straight away, files included. A story stops being shown 24 hours after it goes up, but the row and the file behind it stay until the story is deleted.</p>
+<p>Posts, comments, messages and profiles are kept until you delete them or delete your account. Deleting a post deletes its file. When a group is deleted, by its owner or because the last person left, everything everyone posted in it goes too, files included. Deleting your account (Settings → Delete account) deletes everything in it straight away, files included. A story stops being shown 24 hours after it goes up, but the row and the file behind it stay until the story is deleted.</p>
 <p>A few things are kept after that, and nothing else is: a report, with its copy of what was reported, for as long as it takes to deal with it; something taken down for breaking the rules, kept privately as evidence and never shown to anyone, with the record of the decision and any strike; and the record of you agreeing to the terms and this policy, because it is the proof of what was agreed if that is ever in question. It holds nothing but what is listed above, and nobody can change it.</p>
 <h3>What you can ask for</h3>
 <p>You can delete your account and everything in it yourself, from Settings. You can also ask for a copy of everything held about you, or for it to be corrected: email <a href="mailto:${CONTACT}">${CONTACT}</a> and it will be done within 30 days.</p>
@@ -10180,7 +10321,7 @@ function closeLegal() { S.legal = null; stackOff(); }
 const needsTerms = m => m.terms_accepted_at === null || (m.terms_version !== undefined && (m.terms_version || '') < TERMS_VERSION);
 function acceptView() {
   return `<div class="auth"><div class="word">${LOGO(true)}Quota</div>
-    <h2>One thing first</h2><p>Quota's terms and guidelines have changed. Have a read, then agree once. There is no tolerance for objectionable content or abusive behaviour, and anything can be reported from inside the app.</p>
+    <h2>One thing first</h2><p>Quota's terms and privacy policy have changed. New this time: people can search for a group by its name, or by who is in it, and ask its owner to join. Have a read, then agree once. There is no tolerance for objectionable content or abusive behaviour, and anything can be reported from inside the app.</p>
     <div class="list" style="text-align:left">${Object.entries(LEGAL).map(([k, d]) =>
       srow('doc', esc(d.title), esc(d.sub), '<span class="go">›</span>', `openLegal('${k}')`)).join('')}</div>
     <button class="primary" style="width:100%;margin-top:20px;padding:14px" onclick="acceptTerms(this)">I agree</button>
@@ -11080,20 +11221,42 @@ const quotaRow = (qq = {metric: '', target: ''}) => `<div class="row" style="mar
 // Everything you do to a group rather than in it. These were all on the group screen at
 // once — nine buttons under its name — which made the two anybody actually uses hard to
 // find among the seven they do not. Nothing has been taken away; it is behind one door.
+const ownsGroup = g => !!g.created_by && g.created_by === me().id;
 function manageDlg(gid) {
   const g = S.groups.find(x => x.id === gid);
   if (!g) return;
-  dlg(`<h2>Manage ${esc(g.name)}</h2>
+  dlg(`<h2>${esc(g.name)}</h2>
     <div class="menu">
-      <button type="button" onclick="dlg();groupDlg(S.groups.find(x=>x.id===${gid}))">Edit group</button>
-      <button type="button" onclick="dlg();wheelDlg(${gid})">Add wheel</button>
-      ${S.noForfeits || !canForfeit(g) ? '' : `<button type="button" onclick="forfeitDlg(${gid})">${g.forfeit ? 'Change the forfeit' : 'Set a forfeit'}</button>`}
-      <button type="button" onclick="dlg();shareStreak(${gid})">Share streak</button>
-      ${g.shared_at ? `<button type="button" onclick="dlg();markDlg(${gid})">Icon</button>` : ''}
-      <button type="button" onclick="dlg();toggleMute(${gid})">${g.muted ? 'Unmute' : 'Mute'}</button>
+      <button type="button" onclick="dlg();groupDlg(S.groups.find(x=>x.id===${gid}))">Edit group<em>Name, goal, forfeit and wheel</em></button>
+      <button type="button" class="swrow" role="switch" aria-checked="${!g.muted}" onclick="toggleMute(${gid});this.setAttribute('aria-checked',!S.groups.find(x=>x.id===${gid}).muted);this.querySelector('.sw').classList.toggle('on',!S.groups.find(x=>x.id===${gid}).muted)"><span>Notifications<em>Your own reminders always come</em></span>${sw(!g.muted)}</button>
+      <button type="button" class="bad" onclick="leaveGroup(${gid})">Leave group</button>
+      ${ownsGroup(g) ? `<button type="button" class="bad" onclick="deleteGroupDlg(${gid})">Delete group<em>Only the owner sees this</em></button>` : ''}
     </div>
-    ${g.muted ? `<p class="muted small" style="margin:12px 0 0">No notifications from ${esc(g.name)}. Your own daily reminders still come, and so does anything questioning your proof.</p>` : ''}
-    <button type="button" style="width:100%;margin-top:12px" onclick="dlg()">Close</button>`);
+    <button type="button" style="width:100%;margin-top:12px" onclick="dlg()">Done</button>`);
+}
+function deleteGroupDlg(gid) {
+  const g = S.groups.find(x => x.id === gid); if (!g) return;
+  const n = g.members.length;
+  dlg(`<h2>Delete ${esc(g.name)}?</h2><p class="muted">The group, its chat and everyone's proof in it are gone${n > 1 ? ` for all ${n} people` : ''}. Badges stay.</p>
+    <form onsubmit="event.preventDefault();deleteGroup(this,${gid})">
+      <label>Type ${esc(g.name)} to confirm</label><input name="sure" required autocomplete="off" autocapitalize="off" autocorrect="off" spellcheck="false">
+      <div class="row" style="margin-top:18px"><button type="button" onclick="dlg()">Cancel</button><button class="primary danger grow">Delete group</button></div></form>`);
+}
+const sameName = (a, b) => { const n = x => String(x).trim().replace(/\s+/g, ' ').toLowerCase(); return n(a) === n(b); };
+async function deleteGroup(f, gid) {
+  const g = S.groups.find(x => x.id === gid); if (!g) return;
+  if (!sameName(f.sure.value, g.name)) return tell(`Type ${g.name} to confirm.`);
+  working(f, 'Deleting…');
+  try { await must(sb.rpc('delete_group', {gid, p_name: f.sure.value})); }
+  catch (e) { working(f, 'Delete group'); f.querySelectorAll('button').forEach(b => b.disabled = false); return tell(friendlyError(e, "Couldn't delete the group. Try again in a moment.")); }
+  await outOfGroup(gid);
+  toast(`${g.name} is deleted`);
+}
+// Gone from this phone at once, whichever way it went, and the Groups tab in its place.
+async function outOfGroup(gid) {
+  dlg();
+  S.groups = S.groups.filter(x => x.id !== gid); S.posts = S.posts.filter(p => p.groupId !== gid); S.asks = (S.asks || []).filter(a => a.groupId !== gid);
+  clearTo('groups'); await load();
 }
 // Whoever made the group decides the forfeit; once they have left, anybody in it can.
 const canForfeit = g => !g.id || !g.created_by || g.created_by === me().id || !g.members.includes(g.created_by);
@@ -11104,23 +11267,6 @@ const forfeitField = v => `<label>Forfeit <span class="muted">(optional)</span><
   <input name="forfeit" maxlength="60" autocomplete="off" value="${esc(v || '')}" placeholder="e.g. Buys the coffee">
   <div class="row wrap sugg">${FORFEITS.map(x => `<button type="button" class="chip" onclick="this.closest('form').forfeit.value=this.textContent">${esc(x)}</button>`).join('')}</div>
   <p class="muted small" style="margin-top:6px">Keep it fun: nothing dangerous, humiliating or costly, and never money. Owed when someone misses a day (or a week, month or year, depending on the group).</p>`;
-function forfeitDlg(gid) {
-  const g = S.groups.find(x => x.id === gid);
-  if (!g) return;
-  dlg(`<h2>${g.forfeit ? 'Change the forfeit' : 'Set a forfeit'}</h2><form onsubmit="event.preventDefault();saveForfeit(this,${gid})">
-    ${forfeitField(g.forfeit)}
-    <div class="row" style="margin-top:18px"><button type="button" onclick="dlg()">Cancel</button><button class="primary grow">Save</button></div></form>
-    ${g.forfeit ? `<button type="button" class="bad" style="width:100%;margin-top:8px" onclick="saveForfeit(null,${gid})">Remove</button>` : ''}`);
-}
-async function saveForfeit(f, gid) {
-  const g = S.groups.find(x => x.id === gid); if (!g) return;
-  const v = f ? String(f.forfeit.value || '').trim().slice(0, 60) : '';
-  if (!f && !await ask({title: 'Remove the forfeit?', text: `${g.name} will have no forfeit until someone sets a new one.`, ok: 'Remove'})) return;
-  if (f) working(f, 'Saving…');
-  const {error} = await sb.from('groups').update({forfeit: v || null}).eq('id', gid);
-  if (error) { if (f) working(f, 'Save'); f && f.querySelectorAll('button').forEach(b => b.disabled = false); return tell(friendlyError(error, "Couldn't save the forfeit. Try again in a moment.")); }
-  dlg(); await load();
-}
 // ---- how often, on the form
 // Five tiles rather than a quota box and a checkbox: how often is the first decision about a
 // goal, and the quota means something different under each one, so its label and its one
@@ -11154,6 +11300,14 @@ function perWeekBy(btn, d) {
   f.querySelector('#gweekn').textContent = n;
   paintSched(f);
 }
+// The wheel and the icon save by themselves, on sheets of their own. Going to one leaves this
+// form, so anything typed in it and not saved is asked about first.
+const formNow = f => JSON.stringify([...new FormData(f)].filter(([, v]) => typeof v === 'string'));
+async function fromEdit(btn, then) {
+  const f = btn.closest('form');
+  if ((avatarFile || f.dataset.was !== formNow(f)) && !await ask({title: 'Leave without saving?', text: 'What you changed here has not been saved yet.', ok: 'Discard changes', cancel: 'Keep editing'})) return;
+  dlg(); then();
+}
 function groupDlg(g = {name: '', goal: '', quotas: [{metric: 'pushups', target: 100}]}) {
   clearAvatar();                           // nothing carried over from the last thing that was cropped
   const sc = schedOf(g), n = perWeek(g);
@@ -11185,8 +11339,11 @@ function groupDlg(g = {name: '', goal: '', quotas: [{metric: 'pushups', target: 
       <input name="photo" type="file" accept="image/*" hidden onchange="pickAvatar(this)">
       <label>Group bio</label><textarea class="autogrow" rows="1" name="goal" maxlength="200" placeholder="e.g. 100 pushups a day for 30 days">${esc(g.goal || '')}</textarea>
     </details>
-    ${g.id ? '' : `<p class="muted" style="margin-top:12px">You can invite friends once the group is created.</p>`}
+    ${g.id ? `<label>Wheel</label><button type="button" class="small" onclick="fromEdit(this,()=>wheelDlg(${g.id}))">+ add wheel</button>
+      ${g.shared_at ? `<label>Icon</label><button type="button" class="small" onclick="fromEdit(this,()=>markDlg(${g.id}))">${g.mark ? 'Change icon' : 'Pick an icon'}</button>` : ''}`
+      : `<p class="muted" style="margin-top:12px">You can invite friends once the group is created.</p>`}
     <div class="row" style="margin-top:18px"><button type="button" onclick="dlg()">Cancel</button><button class="primary grow">Save</button></div></form>`);
+  const f = $('#dlg form'); f.dataset.was = formNow(f);
 }
 function profileDlg() {
   const m = me();
@@ -11224,7 +11381,7 @@ function sizeLine(f) {
 const working = (f, label) => { f.querySelectorAll('button').forEach(b => b.disabled = true); const b = f.querySelector('button.primary'); if (b) b.textContent = label; };
 // Switching tabs is instant, the way it is in every app on the phone. Going into a group
 // is a push, so it comes in from the right; coming back, from the left.
-function go(tab) { const back = !!(S.open || S.who || S.settings || S.flag || S.chat); S.more = 0; S.tab = tab; S.open = S.who = S.flag = S.flagFrom = S.chat = null; S.settings = false;
+function go(tab) { const back = !!(S.find || S.open || S.who || S.settings || S.flag || S.chat); S.more = 0; S.tab = tab; S.open = S.who = S.flag = S.flagFrom = S.chat = S.find = null; S.settings = false;
   S.sub = null;
   backY.length = 0;                        // a tab is not a way back out of anything
   render(); scrollTo(0, 0); if (back) slide(-1); load(); if (tab === 'profile') refreshPush().then(render); }
@@ -11789,6 +11946,7 @@ document.addEventListener('touchcancel', () => { if (ptr && !ptrBusy) { ptr = nu
 function backAction() {
   if (!backY.length) return null;
   if (S.legal) return () => { S.legal = null; };
+  if (S.find) return () => { S.find = S.find.who ? {...S.find, who: null} : null; };
   if (S.chat) return () => { S.chat = S.chat !== 'list' ? 'list' : null; };
   // A flag opened from the list goes back to the list; one opened from a post goes back to
   // the post. Where it came from is remembered when it is opened.
@@ -11802,7 +11960,7 @@ function backAction() {
 // The screen you are heading for, built but not shown. S is put back exactly as it was:
 // this is a look ahead, and until you let go it may come to nothing.
 function peekBack(act) {
-  const was = {legal: S.legal, chat: S.chat, flag: S.flag, flagFrom: S.flagFrom,
+  const was = {find: S.find, legal: S.legal, chat: S.chat, flag: S.flag, flagFrom: S.flagFrom,
     admin: S.admin, settings: S.settings, who: S.who, open: S.open};
   act();
   try { return screenHTML(); } finally { Object.assign(S, was); }
@@ -12430,7 +12588,16 @@ async function toggleMute(gid) {
     showErr(friendlyError(e, "Couldn't save that. Try again in a moment."), String(e && e.message || e));
   }
 }
-async function leaveGroup(gid) { const g = S.groups.find(x => x.id === gid); if (!await ask({title: `Leave ${g.name}?`, text: "Your posts stay, but you won't see the group anymore.", ok: 'Leave'})) return; await q(sb.from('group_members').delete().eq('group_id', gid).eq('user_id', me().id)); load(); }
+async function leaveGroup(gid) {
+  const g = S.groups.find(x => x.id === gid); if (!g) return;
+  const last = g.members.length < 2;
+  if (!await ask({title: `Leave ${g.name}?`, ok: last ? 'Leave and delete' : 'Leave',
+    text: last ? "You're the only one here, so the group goes too: its chat and all the proof in it. Badges stay."
+      : `Your posts stay, but you won't see the group anymore.${ownsGroup(g) ? ' Whoever has been here longest becomes the owner.' : ''}`})) return;
+  try { await must(sb.rpc('leave_group', {gid})); }
+  catch (e) { return tell(friendlyError(e, "Couldn't leave the group. Try again in a moment.")); }
+  await outOfGroup(gid);
+}
 async function inviteToGroup(gid, uid) { await q(sb.from('invites').insert({type: 'group', from_user: me().id, to_user: uid, group_id: gid})); dlg(); load(); }
 async function saveGroup(f, id) {
   const fd = new FormData(f), metrics = fd.getAll('metric'), targets = fd.getAll('target');
@@ -15607,7 +15774,7 @@ addEventListener('click', e => {
 // top, never something the app needs to work.
 const LIVE_TABLES = ['posts', 'comments', 'likes', 'reactions', 'stories', 'story_likes',
   'story_reactions', 'comment_likes', 'invites', 'group_members', 'friendships',
-  'messages', 'message_reactions', 'flags', 'flag_votes'];
+  'messages', 'message_reactions', 'flags', 'flag_votes', 'join_requests'];
 let live = null, liveTimer = null, liveOn = false;
 function goLive() {
   if (live || !me() || typeof sb.channel !== 'function') return;
@@ -15722,6 +15889,10 @@ function bannerFor({table, ev, row}) {
     const g = row.group_id && S.groups.find(x => x.id === row.group_id);
     return {...by(actor), text: row.type === 'group' && g ? `invited you to ${esc(g.name)}` : 'wants to be friends',
       go: row.type === 'group' ? '#groups' : '#friends'};
+  }
+  if (table === 'join_requests') {
+    const a = (S.asks || []).find(x => x.id === row.id), g = a && S.groups.find(x => x.id === a.groupId);
+    return g ? {who: a.u, name: name(a.u), text: `wants to join ${esc(g.name)}`, go: '#groups'} : null;
   }
   // Somebody said yes. friendships has no user_id on it, so who to name is whichever half
   // of the pair is not you.
@@ -15922,7 +16093,7 @@ function goToHash() {
 }
 // Out of whatever is open first, then in, so the way back out lands where it should.
 function clearTo(tab = 'feed') {
-  S.tab = tab; S.open = S.who = S.flag = S.flagFrom = S.chat = S.sub = S.admin = S.reports = S.report = null; S.settings = false;
+  S.tab = tab; S.find = S.open = S.who = S.flag = S.flagFrom = S.chat = S.sub = S.admin = S.reports = S.report = null; S.settings = false;
   backY.length = 0;
   closePost(); closeStory();
   render();

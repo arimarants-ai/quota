@@ -5,7 +5,7 @@
 // this once an hour and public.wheel_due_now() works out whose morning it is. That
 // function also claims each reminder as it returns it, so an overlapping run or a retried
 // call cannot wake the same person twice for the same spin.
-import { restWith } from '../notify/rest.ts';
+import { notThere, restWith } from '../notify/rest.ts';
 import { sameSecret, send, shareApnsToken, type Subscription } from '../notify/push.ts';
 
 const SUPABASE_URL = Deno.env.get('SUPABASE_URL')!;
@@ -29,6 +29,7 @@ import { askBoth } from './due.ts';
 import { SWEEP_MAX, sweepStories, type StoryRow } from './sweep.ts';
 import { cronAlertBody, cronAlertDue, type CronFail } from './health.ts';
 import { removeObject } from '../media/r2.ts';
+import { goneDeps, removeGone } from '../media/gone.ts';
 
 // One place that sends, because there are two reasons to now and they prune dead
 // subscriptions and count what went out identically.
@@ -123,6 +124,10 @@ Deno.serve(async (req) => {
     removeRows: async (ids) => { await rest(`stories?id=in.(${ids.join(',')})`, { method: 'DELETE' }); },
   }).catch(e => { problem('the story sweep failed', e); return { rows: 0, files: 0, held: true, error: String(e) }; });
 
+  // Files a deleted group left that did not go at the time (schema v74). Nothing, before it.
+  const gone = await removeGone(goneDeps(rest, SUPABASE_URL, SERVICE_KEY, removeObject))
+    .catch(e => { if (!notThere(e)) problem('could not remove a deleted group\'s files', e); return { removed: 0, left: 0 }; });
+
   // Is anything else on this schedule broken? Nothing else asks, which is how stories-expire
   // managed to fail for a day without a word.
   const health = await (async () => {
@@ -144,5 +149,5 @@ Deno.serve(async (req) => {
     return { checked: true, failing: rows.length, said: true, sent };
   })();
 
-  return Response.json({ due: due.length, spin, notices: notices.length, failed, day, swept, sweepMax: SWEEP_MAX, health });
+  return Response.json({ due: due.length, spin, notices: notices.length, failed, day, swept, gone, sweepMax: SWEEP_MAX, health });
 });

@@ -79,6 +79,7 @@ jobs:
 
       # Who may sign what on R2: the storage policies, moved into the media function.
       - run: node --experimental-strip-types supabase/functions/media/rules.test.ts
+      - run: node --experimental-strip-types supabase/functions/media/gone.test.ts
       # How many wrong tries sign-in allows, and that a sign-in that works is never counted.
       - run: node --experimental-strip-types supabase/functions/signin/limits.test.ts
 

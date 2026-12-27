@@ -2511,3 +2511,231 @@ begin
   if not exists (select 1 from public.messages where body = 'edited' and edited_at is not null and client_id = '73200000-0000-4000-8000-000000000001') then raise exception 'an edit changed the id a message was sent under'; end if;
 end $$;
 \echo PASS: a message or a comment sent twice goes in once
+
+-- ---- v74: finding, joining, leaving and deleting groups
+-- Accounts deleted further up have left some of their own.
+delete from public.gone_files;
+-- What would have been sent is written down, so "one push" can be counted.
+create table public.sent74 (n serial, kind text, record jsonb);
+create or replace function net.http_post(url text, body jsonb default '{}'::jsonb, params jsonb default '{}'::jsonb,
+  headers jsonb default '{}'::jsonb, timeout_milliseconds int default 5000)
+  returns bigint language plpgsql security definer as $fn$ begin
+  insert into public.sent74 (kind, record) values (body->>'kind', body->'record'); return 1; end $fn$;
+insert into private.config (key, value) values ('hook_secret', 's74') on conflict (key) do update set value = 's74';
+insert into auth.users (id, email) select ('74000000-0000-0000-0000-00000000000' || n)::uuid, 'v74-' || n || '@example.test' from generate_series(1, 7) n;
+insert into public.profiles (id, username, display_name, terms_accepted_at, terms_version, created_at)
+  select ('74000000-0000-0000-0000-00000000000' || n)::uuid, 'crew74_' || n, 'Person ' || n, now(), '2026-12-27', now() - n * interval '1 day' from generate_series(1, 7) n
+  on conflict (id) do update set username = excluded.username, display_name = excluded.display_name, terms_accepted_at = now(), terms_version = excluded.terms_version, created_at = excluded.created_at;
+insert into public.groups (id, name, goal, quotas, created_by, forfeit) overriding system value values
+  (74001, 'Lock In 74', 'a private bio', '[{"metric":"pushups","target":100}]', '74000000-0000-0000-0000-000000000001', 'a private forfeit'),
+  (74002, 'Old Terms 74', '', '[{"metric":"pages","target":10}]', '74000000-0000-0000-0000-000000000005', null);
+insert into public.group_members (group_id, user_id, joined_at) values
+  (74001, '74000000-0000-0000-0000-000000000001', now() - interval '9 days'),
+  (74001, '74000000-0000-0000-0000-000000000002', now() - interval '3 days'),
+  (74001, '74000000-0000-0000-0000-000000000003', null),
+  (74001, '74000000-0000-0000-0000-000000000004', null),
+  (74002, '74000000-0000-0000-0000-000000000005', now());
+update public.profiles set terms_version = '2026-11-17' where username = 'crew74_5';
+truncate public.sent74;
+create or replace function public.as74(n int) returns void language sql as $$ select set_config('test.uid', '74000000-0000-0000-0000-00000000000' || n, false) $$;
+grant execute on function public.as74(int) to authenticated;
+grant usage on schema public, auth to authenticated;
+
+set role authenticated;
+do $$
+declare r jsonb; n int;
+begin
+  perform public.as74(6);
+  r := public.find_groups('LOCK in 74');
+  if jsonb_array_length(r->'groups') <> 1 then raise exception 'the group was not found: %', r; end if;
+  if (select string_agg(k, ',' order by k) from jsonb_object_keys(r->'groups'->0) k) <> 'active_days,avatar_path,id,name,people,per_week,quotas,requested,schedule' then
+    raise exception 'a search says something about a group it should not: %', r->'groups'->0; end if;
+  if (r->'groups'->0->>'people')::int <> 4 or (r->'groups'->0->>'requested')::boolean then raise exception 'wrong card: %', r; end if;
+  if r::text ~ 'private|crew74_|Person' then raise exception 'a search gave something private away: %', r; end if;
+  if jsonb_array_length(public.find_groups('Old Terms 74')->'groups') <> 0 then raise exception 'a group whose owner has not agreed was found'; end if;
+  if jsonb_array_length(public.find_groups('crew74_5')->'people') <> 0 then raise exception 'somebody who has not agreed was found'; end if;
+  if jsonb_array_length(public.groups_of_person('74000000-0000-0000-0000-000000000005')) <> 0 then raise exception 'and their groups were listed'; end if;
+  r := public.find_groups('@crew74_2');
+  if jsonb_array_length(r->'people') <> 1 or (r->'people'->0->>'groups')::int <> 1 then raise exception 'a person was not found: %', r; end if;
+  if jsonb_array_length(public.groups_of_person('74000000-0000-0000-0000-000000000002')) <> 1 then raise exception 'their groups were not listed'; end if;
+  if jsonb_array_length(public.find_groups('%%%')->'groups') + jsonb_array_length(public.find_groups('__')->'groups') <> 0 then raise exception 'a pattern was taken as one'; end if;
+  if jsonb_array_length(public.find_groups('l')->'groups') <> 0 then raise exception 'one letter searched'; end if;
+  if (select count(*) from public.groups where id = 74001) + (select count(*) from public.group_members where group_id = 74001) <> 0 then raise exception 'the tables themselves were opened'; end if;
+  -- Already in it: nothing to ask for.
+  perform public.as74(2);
+  if jsonb_array_length(public.find_groups('Lock In 74')->'groups') <> 0 then raise exception 'a group you are in was offered'; end if;
+  -- Blocked, either way round.
+  perform public.as74(7);
+  insert into public.blocks (by_user, user_id) values ('74000000-0000-0000-0000-000000000007', '74000000-0000-0000-0000-000000000001');
+  if jsonb_array_length(public.find_groups('Lock In 74')->'groups') + jsonb_array_length(public.find_groups('crew74_1')->'people') <> 0 then raise exception 'somebody you blocked was found'; end if;
+  begin perform public.ask_to_join(74001); raise exception 'asked through a block'; exception when raise_exception then if sqlerrm like 'asked%' then raise; end if; end;
+  perform public.as74(1);
+  if jsonb_array_length(public.find_groups('crew74_7')->'people') <> 0 then raise exception 'and they found you'; end if;
+end $$;
+\echo PASS: a search says the picture, name, goal and size, and only to and about people it may
+
+do $$
+declare rid bigint;
+begin
+  perform public.as74(6);
+  if public.ask_to_join(74001) <> 'requested' or public.ask_to_join(74001) <> 'requested' then raise exception 'asking failed'; end if;
+  if not (public.find_groups('Lock In 74')->'groups'->0->>'requested')::boolean then raise exception 'not shown as requested'; end if;
+  if (select count(*) from public.join_requests) + (select count(*) from public.join_requests_for_me()) <> 0 then raise exception 'the person asking can read requests'; end if;
+  perform public.as74(2);
+  if (select count(*) from public.join_requests) + (select count(*) from public.join_requests_for_me()) <> 0 then raise exception 'a member who is not the owner can read requests'; end if;
+  perform public.as74(1);
+  if (select count(*) from public.join_requests) <> 1 then raise exception 'the owner cannot see it'; end if;
+  select id into rid from public.join_requests_for_me();
+  perform public.as74(2);
+  begin perform public.answer_join(rid, true); raise exception 'a member answered it'; exception when raise_exception then if sqlerrm like 'a member%' then raise; end if; end;
+  perform public.as74(6);
+  begin perform public.answer_join(rid, true); raise exception 'they let themselves in'; exception when raise_exception then if sqlerrm like 'they let%' then raise; end if; end;
+  begin insert into public.join_requests (group_id, user_id) values (74001, auth.uid()); raise exception 'wrote one by hand'; exception when insufficient_privilege then null; end;
+  begin insert into public.group_members (group_id, user_id) values (74001, auth.uid()); raise exception 'walked in'; exception when insufficient_privilege or check_violation then null; end;
+  -- Taken back, and asked again: one push for the two.
+  perform public.cancel_join(74001);
+  if (public.find_groups('Lock In 74')->'groups'->0->>'requested')::boolean then raise exception 'still requested'; end if;
+  perform public.as74(1);
+  if (select count(*) from public.join_requests_for_me()) <> 0 then raise exception 'a cancelled one is still waiting'; end if;
+  perform public.as74(6); perform public.ask_to_join(74001);
+  -- No, silently.
+  perform public.as74(1);
+  perform public.answer_join(rid, false);
+  if (select count(*) from public.join_requests_for_me()) <> 0 then raise exception 'a declined one is still waiting'; end if;
+  perform public.as74(6);
+  if not (public.find_groups('Lock In 74')->'groups'->0->>'requested')::boolean then raise exception 'a no gave itself away'; end if;
+  perform public.cancel_join(74001);
+  if public.ask_to_join(74001) <> 'requested' then raise exception 'and gave itself away on asking again'; end if;
+  perform public.as74(1);
+  if (select count(*) from public.join_requests_for_me()) <> 0 then raise exception 'asked again inside the week'; end if;
+end $$;
+reset role; select set_config('test.uid', '', false);
+do $$ begin
+  if (select count(*) from public.sent74 where kind = 'join_request') <> 1 or (select count(*) from public.sent74) <> 1 then raise exception 'expected one push, got %', (select jsonb_agg(kind) from public.sent74); end if;
+end $$;
+update public.join_requests set answered_at = now() - interval '8 days', told_at = now() - interval '8 days';
+set role authenticated;
+do $$
+declare rid bigint;
+begin
+  perform public.as74(6); perform public.ask_to_join(74001);
+  perform public.as74(1);
+  select id into rid from public.join_requests_for_me();
+  if rid is null then raise exception 'could not ask again after the week'; end if;
+  perform public.answer_join(rid, true); perform public.answer_join(rid, true);
+  if not exists (select 1 from public.group_members where group_id = 74001 and user_id = '74000000-0000-0000-0000-000000000006') then raise exception 'accepting let nobody in'; end if;
+end $$;
+reset role; select set_config('test.uid', '', false);
+do $$ begin
+  if (select count(*) from public.sent74 where kind = 'join_accepted') <> 1 or (select count(*) from public.sent74 where kind = 'join_request') <> 2 then raise exception 'pushes: %', (select jsonb_agg(kind) from public.sent74); end if;
+end $$;
+-- Twenty a day, whatever became of them.
+insert into public.groups (id, name, quotas, created_by) overriding system value select 74100 + n, 'Many ' || n, '[]', '74000000-0000-0000-0000-000000000002' from generate_series(1, 12) n;
+insert into public.group_members (group_id, user_id) select 74100 + n, '74000000-0000-0000-0000-000000000002' from generate_series(1, 12) n;
+set role authenticated;
+do $$
+declare n int := 0;
+begin
+  perform public.as74(4);
+  begin
+    for i in 1..12 loop perform public.ask_to_join(74100 + i); n := n + 1; end loop;
+  exception when raise_exception then null; end;
+  if n < 9 or n > 10 then raise exception 'the limit on asking let % through', n; end if;
+end $$;
+\echo PASS: asking, cancelling, a silent no, a yes, and only the owner answers
+
+do $$
+begin
+  -- A member cannot make the group theirs; everything else about it they still can.
+  perform public.as74(2);
+  update public.groups set created_by = auth.uid(), name = 'Lock In 74!' where id = 74001;
+  if (select created_by from public.groups where id = 74001) <> '74000000-0000-0000-0000-000000000001' or (select name from public.groups where id = 74001) <> 'Lock In 74!' then raise exception 'a member took the group, or could not rename it'; end if;
+  delete from public.group_members where group_id = 74001 and user_id = auth.uid();
+  if not public.is_member(74001) then raise exception 'a row deleted by hand is a way out that settles nothing'; end if;
+  begin perform public.delete_group(74001, 'Lock In 74!'); raise exception 'a member deleted it'; exception when raise_exception then if sqlerrm like 'a member%' then raise; end if; end;
+  if public.leave_group(74001) <> 'left' then raise exception 'leaving failed'; end if;
+  -- The owner: 3 and 4 have no joined_at, and 4's account is the older.
+  perform public.as74(1);
+  if public.leave_group(74001) <> 'left' then raise exception 'the owner could not leave'; end if;
+  begin perform public.leave_group(74001); raise exception 'left twice'; exception when raise_exception then if sqlerrm like 'left twice' then raise; end if; end;
+end $$;
+reset role; select set_config('test.uid', '', false);
+do $$ begin
+  if (select created_by from public.groups where id = 74001) <> '74000000-0000-0000-0000-000000000004' then raise exception 'the wrong person owns it now'; end if;
+end $$;
+\echo PASS: leaving hands the group to whoever has been in it longest
+
+-- The end of one, with a bit of everything in it.
+insert into public.posts (id, group_id, user_id, metric, amount, video_path, video_store, day, extras) overriding system value values
+  (74201, 74001, '74000000-0000-0000-0000-000000000003', 'pushups', 50, '74001/74000000-0000-0000-0000-000000000003/a.mp4', 'r2', current_date, '[{"key":"74001/74000000-0000-0000-0000-000000000003/x.mp4","kind":"video"},{"key":"74001/74000000-0000-0000-0000-000000000003/y.jpg","kind":"photo"}]'),
+  (74202, 74001, '74000000-0000-0000-0000-000000000002', 'pushups', 50, '74001/u2/b.jpg', null, current_date, null),
+  (74203, 74001, '74000000-0000-0000-0000-000000000006', 'pushups', 50, '74001/u6/held.mp4', 'r2', current_date, null);
+insert into storage.objects (bucket_id, name) values ('proof', '74001/u2/b.jpg'), ('avatars', 'g/74001/pic.jpg'), ('avatars', 'g/740011/not.jpg'), ('proof', '740011/not.mp4');
+insert into public.badges (user_id, streak) values ('74000000-0000-0000-0000-000000000003', 10);
+insert into public.messages (group_id, user_id, body) values (74001, '74000000-0000-0000-0000-000000000003', 'hi');
+insert into public.wheels (id, group_id, name, every_days, starts_on, created_by) overriding system value values (74301, 74001, 'w', 1, current_date, '74000000-0000-0000-0000-000000000004');
+insert into public.spins (id, wheel_id, user_id, cycle, results) overriding system value values (74401, 74301, '74000000-0000-0000-0000-000000000003', 1, '[]');
+update public.posts set spin_id = 74401 where id = 74201;
+update public.profiles set shown_groups = '{74001}' where username = 'crew74_3';
+insert into public.reports (by_user, user_id, what, thing_id, group_id, reason) values ('74000000-0000-0000-0000-000000000003', '74000000-0000-0000-0000-000000000006', 'post', 74203, 74001, 'spam');
+insert into public.strikes (user_id, report_id) select user_id, id from public.reports where thing_id = 74203 and what = 'post';
+truncate public.sent74;
+set role authenticated;
+do $$
+begin
+  perform public.as74(4);
+  begin perform public.delete_group(74001, 'something else'); raise exception 'any name would do'; exception when raise_exception then if sqlerrm like 'any name%' then raise; end if; end;
+  begin perform public.delete_group(74001, 'lock in 74!'); raise exception 'deleted under review'; exception when raise_exception then if sqlerrm not like '%under review, so%' then raise; end if; end;
+end $$;
+reset role; select set_config('test.uid', '', false);
+update public.reports set resolved_at = now(), resolution = 'kept' where thing_id = 74203 and what = 'post';
+truncate public.sent74;
+set role authenticated;
+do $$ begin perform public.as74(4); perform public.delete_group(74001, ' lock in  74! '); end $$;
+reset role; select set_config('test.uid', '', false);
+do $$
+declare got text;
+begin
+  if exists (select 1 from public.groups where id = 74001) or exists (select 1 from public.posts where group_id = 74001) or exists (select 1 from public.messages where group_id = 74001)
+     or exists (select 1 from public.wheels where group_id = 74001) or exists (select 1 from public.spins where id = 74401) or exists (select 1 from public.join_requests where group_id = 74001) then raise exception 'something of the group is left'; end if;
+  if not exists (select 1 from public.badges where user_id = '74000000-0000-0000-0000-000000000003') then raise exception 'a badge went with it'; end if;
+  if not exists (select 1 from public.reports r join public.strikes s on s.report_id = r.id where r.thing_id = 74203 and r.media_path = '74001/u6/held.mp4') then raise exception 'the report or its strike went with it'; end if;
+  if exists (select 1 from public.profiles where 74001 = any(shown_groups)) then raise exception 'still on a profile'; end if;
+  select string_agg(store || ':' || path, ' ' order by store, path) into got from public.gone_files;
+  if got <> 'avatars:g/74001/pic.jpg proof:74001/u2/b.jpg r2:74001/74000000-0000-0000-0000-000000000003/a.mp4 r2:74001/74000000-0000-0000-0000-000000000003/a.mp4.jpg r2:74001/74000000-0000-0000-0000-000000000003/x.mp4 r2:74001/74000000-0000-0000-0000-000000000003/x.mp4.jpg r2:74001/74000000-0000-0000-0000-000000000003/y.jpg' then raise exception 'files left to remove: %', got; end if;
+  if (select count(*) from public.sent74) <> 1 or (select record->'people' from public.sent74) @> '["74000000-0000-0000-0000-000000000004"]' or jsonb_array_length((select record->'people' from public.sent74)) <> 2
+     or (select record->>'name' from public.sent74) <> 'Lock In 74!' then raise exception 'the crew is told once each, and not whoever did it: %', (select jsonb_agg(record) from public.sent74); end if;
+  -- Handed out once, again later if it did not go, and never once it is crossed off.
+  if (select count(*) from public.gone_files_due(3)) <> 3 or (select count(*) from public.gone_files_due(100)) <> 4 or (select count(*) from public.gone_files_due(100)) <> 0 then raise exception 'files are not handed out once'; end if;
+  perform public.gone_files_done(array(select id from public.gone_files where store = 'r2'));
+  update public.gone_files set next_at = now();
+  if (select count(*) from public.gone_files_due(100)) <> 2 then raise exception 'a file that did not go is not tried again'; end if;
+  if (select min(next_at) from public.gone_files) < now() + interval '15 minutes' then raise exception 'and is not left longer each time'; end if;
+  delete from public.gone_files;
+end $$;
+\echo PASS: deleting a group takes all of it, leaves reports, strikes and badges, and lists its files
+
+-- The last one out, and an account deleted.
+insert into public.groups (id, name, quotas, created_by) overriding system value values (74003, 'Handed', '[]', '74000000-0000-0000-0000-000000000003'), (74004, 'Alone', '[]', '74000000-0000-0000-0000-000000000003');
+insert into public.group_members (group_id, user_id) values (74003, '74000000-0000-0000-0000-000000000003'), (74003, '74000000-0000-0000-0000-000000000006'), (74004, '74000000-0000-0000-0000-000000000003');
+insert into public.posts (group_id, user_id, metric, amount, video_path, video_store, day) values (74004, '74000000-0000-0000-0000-000000000003', 'pushups', 1, '74004/u3/z.jpg', 'r2', current_date);
+set role authenticated;
+do $$ begin perform public.as74(3); perform public.delete_account(); perform public.as74(6); if public.leave_group(74003) <> 'deleted' then raise exception 'the last one out left a group behind'; end if; end $$;
+reset role; select set_config('test.uid', '', false);
+do $$ begin
+  if exists (select 1 from auth.users where id = '74000000-0000-0000-0000-000000000003') or exists (select 1 from public.groups where id in (74003, 74004)) then raise exception 'an account or its groups are left'; end if;
+  if (select string_agg(path, ' ') from public.gone_files) <> '74004/u3/z.jpg' then raise exception 'and its files are not listed'; end if;
+end $$;
+do $$
+declare f text;
+begin
+  foreach f in array array['findable(uuid)', 'group_card(bigint,uuid)', 'can_find_group(bigint,uuid)', 'end_group(bigint)', 'hand_on_group(bigint,uuid)', 'gone_files_due(int)', 'gone_files_done(bigint[])', 'tell_notify(text,jsonb)'] loop
+    if has_function_privilege('authenticated', 'public.' || f, 'execute') or has_function_privilege('anon', 'public.' || f, 'execute') then raise exception '% is open', f; end if;
+  end loop;
+  foreach f in array array['find_groups(text)', 'groups_of_person(uuid)', 'ask_to_join(bigint)', 'answer_join(bigint,boolean)', 'leave_group(bigint)', 'delete_group(bigint,text)'] loop
+    if has_function_privilege('anon', 'public.' || f, 'execute') then raise exception '% is open to the anon key', f; end if;
+  end loop;
+end $$;
+delete from auth.users where id::text like '74000000-%';
+select set_config('test.uid', '', false);
+\echo PASS: the last one out ends the group, and a deleted account hands its groups on

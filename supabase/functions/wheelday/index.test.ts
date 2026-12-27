@@ -47,7 +47,7 @@ const dir = mkdtempSync(join(tmpdir(), 'quota-fn-'));
 let copy = 0;
 const load = async (name: string) => {
   const src = readFileSync(new URL(`../${name}/bundled.ts`, import.meta.url), 'utf8')
-    .replace(/^import \{ AwsClient \}.*$/m, 'class AwsClient { constructor(_: any) {} async sign(): Promise<any> {} async fetch(): Promise<any> { return new Response("", { status: 204 }); } }');
+    .replace(/^import \{ AwsClient \}.*$/m, 'class AwsClient { constructor(_: any) {} async sign(): Promise<any> {} async fetch(): Promise<any> { return new Response(null, { status: 204 }); } }');
   const f = join(dir, `${name}-${++copy}.ts`);
   writeFileSync(f, src);
   await import(pathToFileURL(f).href);
@@ -152,5 +152,32 @@ try {
   db = (p, b, k) => p.startsWith('groups') && k === 1 ? EARLY : post(() => [200, [{ user_id: 'owes' }]])(p);
   await run({ kind: 'post', record });
   ok(Object.values(said()).length === 2, 'a post is told about even when the first read is refused as too early', said());
+
+  // ---- groups: asking, being let in, and one that is deleted (schema v74)
+  const files = [{ id: 1, store: 'r2', path: '1/u/a.mp4' }, { id: 2, store: 'avatars', path: 'g/1/a.jpg' }];
+  let given = false;
+  const groupDb = (p: string): [number, unknown] => {
+    const k = p.split('?')[0];
+    if (k === 'groups') return [200, [{ name: 'Lock In', created_by: 'owner' }]];
+    if (k === 'profiles') return [200, [{ username: 'maya', display_name: 'Maya' }]];
+    if (k === 'group_members') return [200, [{ user_id: 'owner' }, { user_id: 'mate' }]];
+    if (k === 'rpc/share_push_token') return [200, [shared]];
+    if (k === 'push_subscriptions') return [200, phones(p)];
+    if (k === 'rpc/gone_files_due') { const r = given ? [] : files; given = true; return [200, r]; }
+    return [200, []];
+  };
+  const titles = () => Object.fromEntries(pushes().map(p => [p.to, p.title]));
+  db = groupDb;
+  await run({ kind: 'join_request', record: { group_id: 1, user_id: 'maya' } });
+  ok(JSON.stringify(titles()) === JSON.stringify({ 'phone-owner': '🙋 Maya wants to join' }), 'a request to join is told to the owner and nobody else', titles());
+  await run({ kind: 'join_accepted', record: { group_id: 1, user_id: 'maya' } });
+  ok(/You're in/.test(titles()['phone-maya']) && /Maya/.test(titles()['phone-mate']) && !('phone-owner' in titles()), 'being let in is told to them and the group, not to the owner who did it', titles());
+  r = await run({ kind: 'group_ended', record: { group_id: 1, name: 'Lock In', by: 'owner', people: ['mate', 'maya'] } });
+  ok(Object.keys(titles()).sort().join() === 'phone-mate,phone-maya' && titles()['phone-mate'] === 'Lock In was deleted', 'a deleted group is one push to each of the others', titles());
+  ok(calls.some(c => c.url === 'https://db.test/storage/v1/object/avatars' && c.body.prefixes.join() === 'g/1/a.jpg')
+    && calls.some(c => c.url.endsWith('rpc/gone_files_done') && c.body.p_ids.sort().join() === '1,2'), '  and its files go from both stores, and are crossed off', { r, calls: calls.map(c => c.url) });
+  given = false;
+  r = await run({ kind: 'group_ended', record: { group_id: 1, name: 'Lock In', by: 'owner', people: [] } });
+  ok(!pushes().length && r.body.files.removed === 2, '  with nobody else in it, only the files', r);
 } finally { rmSync(dir, { recursive: true, force: true }); }
 console.log(`\nPASS: ${n} checks, the functions that push, run as deployed`);

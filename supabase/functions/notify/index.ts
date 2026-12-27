@@ -2,7 +2,9 @@
 // Called by the posts_notify trigger in schema.sql (v4).
 import { restWith } from './rest.ts';
 import { sameSecret, send, shareApnsToken, type Subscription } from './push.ts';
-import { chatFor, flagFor, forfeitFor, forfeitPaidFor, messageFor, reportFor, socialFor, thingWord, totalFrom, verdictFor, who } from './message.ts';
+import { removeObject } from '../media/r2.ts';
+import { goneDeps, removeGone } from '../media/gone.ts';
+import { chatFor, flagFor, forfeitFor, forfeitPaidFor, groupDeletedFor, joinAcceptedFor, joinRequestFor, messageFor, reportFor, socialFor, thingWord, totalFrom, verdictFor, who } from './message.ts';
 
 const SUPABASE_URL = Deno.env.get('SUPABASE_URL')!;
 const SERVICE_KEY = Deno.env.get('SUPABASE_SERVICE_ROLE_KEY')!;
@@ -107,6 +109,51 @@ Deno.serve(async (req) => {
       url: `${SITE_URL}/#${isGroup ? 'groups' : 'friends'}`,
       tag: `invite-${record.id ?? to_user}`,
     }));
+  }
+
+  // Somebody asked to join a group. Only its owner is told, because only its owner can answer.
+  if (kind === 'join_request') {
+    const { group_id: gid, user_id: asker } = record ?? {};
+    if (!gid || !asker) return new Response('ignored', { status: 200 });
+    const [[group], [from]] = await Promise.all([
+      rest(`groups?id=eq.${gid}&select=name,created_by`),
+      rest(`profiles?id=eq.${asker}&select=username,display_name`),
+    ]);
+    if (!group?.created_by || !from) return new Response('ignored', { status: 200 });
+    return blast([group.created_by], JSON.stringify({
+      ...joinRequestFor(who(from), group.name), url: `${SITE_URL}/#groups`, tag: `join-${gid}-${asker}`,
+    }));
+  }
+
+  // And was let in. They are told, and so is the rest of the group, the way it is when
+  // somebody accepts an invite; not the owner, who did it.
+  if (kind === 'join_accepted') {
+    const { group_id: gid, user_id: joined } = record ?? {};
+    if (!gid || !joined) return new Response('ignored', { status: 200 });
+    const [[group], members, [from]] = await Promise.all([
+      rest(`groups?id=eq.${gid}&select=name,created_by`),
+      rest(`group_members?group_id=eq.${gid}&user_id=neq.${joined}&muted=is.false&select=user_id`),
+      rest(`profiles?id=eq.${joined}&select=username,display_name`),
+    ]);
+    if (!group || !from) return new Response('ignored', { status: 200 });
+    await blast([joined], JSON.stringify({ ...joinAcceptedFor(group.name), url: `${SITE_URL}/#group-${gid}`, tag: `joined-${gid}` }));
+    return blast(members.map((m: { user_id: string }) => m.user_id).filter((u: string) => u !== group.created_by), JSON.stringify({
+      ...socialFor('joined_group', who(from), group.name), url: `${SITE_URL}/#groups`, tag: `joined-${gid}-${joined}`,
+    }));
+  }
+
+  // A group came to an end. Its rows are gone, so who was in it and what it was called come
+  // with the call; `people` is empty when nobody else was in it. Then its files, which were
+  // written down as it went. Any that do not go now, wheelday tries again.
+  if (kind === 'group_ended') {
+    const { group_id: gid, name, by, people = [] } = record ?? {};
+    const [from] = by ? await rest(`profiles?id=eq.${by}&select=username,display_name`).catch(() => []) : [];
+    const told = people.length && name ? await blast(people, JSON.stringify({
+      ...groupDeletedFor(from ? who(from) : 'The owner', name), url: `${SITE_URL}/#groups`, tag: `group-gone-${gid}`,
+    })).then(r => r.json()).catch(e => ({ error: String(e) })) : { sent: 0 };
+    const files = await removeGone(goneDeps(rest, SUPABASE_URL, SERVICE_KEY, removeObject))
+      .catch(e => { console.error('notify: could not remove a deleted group\'s files', String(e)); return { error: String(e) }; });
+    return Response.json({ told, files });
   }
 
   // A story is gone in a day, so its notification goes to the story rather than to a post.
