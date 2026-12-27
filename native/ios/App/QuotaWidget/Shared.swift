@@ -22,6 +22,9 @@ struct Snapshot: Codable {
     // widgets then draw the way they always did; nil is how they tell.
     var posted: Bool? = nil     // anything posted towards any group today, a 0 included
     var cdLeft: Int? = nil      // the Countdown widget: how much of the first short quota is left (0: nothing owed)
+    // The same with its decimals, when the app sends them. cdLeft stays whole, rounded up: the
+    // first widgets read it as an Int and could read nothing at all if it were 3.25.
+    var cdLeftExact: Double? = nil
     var cdMetric = ""           // "pushups"
     var cdGroup = ""            // "Mornings"
     var cdPct: Double = 0       // how far in, 0 to 1
@@ -47,12 +50,15 @@ struct Snapshot: Codable {
         unit = try c.decodeIfPresent(String.self, forKey: .unit) ?? "day"
         posted = try c.decodeIfPresent(Bool.self, forKey: .posted)
         cdLeft = try c.decodeIfPresent(Int.self, forKey: .cdLeft)
+        cdLeftExact = try? c.decodeIfPresent(Double.self, forKey: .cdLeftExact)
         cdMetric = try c.decodeIfPresent(String.self, forKey: .cdMetric) ?? ""
         cdGroup = try c.decodeIfPresent(String.self, forKey: .cdGroup) ?? ""
         cdPct = min(1, max(0, try c.decodeIfPresent(Double.self, forKey: .cdPct) ?? 0))
         // A list that will not read is no list: the rest of the day still draws.
         goals = try? c.decodeIfPresent([Goal].self, forKey: .goals)
     }
+
+    var cdLeftText: String { amountText(cdLeftExact, cdLeft ?? 0) }
 }
 
 // One goal owed today: a quota of one group. Every key optional, so a later app can add more.
@@ -62,6 +68,9 @@ struct Goal: Codable, Hashable {
     var target = 0      // 60
     var left = 0        // 20; 0 when done
     var done = false
+    // The same two with their decimals, when the app sends them; the whole ones are rounded up.
+    var targetExact: Double? = nil
+    var leftExact: Double? = nil
 
     init(group: String = "", metric: String = "", target: Int = 0, left: Int = 0, done: Bool = false) {
         self.group = group; self.metric = metric; self.target = target; self.left = left; self.done = done
@@ -74,14 +83,30 @@ struct Goal: Codable, Hashable {
         target = max(0, (try? c.decodeIfPresent(Int.self, forKey: .target)) ?? 0)
         left = max(0, (try? c.decodeIfPresent(Int.self, forKey: .left)) ?? 0)
         done = (try? c.decodeIfPresent(Bool.self, forKey: .done)) ?? (left == 0 && target > 0)
+        targetExact = try? c.decodeIfPresent(Double.self, forKey: .targetExact)
+        leftExact = try? c.decodeIfPresent(Double.self, forKey: .leftExact)
     }
+
+    var leftText: String { amountText(leftExact, left) }
+    var targetText: String { amountText(targetExact, target) }
 
     // How far in, 0 to 1.
     var pct: Double {
         if done { return 1 }
-        guard target > 0 else { return 0 }
-        return min(1, max(0, Double(target - left) / Double(target)))
+        let whole = targetExact ?? Double(target), still = leftExact ?? Double(left)
+        guard whole > 0 else { return 0 }
+        return min(1, max(0, (whole - still) / whole))
     }
+}
+
+// 3.25, 3.5 and 3: two decimals at most, and none that say nothing.
+func amountText(_ exact: Double?, _ whole: Int) -> String {
+    guard let exact, exact.isFinite, exact >= 0, exact < 1e12 else { return String(whole) }
+    let hundredths = Int((exact * 100).rounded())
+    let rest = hundredths % 100
+    if rest == 0 { return String(hundredths / 100) }
+    let tail = rest % 10 == 0 ? String(rest / 10) : (rest < 10 ? "0\(rest)" : String(rest))
+    return "\(hundredths / 100).\(tail)"
 }
 
 func readSnapshot() -> Snapshot {

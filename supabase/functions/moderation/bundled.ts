@@ -258,7 +258,11 @@ export function sameSecret(given: string | null, want: string | undefined): bool
 }
 
 // Pure notification-text logic, kept out of index.ts so it can be tested without Deno.
-export type Quota = { metric: string; target: number };
+// `exact` is there when the goal is not a whole number, and is the goal; `target` is then it
+// rounded up, for apps from before decimals (schema v75).
+export type Quota = { metric: string; target: number; exact?: number };
+const goalOf = (q: Quota) => q.exact ?? q.target;
+const tidy = (n: number) => Math.round(n * 100) / 100;
 export type Post = { metric: string; amount: number };
 
 /**
@@ -288,9 +292,9 @@ export type Lines = { title: string; body: string };
  */
 export function messageFor(name: string, metric: string, amount: number, quotas: Quota[], dayPosts: Post[], challenge?: string | null, where?: string | null, schedule?: string | null, seed = 0, nudge = true): Lines {
   const totals = new Map<string, number>();
-  for (const p of dayPosts) totals.set(p.metric, (totals.get(p.metric) ?? 0) + p.amount);
+  for (const p of dayPosts) totals.set(p.metric, tidy((totals.get(p.metric) ?? 0) + p.amount));
 
-  const hit = (q: Quota, minus = 0) => (totals.get(q.metric) ?? 0) - minus >= q.target;
+  const hit = (q: Quota, minus = 0) => tidy((totals.get(q.metric) ?? 0) - minus) >= goalOf(q);
   // Only the post that crosses the line announces the goal, so it fires once a day.
   const justFinished = quotas.length > 0
     && quotas.every(q => hit(q))

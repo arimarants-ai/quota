@@ -524,8 +524,8 @@ struct CountdownCard: View {
     }
     var big: String {
         guard entry.fresh else { return "Not posted yet" }
-        if let g = lead { return "\(g.left) left" }
-        if let n = entry.snap.cdLeft, n > 0 { return "\(n) left" }
+        if let g = lead { return "\(g.leftText) left" }
+        if let n = entry.snap.cdLeft, n > 0 { return "\(entry.snap.cdLeftText) left" }
         return entry.snap.left.isEmpty ? "Not posted yet" : "\(entry.snap.left) left"
     }
     var under: String {
@@ -635,7 +635,7 @@ struct CountdownCard: View {
     }
 
     func bigLeft(_ goal: Goal, size: CGFloat) -> some View {
-        Text("\(goal.left) left").font(.system(size: size, weight: .black, design: .rounded))
+        Text("\(goal.leftText) left").font(.system(size: size, weight: .black, design: .rounded))
             .foregroundStyle(ink).lineLimit(1).minimumScaleFactor(0.5).widgetAccentable()
     }
 
@@ -657,7 +657,7 @@ struct CountdownCard: View {
     func rowName(_ goal: Goal, large: Bool) -> Text {
         guard large else { return Text(goal.group).font(.system(size: 12.5, weight: .bold, design: .rounded)) }
         let of: String = goal.done ? "" : "of "
-        let tail: String = " \u{00B7} " + of + String(goal.target) + " " + goal.metric
+        let tail: String = " \u{00B7} " + of + goal.targetText + " " + goal.metric
         return Text(goal.group).font(.system(size: 13, weight: .heavy, design: .rounded))
             + Text(tail).font(.system(size: 13, weight: .semibold, design: .rounded))
     }
@@ -667,7 +667,7 @@ struct CountdownCard: View {
         if goal.done {
             return Text("\(Image(systemName: "checkmark")) Complete").font(.system(size: large ? 12.5 : 12, weight: .heavy, design: .rounded))
         }
-        return Text("\(goal.left) left").font(.system(size: large ? 14 : 12.5, weight: .black, design: .rounded))
+        return Text("\(goal.leftText) left").font(.system(size: large ? 14 : 12.5, weight: .black, design: .rounded))
     }
 
     // Medium (design B): the big goal on the left with up to two lines under it, the mascot
@@ -691,7 +691,7 @@ struct CountdownCard: View {
     func mediumGoal(_ goal: Goal, rows: [Goal]) -> some View {
         VStack(alignment: .leading, spacing: 0) {
             shoutLine(12)
-            Text("\(goal.group) \u{00B7} \(goal.target) \(goal.metric)").font(.system(size: 12, weight: .heavy, design: .rounded))
+            Text("\(goal.group) \u{00B7} \(goal.targetText) \(goal.metric)").font(.system(size: 12, weight: .heavy, design: .rounded))
                 .foregroundStyle(ink.opacity(0.85)).lineLimit(1).truncationMode(.tail)
             bigLeft(goal, size: 34).padding(.top, 2)
             bar(goal.pct, height: 8)
@@ -719,7 +719,7 @@ struct CountdownCard: View {
                         Text(goal.group).font(.system(size: 13, weight: .heavy, design: .rounded))
                             .foregroundStyle(ink.opacity(0.85)).lineLimit(1).truncationMode(.tail)
                         bigLeft(goal, size: 46)
-                        Text("of \(goal.target) \(goal.metric)").font(.system(size: 14, weight: .bold, design: .rounded))
+                        Text("of \(goal.targetText) \(goal.metric)").font(.system(size: 14, weight: .bold, design: .rounded))
                             .foregroundStyle(ink.opacity(0.9)).lineLimit(1).minimumScaleFactor(0.8)
                             .padding(.bottom, 6)
                         bar(goal.pct, height: 10)
