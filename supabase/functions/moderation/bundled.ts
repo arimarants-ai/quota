@@ -112,14 +112,38 @@ export async function jwt(header: object, claims: object, pem: string, alg: 'ES2
   return `${signed}.${b64u(sig)}`;
 }
 
-// Both services want the same credential reused rather than minted per message: Apple
-// refuses a provider token refreshed more than once every 20 minutes, and Google's access
-// token lasts an hour. Kept for 50 minutes.
+// Google's access token lasts an hour. Kept for 50 minutes rather than fetched per message.
 const held: Record<string, { v: string; at: number }> = {};
 const reuse = async (k: string, make: () => Promise<string>) => {
   if (held[k] && Date.now() - held[k].at < 50 * 60e3) return held[k].v;
   held[k] = { v: await make(), at: Date.now() };
   return held[k].v;
+};
+
+// Apple's own token: one for every instance of every function, not one each. A cold start
+// that minted its own was a "token update" to Apple, and enough of those in 20 minutes is
+// refused with 429 TooManyProviderTokenUpdates. The caller says where the shared one is
+// kept (share_push_token, schema v73): it is offered a fresh one and hands back the one
+// everybody is using. If it cannot be asked, this instance's own does, as before.
+type Shared = { token: string; made_at: string };
+type Sharer = (token: string, kid: string) => Promise<Shared[] | Shared | null>;
+let sharer: Sharer | null = null;
+export const shareApnsToken = (fn: Sharer) => { sharer = fn; };
+export const APNS_TOKEN_MS = 45 * 60e3;      // the same age share_push_token replaces one at
+let apns: { v: string; at: number } | null = null, apnsAsk: Promise<string> | null = null;
+const apnsToken = (key: string, kid: string, iss: string) => {
+  if (apns && Date.now() - apns.at < APNS_TOKEN_MS) return Promise.resolve(apns.v);
+  // One question at a time: a blast to twenty phones asks for this twenty times at once.
+  return apnsAsk ??= (async () => {
+    const mine = await jwt({ alg: 'ES256', kid }, { iss, iat: Math.floor(Date.now() / 1000) }, key, 'ES256');
+    let got: Shared | null = null;
+    if (sharer) {
+      try { const r = await sharer(mine, kid); got = Array.isArray(r) ? r[0] ?? null : r; }
+      catch (e) { console.error('push: no shared Apple token, using this instance\'s own', String(e).slice(0, 200)); }
+    }
+    apns = got?.token ? { v: got.token, at: Date.parse(got.made_at) || Date.now() } : { v: mine, at: Date.now() };
+    return apns.v;
+  })().finally(() => { apnsAsk = null; });
 };
 
 type Note = { title?: string; body?: string; url?: string; tag?: string };
@@ -141,7 +165,7 @@ export const fcmBody = (token: string, n: Note) => JSON.stringify({
 async function apnsPost(token: string, o: { type: 'alert' | 'liveactivity'; topic: string; body: string; collapse?: string }): Promise<number> {
   const key = env('APNS_KEY'), kid = env('APNS_KEY_ID'), iss = env('APNS_TEAM_ID');
   if (!key || !kid || !iss) throw new Error('APNs is not set up: APNS_KEY, APNS_KEY_ID and APNS_TEAM_ID are missing');
-  const auth = await reuse('apns', () => jwt({ alg: 'ES256', kid }, { iss, iat: Math.floor(Date.now() / 1000) }, key, 'ES256'));
+  const auth = await apnsToken(key, kid, iss);
   const post = (host: string) => fetch(`https://${host}/3/device/${token}`, {
     method: 'POST',
     headers: {
@@ -161,6 +185,9 @@ async function apnsPost(token: string, o: { type: 'alert' | 'liveactivity'; topi
     why = res.ok ? '' : (await res.json().catch(() => ({}))).reason ?? '';
     if (res.status === 400 && why === 'BadDeviceToken') return 410;   // neither knows it: prune
   }
+  // Which of Apple's several 429s it was: the token changed too often, or too much sent to
+  // one phone. Only ever Apple's word for it, never the provider token or the phone's.
+  if (res.status === 429) console.error('push: Apple said 429', o.type, why || 'no reason given');
   return res.status === 410 || why === 'Unregistered' ? 410 : res.status;
 }
 
@@ -255,9 +282,11 @@ export type Lines = { title: string; body: string };
  * month's or a year's total, everything this stretch. `challenge` is what the wheel
  * gave them, when the post was marked as done with it: "25 decline pushups"
  * rather than "25 pushups". `seed` picks the wording (the post's id), so the same
- * news does not read the same way every time.
+ * news does not read the same way every time. `nudge` is whether the reader still owes
+ * something in this group: somebody who is done, or resting, gets the news and is not told
+ * it is their turn.
  */
-export function messageFor(name: string, metric: string, amount: number, quotas: Quota[], dayPosts: Post[], challenge?: string | null, where?: string | null, schedule?: string | null, seed = 0): Lines {
+export function messageFor(name: string, metric: string, amount: number, quotas: Quota[], dayPosts: Post[], challenge?: string | null, where?: string | null, schedule?: string | null, seed = 0, nudge = true): Lines {
   const totals = new Map<string, number>();
   for (const p of dayPosts) totals.set(p.metric, (totals.get(p.metric) ?? 0) + p.amount);
 
@@ -271,11 +300,11 @@ export function messageFor(name: string, metric: string, amount: number, quotas:
   const wheresit = where ? ` in ${where}` : '';
   if (justFinished) {
     const goal = schedule === 'monthly' ? "this month's goal" : schedule === 'yearly' ? "this year's goal" : "today's goal";
-    return { title: `✅ ${name} hit the goal`, body: `${name} finished ${goal}${wheresit} 🎉 You next?` };
+    return { title: `✅ ${name} hit the goal`, body: `${name} finished ${goal}${wheresit} 🎉${nudge ? ' You next?' : ''}` };
   }
   const bodies = [
-    `${what}${wheresit}. Go watch it, then post yours 👀`,
-    `🔥 ${name}'s in with ${what}. Your turn?`,
+    `${what}${wheresit}. Go watch it${nudge ? ', then post yours' : ''} 👀`,
+    `🔥 ${name}'s in with ${what}.${nudge ? ' Your turn?' : ''}`,
     `📹 New proof from ${name}${wheresit}.`,
   ];
   return { title: `💪 ${name} just posted`, body: bodies[Math.abs(Math.trunc(seed)) % bodies.length] };
@@ -613,6 +642,7 @@ const svc = async (path: string, init: RequestInit = {}) => {
   if (!res.ok) throw new Error(`${path.split('?')[0]} -> ${res.status} ${await res.text()}`);
   return res.status === 204 ? null : res.json();
 };
+shareApnsToken((token, kid) => svc('rest/v1/rpc/share_push_token', { method: 'POST', body: JSON.stringify({ p_kid: kid, p_token: token }) }));
 const one = async (path: string) => ((await svc(`rest/v1/${path}`)) as any[])[0] ?? null;
 
 // As the person calling, so the database decides what they may do.

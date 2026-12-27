@@ -9,6 +9,7 @@
 //
 // The page runs for real, against test/stub-supabase.js in place of the library.
 import { createServer } from 'node:http';
+import { cases as streakCases, casePage, runInPage } from './streak-cases.mjs';
 import { spawnSync } from 'node:child_process';
 import { mkdtempSync, writeFileSync, readFileSync as readSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -58,8 +59,11 @@ const CSP = JSON.parse(readSync(join(ROOT, 'vercel.json'), 'utf8')).headers
   // The stub's storage host stands in for the project's.
   .replaceAll('https://txvjakpeyfnzigtsvmja.supabase.co', '$& https://stub.invalid') + '; report-uri /csp-report';
 const cspReports = [];
+let backend = null;
 const server = createServer(async (req, res) => {
   let p = req.url.split(/[?#]/)[0];
+  // A Supabase to talk to, for the cases that run the real library (fakeSupabase).
+  if (backend && /^\/(rest|auth|functions|realtime|storage)\/v1\//.test(p)) return backend(req, res, p);
   if (req.method === 'POST' && p === '/csp-report') {
     const parts = [];
     req.on('data', c => parts.push(c));
@@ -110,6 +114,8 @@ const server = createServer(async (req, res) => {
   if (p === '/') p = '/index.html';
   try {
     let body = await readFile(join(ROOT, p));
+    // The same code on shorter clocks, so a case can wait out a time limit.
+    if (p === '/index.html' && req.url.includes('quick')) body = String(body).replace('const NET_MS = 20000;', 'const NET_MS = 1500;').replace('const SEND_MS = 25000', 'const SEND_MS = 3000');
     if (p === '/index.html' && req.url.includes('local')) body = String(body).replace(/const SUPABASE_URL = '[^']+'/, `const SUPABASE_URL = '${base}'`);
     res.writeHead(200, { 'content-type': TYPES[extname(p)] || 'application/octet-stream', 'content-security-policy': CSP });
     res.end(body);
@@ -174,7 +180,12 @@ const check = (name, ok, detail = '') => {
 // Every case gets a clean context: the app keeps its session in localStorage.
 // With a mode, the stub is installed and the page is loaded ready to inspect. With null,
 // the real library is used and the case navigates itself, so it can add routes first.
+// SHARD=1/4 runs every fourth case, so four of these side by side cover the whole file.
+// Nothing is skipped by it: CI runs it whole, and a local run starts all four.
+const SHARD = /^(\d+)\/(\d+)$/.exec(process.env.SHARD || '');
+let caseNo = 0;
 async function withPage(mode, body, using = browser) {
+  if (SHARD && caseNo++ % +SHARD[2] !== +SHARD[1] - 1) return;
   const ctx = await using.newContext({ permissions: ['camera', 'microphone'] });
   const page = await ctx.newPage();
   const alerts = [];
@@ -9788,6 +9799,157 @@ await withNative({ session: { user: { id: 'u1' } }, noUsername: true, ageStatus:
   await page.waitForTimeout(600);
   check('  and a minor there makes no account', await page.evaluate(() => S.ageBlock === 'minor' && me() === null
     && !self.__edits.some(e => e.table === 'profiles' && e.username)));
+});
+
+// ---- the streak: the page's own count over the same cases the database is held to.
+await withPage(NO_WHEEL, async page => {
+  await settle(page);
+  const got = await page.evaluate(runInPage, streakCases.map(casePage));
+  const off = streakCases.map((c, i) => got[i] === c.want ? '' : `${c.name}: wanted ${c.want}, got ${got[i]}`).filter(Boolean);
+  check(`the day streak is right in all ${streakCases.length} of the cases the database answers too`, got.length === streakCases.length && !off.length, off.join('\n        '));
+});
+
+// ---- a reply that starts and never finishes, with the real library.
+// A Supabase that can be told to stall. It answers the least the app needs to draw a chat
+// and a post, keeps what is written to it, and refuses a second row under one client_id, the
+// way the unique index in v73 does. `stall` names what is left hanging: headers sent, body not.
+const ZED = '00000000-0000-4000-8000-00000000000a', YAN = '00000000-0000-4000-8000-00000000000b';
+function fakeSupabase() {
+  const b64 = o => Buffer.from(JSON.stringify(o)).toString('base64url');
+  const user = { id: ZED, aud: 'authenticated', role: 'authenticated', email: 'zed@example.com', user_metadata: {}, app_metadata: {} };
+  const session = (secs = 3600) => { const exp = Math.floor(Date.now() / 1000) + secs;
+    return { access_token: `${b64({ alg: 'HS256', typ: 'JWT' })}.${b64({ sub: ZED, exp, role: 'authenticated' })}.${b64({ sig: 1 })}`,
+      token_type: 'bearer', expires_in: secs, expires_at: exp, refresh_token: 'r', user }; };
+  const now = new Date().toISOString(), day = new Date().toLocaleDateString('en-CA');
+  const person = (id, username) => ({ id, username, display_name: username, avatar_path: null, bio: null, shown_groups: [], created_at: '2026-01-01T00:00:00Z' });
+  const f = { session, stall: [], refuse: null, tokens: 0, hung: 0, rows: { messages: [], comments: [],
+    profiles: [person(ZED, 'zed'), person(YAN, 'yan')],
+    groups: [{ id: 1, name: 'Crew', quotas: [{ metric: 'pushups', target: 50 }], schedule: 'daily', active_days: [0, 1, 2, 3, 4, 5, 6], created_by: ZED, created_at: '2026-01-01T00:00:00Z' }],
+    group_members: [ZED, YAN].map(user_id => ({ group_id: 1, user_id, joined_at: '2026-01-01T00:00:00Z', muted: false })),
+    posts: [{ id: 5, group_id: 1, user_id: ZED, metric: 'pushups', amount: 50, video_path: 'a.mp4', day, created_at: now, caption: '' }] } };
+  backend = (req, res, p) => {
+    const parts = []; req.on('data', c => parts.push(c)); req.on('end', () => {
+      const send = (code, body) => { res.writeHead(code, { 'content-type': 'application/json' }); res.end(body === undefined ? undefined : JSON.stringify(body)); };
+      const hang = () => { f.hung++; res.writeHead(200, { 'content-type': 'application/json' }); res.write('{'); };
+      const what = p.split('/').pop(), writing = req.method === 'POST' && !p.includes('/rpc/');
+      if (p === '/auth/v1/token') { f.tokens++; if (f.stall.includes('token')) { if (f.stallOnce) f.stall = []; return hang(); } return send(200, session()); }
+      if (p === '/auth/v1/user') return send(200, user);
+      if (p === '/auth/v1/settings') return send(200, { external: {} });
+      if (p === '/rest/v1/rpc/my_profile') return send(200, { ...f.rows.profiles[0], birthday: '1990-01-01', gender: null, tz: 'UTC', terms_accepted_at: now, terms_version: '2999-01-01' });
+      if (p.includes('/rpc/')) return send(200, []);
+      if (p.startsWith('/rest/v1/') && writing && f.rows[what] && what !== 'posts') {
+        const row = JSON.parse(Buffer.concat(parts).toString());
+        if (f.refuse) return send(403, f.refuse);
+        if (row.client_id && f.rows[what].some(x => x.client_id === row.client_id)) return send(409, { code: '23505', message: 'duplicate key value violates unique constraint' });
+        f.rows[what].push({ id: 100 + f.rows[what].length, created_at: new Date().toISOString(), group_id: null, a: null, b: null, ...row });
+        if (f.stall.includes(what)) { f.late = f.rows[what].at(-1); return hang(); }   // it is in; the phone never hears so
+        return send(201);
+      }
+      if (p.startsWith('/rest/v1/')) return send(200, req.method === 'GET'
+        // Nor finds it by looking, which the chat does every few seconds, until the stall is over.
+        ? (f.rows[what] || []).filter(x => !(f.stall.includes(what) && x === f.late)) : undefined);
+      if (p.startsWith('/storage/v1/object/sign')) return send(200, (JSON.parse(Buffer.concat(parts).toString() || '{}').paths || []).map(path => ({ path, signedURL: `/object/sign/${path}?token=t`, error: null })));
+      send(200, {});
+    });
+  };
+  return f;
+}
+async function realApp(page, f) {
+  page.setDefaultTimeout(8000);
+  await page.addInitScript(s => { if (!localStorage.__began) { localStorage.__began = 1; localStorage['sb-127-auth-token'] = s; } }, JSON.stringify(f.session()));
+  await page.goto(`${base}/?local&quick`, { waitUntil: 'domcontentloaded' });
+  await page.waitForFunction(() => S.me && S.groups.length && !S.booting);
+  await page.waitForTimeout(300);
+}
+const expire = page => page.evaluate(() => { const k = 'sb-127-auth-token', s = JSON.parse(localStorage[k]); s.expires_at = Math.floor(Date.now() / 1000) - 60; localStorage[k] = JSON.stringify(s); });
+const say = async (page, text) => { await page.locator('.csend [name=body]').fill(text); await page.locator('.csend button.primary').click(); };
+
+await withPage(null, async page => {
+  const f = fakeSupabase();
+  await realApp(page, f);
+  await page.evaluate(() => openChat('g:1')); await page.waitForTimeout(300);
+  await expire(page);
+  f.stall = ['token']; f.stallOnce = true;
+  await say(page, 'still here');
+  await page.waitForFunction(() => S.msgs.some(m => m.body === 'still here' && !m.pending), null, { timeout: 9000 }).catch(() => {});
+  check('a login refresh that stalls half way through its reply lets go, and the message sends without a reload',
+    f.hung === 1 && f.tokens >= 2 && f.rows.messages.length === 1 && await page.evaluate(() => S.msgs.length === 1 && !S.msgs[0].pending), JSON.stringify([f.hung, f.tokens, f.rows.messages]));
+  check('  and nothing on the screen says it did not', await page.locator('.notsent').count() === 0);
+
+  // The refresh never comes back at all, so the message never even leaves.
+  await expire(page);
+  f.stall = ['token']; f.stallOnce = false;
+  await say(page, 'second one');
+  await page.waitForSelector('.notsent', { timeout: 6000 }).catch(() => {});
+  check('a message with no answer in the time allowed stops looking sent, and keeps its words',
+    /second one/.test(await page.innerText('#msgs')) && /Not sent\. Tap to retry\./.test(await page.innerText('#msgs')) && f.rows.messages.length === 1, await page.innerText('#msgs'));
+  check('  drawn at full strength, in the red of a thing gone wrong', await page.evaluate(() => { const m = document.querySelector('#msgs .m.failed');
+    return !!m && getComputedStyle(m).opacity === '1' && getComputedStyle(document.querySelector('.notsent button')).color === 'rgb(209, 52, 79)'; }));
+  f.stall = [];
+  await page.locator('.notsent button').first().click();
+  await page.waitForFunction(() => S.msgs.filter(m => !m.pending).length === 2, null, { timeout: 9000 }).catch(() => {});
+  await page.waitForTimeout(1500);        // time for the first try to come out from behind the lock too
+  check('  a tap sends it, once', f.rows.messages.filter(m => m.body === 'second one').length === 1 && await page.locator('.notsent').count() === 0
+    && await page.evaluate(() => S.msgs.length === 2 && !S.msgs.some(m => m.pending)), JSON.stringify(f.rows.messages));
+
+  // It got there, and the answer did not get back.
+  f.stall = ['messages'];
+  await say(page, 'third one');
+  await page.waitForSelector('.notsent', { timeout: 6000 }).catch(() => {});
+  check('a message that arrived but was never confirmed says so too', await page.locator('.notsent').count() === 1 && f.rows.messages.length === 3);
+  f.stall = [];
+  await page.locator('.notsent button').first().click();
+  await page.waitForFunction(() => !S.msgs.some(m => m.pending), null, { timeout: 6000 }).catch(() => {});
+  check('  and trying again does not post it twice', f.rows.messages.length === 3 && await page.locator('#msgs .m').count() === 3 && await page.locator('.notsent').count() === 0, JSON.stringify(f.rows.messages));
+
+  // Two the same are two messages.
+  await say(page, 'ha'); await page.waitForTimeout(500); await say(page, 'ha'); await page.waitForTimeout(700);
+  check('the same words sent twice on purpose are two messages', f.rows.messages.filter(m => m.body === 'ha').length === 2);
+
+  // Closed before it got out: still there the next time, and still only sent once.
+  f.stall = ['token']; await expire(page);
+  await say(page, 'after a restart');
+  await page.waitForSelector('.notsent', { timeout: 6000 }).catch(() => {});
+  f.stall = [];
+  await page.reload({ waitUntil: 'domcontentloaded' });
+  await page.waitForFunction(() => S.me && S.groups.length && !S.booting, null, { timeout: 8000 });
+  await page.evaluate(() => openChat('g:1')); await page.waitForTimeout(500);
+  check('one that did not send is still there after the app is closed and opened', /after a restart/.test(await page.innerText('#msgs')) && await page.locator('.notsent').count() === 1);
+  await page.locator('.notsent button').first().click(); await page.waitForTimeout(900);
+  check('  and sends from there', f.rows.messages.filter(m => m.body === 'after a restart').length === 1 && await page.locator('.notsent').count() === 0
+    && await page.evaluate(() => !localStorage.unsent));
+
+  // Turned down is not the same as not sent: the words go back in the box.
+  f.refuse = { code: '42501', message: 'new row violates row-level security policy' };
+  await say(page, 'not allowed'); await page.waitForTimeout(700);
+  check('a message the server turns down goes back in the box instead', await page.locator('.csend [name=body]').inputValue() === 'not allowed' && await page.locator('.notsent').count() === 0);
+  f.refuse = null;
+  // And one can be let go of.
+  f.stall = ['messages'];
+  await page.locator('.csend [name=body]').fill('');
+  await page.evaluate(() => { hideErr(); const w = keepUnsent('m', { group_id: 1, user_id: S.me.id, body: 'never mind' }); w.item.failed = true; S.msgs = [...S.msgs, w.item]; repaintChat('g:1'); });
+  await page.locator('.notsent .no').click(); await page.waitForTimeout(200);
+  check('  one not sent can be deleted instead', !/never mind/.test(await page.innerText('#msgs')) && await page.evaluate(() => !localStorage.unsent && !UNSENT.length));
+  backend = null;
+});
+
+await withPage(null, async page => {
+  const f = fakeSupabase();
+  await realApp(page, f);
+  await page.evaluate(() => { openPost(5); }); await page.waitForTimeout(500);
+  const box = page.locator('#one .cin [name=body]');
+  f.stall = ['comments'];
+  await box.fill('good one'); await box.locator('xpath=..').locator('button.primary').click();
+  await page.waitForSelector('.notsent', { timeout: 6000 }).catch(() => {});
+  check('a comment with no answer says it was not sent, and keeps its words', /good one[\s\S]*Not sent\. Tap to retry\./.test(await page.innerText('#one .clist')));
+  await page.locator('#one .cin [name=body]').fill('half typed');
+  f.stall = [];
+  await page.locator('#one .notsent button').first().click();
+  await page.waitForFunction(() => S.comments.length && !S.comments.some(c => c.pending), null, { timeout: 6000 }).catch(() => {});
+  check('  a tap finds it had arrived, and leaves the one comment', f.rows.comments.length === 1 && await page.locator('.notsent').count() === 0 && await page.evaluate(() => S.comments.length === 1));
+  check('  without touching what is being typed', await page.locator('#one .cin [name=body]').inputValue() === 'half typed');
+  check('the time limits are 20 seconds for a request and 25 for a message', /const NET_MS = 20000;/.test(await readFile(join(ROOT, 'index.html'), 'utf8')) && /const SEND_MS = 25000/.test(await readFile(join(ROOT, 'index.html'), 'utf8')));
+  backend = null;
 });
 
 // The page's own self-check still passes.

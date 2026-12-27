@@ -1,6 +1,7 @@
 // Fan out a push notification to a group when someone posts proof.
 // Called by the posts_notify trigger in schema.sql (v4).
-import { sameSecret, send, type Subscription } from './push.ts';
+import { restWith } from './rest.ts';
+import { sameSecret, send, shareApnsToken, type Subscription } from './push.ts';
 import { chatFor, flagFor, forfeitFor, forfeitPaidFor, messageFor, reportFor, socialFor, thingWord, totalFrom, verdictFor, who } from './message.ts';
 
 const SUPABASE_URL = Deno.env.get('SUPABASE_URL')!;
@@ -11,14 +12,10 @@ const VAPID_SUBJECT = Deno.env.get('VAPID_SUBJECT') ?? 'mailto:support@hitquota.
 const HOOK_SECRET = Deno.env.get('HOOK_SECRET')!;
 const SITE_URL = Deno.env.get('SITE_URL') ?? 'https://app.hitquota.app';
 
-const rest = async (path: string, init: RequestInit = {}) => {
-  const res = await fetch(`${SUPABASE_URL}/rest/v1/${path}`, {
-    ...init,
-    headers: { apikey: SERVICE_KEY, Authorization: `Bearer ${SERVICE_KEY}`, 'Content-Type': 'application/json', ...init.headers },
-  });
-  if (!res.ok) throw new Error(`${path} -> ${res.status} ${await res.text()}`);
-  return res.status === 204 ? null : res.json();
-};
+const rest = restWith(SUPABASE_URL, SERVICE_KEY);
+// Apple counts how often a sender changes its provider token, and every cold start here used
+// to mint one of its own. One is kept in the database and every instance uses it (v73).
+shareApnsToken((token, kid) => rest('rpc/share_push_token', { method: 'POST', body: JSON.stringify({ p_kid: kid, p_token: token }) }));
 
 Deno.serve(async (req) => {
   // The trigger is the only caller; a shared secret keeps the endpoint from being driven by anyone else.
@@ -342,11 +339,18 @@ Deno.serve(async (req) => {
   const from = totalFrom(group.schedule, day);
   const dayPosts = await rest(`posts?group_id=eq.${group_id}&user_id=eq.${user_id}&day=gte.${from}&day=lte.${day}&removed_at=is.null&select=metric,amount`);
 
+  // Who still owes something here, each on their own clock (v73). Only they are told it is
+  // their turn; anybody done, or on a day off, gets the same news without the nudge. If the
+  // question cannot be answered nobody is nudged: the news is still right, and "your turn"
+  // to somebody who is finished is not.
+  const owing = new Set<string>((await rest('rpc/group_owing', { method: 'POST', body: JSON.stringify({ p_group: group_id }) })
+    .catch(e => { console.error('notify: group_owing failed', String(e)); return []; }) as { user_id: string }[]).map(r => r.user_id));
+  const ids = members.map((m: { user_id: string }) => m.user_id);
   // The post's id picks the wording, so a run of posts does not all read the same.
-  const note = messageFor(poster.display_name || poster.username, metric, amount, group.quotas ?? [], dayPosts, challenge, group.name, group.schedule, Number(record.id) || 0);
-
-  return blast(
-    members.map((m: { user_id: string }) => m.user_id),
-    JSON.stringify({ ...note, url: atPost(record.id), tag: `group-${group_id}` }),
-  );
+  const note = (nudge: boolean) => JSON.stringify({
+    ...messageFor(poster.display_name || poster.username, metric, amount, group.quotas ?? [], dayPosts, challenge, group.name, group.schedule, Number(record.id) || 0, nudge),
+    url: atPost(record.id), tag: `group-${group_id}`,
+  });
+  await blast(ids.filter((u: string) => owing.has(u)), note(true));
+  return blast(ids.filter((u: string) => !owing.has(u)), note(false));
 });

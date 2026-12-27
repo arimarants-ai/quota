@@ -16,16 +16,16 @@ const FUNCS = join(dirname(fileURLToPath(import.meta.url)), '..', 'supabase', 'f
 // Only the imports between these files go; anything from elsewhere — Deno, std — has to stay.
 export const BUNDLES = {
   notify: {
-    files: ['push.ts', 'message.ts', 'index.ts'],
-    drop: /^import .*from '\.\/(push|message)\.ts';$/,
+    files: ['rest.ts', 'push.ts', 'message.ts', 'index.ts'],
+    drop: /^import .*from '\.\/(rest|push|message)\.ts';$/,
   },
   wheelday: {
-    files: ['../notify/push.ts', '../media/r2.ts', 'message.ts', 'sweep.ts', 'health.ts', 'index.ts'],
-    drop: /^import .*from '(\.\.\/notify\/push|\.\.\/media\/r2|\.\/message|\.\/sweep|\.\/health)\.ts';$/,
+    files: ['../notify/rest.ts', '../notify/push.ts', '../media/r2.ts', 'message.ts', 'due.ts', 'sweep.ts', 'health.ts', 'index.ts'],
+    drop: /^import .*from '(\.\.\/notify\/(rest|push)|\.\.\/media\/r2|\.\/message|\.\/due|\.\/sweep|\.\/health)\.ts';$/,
   },
   liveactivity: {
-    files: ['../notify/push.ts', 'message.ts', 'index.ts'],
-    drop: /^import .*from '(\.\.\/notify\/push|\.\/message)\.ts';$/,
+    files: ['../notify/rest.ts', '../notify/push.ts', 'message.ts', 'index.ts'],
+    drop: /^import .*from '(\.\.\/notify\/(rest|push)|\.\/message)\.ts';$/,
   },
   media: {
     files: ['rules.ts', 'r2.ts', 'index.ts'],

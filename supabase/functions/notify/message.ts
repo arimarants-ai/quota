@@ -23,9 +23,11 @@ export type Lines = { title: string; body: string };
  * month's or a year's total, everything this stretch. `challenge` is what the wheel
  * gave them, when the post was marked as done with it: "25 decline pushups"
  * rather than "25 pushups". `seed` picks the wording (the post's id), so the same
- * news does not read the same way every time.
+ * news does not read the same way every time. `nudge` is whether the reader still owes
+ * something in this group: somebody who is done, or resting, gets the news and is not told
+ * it is their turn.
  */
-export function messageFor(name: string, metric: string, amount: number, quotas: Quota[], dayPosts: Post[], challenge?: string | null, where?: string | null, schedule?: string | null, seed = 0): Lines {
+export function messageFor(name: string, metric: string, amount: number, quotas: Quota[], dayPosts: Post[], challenge?: string | null, where?: string | null, schedule?: string | null, seed = 0, nudge = true): Lines {
   const totals = new Map<string, number>();
   for (const p of dayPosts) totals.set(p.metric, (totals.get(p.metric) ?? 0) + p.amount);
 
@@ -39,11 +41,11 @@ export function messageFor(name: string, metric: string, amount: number, quotas:
   const wheresit = where ? ` in ${where}` : '';
   if (justFinished) {
     const goal = schedule === 'monthly' ? "this month's goal" : schedule === 'yearly' ? "this year's goal" : "today's goal";
-    return { title: `✅ ${name} hit the goal`, body: `${name} finished ${goal}${wheresit} 🎉 You next?` };
+    return { title: `✅ ${name} hit the goal`, body: `${name} finished ${goal}${wheresit} 🎉${nudge ? ' You next?' : ''}` };
   }
   const bodies = [
-    `${what}${wheresit}. Go watch it, then post yours 👀`,
-    `🔥 ${name}'s in with ${what}. Your turn?`,
+    `${what}${wheresit}. Go watch it${nudge ? ', then post yours' : ''} 👀`,
+    `🔥 ${name}'s in with ${what}.${nudge ? ' Your turn?' : ''}`,
     `📹 New proof from ${name}${wheresit}.`,
   ];
   return { title: `💪 ${name} just posted`, body: bodies[Math.abs(Math.trunc(seed)) % bodies.length] };

@@ -13,7 +13,7 @@
 //
 // Secrets: RESEND_API_KEY, ANTHROPIC_API_KEY (polish falls back without it), and the push
 // ones notify already has.
-import { send, type Subscription } from '../notify/push.ts';
+import { send, shareApnsToken, type Subscription } from '../notify/push.ts';
 import { reportDecidedFor, thingWord } from '../notify/message.ts';
 import { FROM, REPLY_TO, postedOn, takedownEmail, undeliverable } from './emails.ts';
 import { polish } from './polish.ts';
@@ -43,6 +43,7 @@ const svc = async (path: string, init: RequestInit = {}) => {
   if (!res.ok) throw new Error(`${path.split('?')[0]} -> ${res.status} ${await res.text()}`);
   return res.status === 204 ? null : res.json();
 };
+shareApnsToken((token, kid) => svc('rest/v1/rpc/share_push_token', { method: 'POST', body: JSON.stringify({ p_kid: kid, p_token: token }) }));
 const one = async (path: string) => ((await svc(`rest/v1/${path}`)) as any[])[0] ?? null;
 
 // As the person calling, so the database decides what they may do.

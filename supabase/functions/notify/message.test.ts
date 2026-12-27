@@ -94,6 +94,14 @@ eq(totalFrom('monthly', '2026-11-28') + ' ' + totalFrom('yearly', '2026-11-28') 
   eq(all[2].body, '📹 New proof from Bob in Mornings.', '  the third one');
 }
 
+// Nobody who is done, or resting, is told it is their turn: same news, no nudge.
+for (const seed of [0, 1, 2]) {
+  const l = said(messageFor('Sam', 'pushups', 20, push100, [{ metric: 'pushups', amount: 20 }], null, 'Mornings', null, seed, false));
+  ok(!/yours|your turn|you next/i.test(l) && /just posted/.test(l) && /Sam|20 pushups/.test(l), `a post, wording ${seed}, without the nudge`, l);
+}
+eq(said(messageFor('Sam', 'pushups', 100, push100, [{ metric: 'pushups', amount: 100 }], null, 'Mornings', null, 0, false)),
+   "✅ Sam hit the goal | Sam finished today's goal in Mornings 🎉", 'and a goal hit, without "You next?"');
+
 console.log(`\nall ${n} message checks passed`);
 
 // --- everything that is not a post

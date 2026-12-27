@@ -1,6 +1,45 @@
-// GENERATED — do not edit. Built from ../notify/push.ts, ../media/r2.ts, message.ts, sweep.ts, health.ts, index.ts by test/bundle.mjs.
+// GENERATED — do not edit. Built from ../notify/rest.ts, ../notify/push.ts, ../media/r2.ts, message.ts, due.ts, sweep.ts, health.ts, index.ts by test/bundle.mjs.
 // This is the same function in one file, for pasting into the Supabase dashboard when
 // the CLI is not to hand. Deploying either one gives the same behaviour.
+
+// The database, as the service role, over PostgREST. Shared by notify, wheelday and
+// liveactivity, because all three were losing work to the same thing.
+//
+// Supabase's gateway stamps the service key's token as it passes, and PostgREST's clock can
+// be a moment behind it: the answer is then 401 PGRST303 "JWT issued at future". Nothing ran,
+// so asking again is safe, and a moment later it is no longer the future.
+
+/** A refusal, with what PostgREST called it, so a caller can tell "not there" from "not now". */
+export class RestError extends Error {
+  status: number; code: string;
+  constructor(path: string, status: number, body: string) {
+    super(`${path.split('?')[0]} -> ${status} ${body}`);
+    this.status = status;
+    let code = '';
+    try { code = JSON.parse(body).code ?? ''; } catch { /* not PostgREST talking */ }
+    this.code = code;
+  }
+}
+/** The function asked for does not exist in this database: its block has not been run. */
+export const notThere = (e: unknown) => e instanceof RestError && (e.code === 'PGRST202' || e.code === '42883');
+
+const tooEarly = (e: RestError) => e.status === 401 && e.code === 'PGRST303' && /future/i.test(e.message);
+export const EARLY_WAITS = [250, 500, 1000, 2000];   // four more tries, 3.75 seconds in all
+
+export type Rest = (path: string, init?: RequestInit) => Promise<any>;
+export const restWith = (url: string, key: string, wait = (ms: number) => new Promise<void>(r => setTimeout(r, ms))): Rest =>
+  async (path, init = {}) => {
+    for (let i = 0; ; i++) {
+      const res = await fetch(`${url}/rest/v1/${path}`, {
+        ...init,
+        headers: { apikey: key, Authorization: `Bearer ${key}`, 'Content-Type': 'application/json', ...init.headers },
+      });
+      if (res.ok) { const text = await res.text(); return text ? JSON.parse(text) : null; }
+      const e = new RestError(path, res.status, await res.text());
+      if (i >= EARLY_WAITS.length || !tooEarly(e)) throw e;
+      await wait(EARLY_WAITS[i]);
+    }
+  };
 
 // Web Push: VAPID auth (RFC 8292) + aes128gcm payload encryption (RFC 8291/8188).
 // Web Crypto only, so this runs unchanged on Deno and Node.
@@ -112,14 +151,38 @@ export async function jwt(header: object, claims: object, pem: string, alg: 'ES2
   return `${signed}.${b64u(sig)}`;
 }
 
-// Both services want the same credential reused rather than minted per message: Apple
-// refuses a provider token refreshed more than once every 20 minutes, and Google's access
-// token lasts an hour. Kept for 50 minutes.
+// Google's access token lasts an hour. Kept for 50 minutes rather than fetched per message.
 const held: Record<string, { v: string; at: number }> = {};
 const reuse = async (k: string, make: () => Promise<string>) => {
   if (held[k] && Date.now() - held[k].at < 50 * 60e3) return held[k].v;
   held[k] = { v: await make(), at: Date.now() };
   return held[k].v;
+};
+
+// Apple's own token: one for every instance of every function, not one each. A cold start
+// that minted its own was a "token update" to Apple, and enough of those in 20 minutes is
+// refused with 429 TooManyProviderTokenUpdates. The caller says where the shared one is
+// kept (share_push_token, schema v73): it is offered a fresh one and hands back the one
+// everybody is using. If it cannot be asked, this instance's own does, as before.
+type Shared = { token: string; made_at: string };
+type Sharer = (token: string, kid: string) => Promise<Shared[] | Shared | null>;
+let sharer: Sharer | null = null;
+export const shareApnsToken = (fn: Sharer) => { sharer = fn; };
+export const APNS_TOKEN_MS = 45 * 60e3;      // the same age share_push_token replaces one at
+let apns: { v: string; at: number } | null = null, apnsAsk: Promise<string> | null = null;
+const apnsToken = (key: string, kid: string, iss: string) => {
+  if (apns && Date.now() - apns.at < APNS_TOKEN_MS) return Promise.resolve(apns.v);
+  // One question at a time: a blast to twenty phones asks for this twenty times at once.
+  return apnsAsk ??= (async () => {
+    const mine = await jwt({ alg: 'ES256', kid }, { iss, iat: Math.floor(Date.now() / 1000) }, key, 'ES256');
+    let got: Shared | null = null;
+    if (sharer) {
+      try { const r = await sharer(mine, kid); got = Array.isArray(r) ? r[0] ?? null : r; }
+      catch (e) { console.error('push: no shared Apple token, using this instance\'s own', String(e).slice(0, 200)); }
+    }
+    apns = got?.token ? { v: got.token, at: Date.parse(got.made_at) || Date.now() } : { v: mine, at: Date.now() };
+    return apns.v;
+  })().finally(() => { apnsAsk = null; });
 };
 
 type Note = { title?: string; body?: string; url?: string; tag?: string };
@@ -141,7 +204,7 @@ export const fcmBody = (token: string, n: Note) => JSON.stringify({
 async function apnsPost(token: string, o: { type: 'alert' | 'liveactivity'; topic: string; body: string; collapse?: string }): Promise<number> {
   const key = env('APNS_KEY'), kid = env('APNS_KEY_ID'), iss = env('APNS_TEAM_ID');
   if (!key || !kid || !iss) throw new Error('APNs is not set up: APNS_KEY, APNS_KEY_ID and APNS_TEAM_ID are missing');
-  const auth = await reuse('apns', () => jwt({ alg: 'ES256', kid }, { iss, iat: Math.floor(Date.now() / 1000) }, key, 'ES256'));
+  const auth = await apnsToken(key, kid, iss);
   const post = (host: string) => fetch(`https://${host}/3/device/${token}`, {
     method: 'POST',
     headers: {
@@ -161,6 +224,9 @@ async function apnsPost(token: string, o: { type: 'alert' | 'liveactivity'; topi
     why = res.ok ? '' : (await res.json().catch(() => ({}))).reason ?? '';
     if (res.status === 400 && why === 'BadDeviceToken') return 410;   // neither knows it: prune
   }
+  // Which of Apple's several 429s it was: the token changed too often, or too much sent to
+  // one phone. Only ever Apple's word for it, never the provider token or the phone's.
+  if (res.status === 429) console.error('push: Apple said 429', o.type, why || 'no reason given');
   return res.status === 410 || why === 'Unregistered' ? 410 : res.status;
 }
 
@@ -514,6 +580,27 @@ export function noticeFor(n: Notice, day = today()): Lines {
     : lapsedFor(n, day);
 }
 
+// The two questions the hourly run asks the database. Each claims what it returns, so an
+// answer that is not used is a reminder nobody ever gets: that is what happened when one
+// failing took the function down after the other had already answered. So each is asked on
+// its own, and one failing never costs the other's.
+
+export async function askBoth(rest: Rest, log: (what: string, e: unknown) => void) {
+  const ask = (fn: string) => rest(`rpc/${fn}`, { method: 'POST', body: '{}' });
+  const failed: string[] = [];
+  const lost = (fn: string) => (e: unknown) => { failed.push(fn); log(`${fn} failed`, e); return []; };
+  const [due, notices] = await Promise.all([
+    ask('wheel_due_now').catch(lost('wheel_due_now')) as Promise<Due[]>,
+    // notices_due_now is the same notices from before v64, for a project without that block.
+    // Only then: it claims under the same names, so asking it after day_notices_now had
+    // merely failed could claim a notice in the older words, or one already claimed.
+    ask('day_notices_now').catch(e => notThere(e)
+      ? ask('notices_due_now').catch(e2 => notThere(e2) ? [] : lost('notices_due_now')(e2))
+      : lost('day_notices_now')(e)) as Promise<Notice[]>,
+  ]);
+  return { due, notices, failed };
+}
+
 // Clearing out yesterday's stories.
 //
 // This was two deletes in a pg_cron job. Supabase now refuses direct deletion from
@@ -627,14 +714,10 @@ const SITE_URL = Deno.env.get('SITE_URL') ?? 'https://app.hitquota.app';
 // to ring is not worth a query an hour.
 const OWNER_USER_ID = Deno.env.get('OWNER_USER_ID') ?? '';
 
-const rest = async (path: string, init: RequestInit = {}) => {
-  const res = await fetch(`${SUPABASE_URL}/rest/v1/${path}`, {
-    ...init,
-    headers: { apikey: SERVICE_KEY, Authorization: `Bearer ${SERVICE_KEY}`, 'Content-Type': 'application/json', ...init.headers },
-  });
-  if (!res.ok) throw new Error(`${path} -> ${res.status} ${await res.text()}`);
-  return res.status === 204 ? null : res.json();
-};
+const rest = restWith(SUPABASE_URL, SERVICE_KEY);
+// Apple counts how often a sender changes its provider token, and every cold start here used
+// to mint one of its own. One is kept in the database and every instance uses it (v73).
+shareApnsToken((token, kid) => rest('rpc/share_push_token', { method: 'POST', body: JSON.stringify({ p_kid: kid, p_token: token }) }));
 
 
 // One place that sends, because there are two reasons to now and they prune dead
@@ -683,18 +766,14 @@ Deno.serve(async (req) => {
   // Two questions on the same hourly beat, because both are "whose clock says so right
   // now" and neither is worth a cron job, a function and a secret of its own. Each claims
   // what it returns, so an overlapping run cannot wake anybody twice.
-  const [due, notices] = await Promise.all([
-    rest('rpc/wheel_due_now', { method: 'POST', body: '{}' }) as Promise<Due[]>,
-    // The day's notices with the month's awards in them (v64), and before that block has been
-    // run the same notices without them. A project that has not run the v34 block has neither;
-    // that is not a reason for spin day to stop working.
-    (rest('rpc/day_notices_now', { method: 'POST', body: '{}' }) as Promise<Notice[]>)
-      .catch(() => rest('rpc/notices_due_now', { method: 'POST', body: '{}' }) as Promise<Notice[]>)
-      .catch(() => []),
-  ]);
+  const problem = (what: string, e: unknown) => console.error(`wheelday: ${what}`, String(e));
+  const { due, notices, failed } = await askBoth(rest, problem);
+  // They are claimed now, so each kind goes out whatever happens to the one before it.
+  const tell = (messages: Map<string, Lines>, tag: string) => blast(messages, tag)
+    .catch(e => { failed.push(tag); problem(`could not send ${tag}`, e); return { people: messages.size, sent: 0, pruned: 0 }; });
 
   const spin = due.length
-    ? await blast(new Map([...remindersFor(due)].map(([u, body]) => [u, { title: SPIN_TITLE, body }])), 'wheel-day')
+    ? await tell(new Map([...remindersFor(due)].map(([u, body]) => [u, { title: SPIN_TITLE, body }])), 'wheel-day')
     : { people: 0, sent: 0, pruned: 0 };
 
   // The database already decided who gets what; all that is left is to say it. Each kind
@@ -711,7 +790,7 @@ Deno.serve(async (req) => {
   for (const [kind, msgs] of byKind) {
     const meta = NOTICE_META[kind];
     if (!meta) continue;             // a kind from a newer database than this function knows
-    day[kind] = await blast(msgs, meta.tag);
+    day[kind] = await tell(msgs, meta.tag);
   }
 
   // And the third thing on this beat: yesterday's stories. It is here rather than in
@@ -732,14 +811,14 @@ Deno.serve(async (req) => {
     // A story on R2 (schema v50) has no bucket to ask; it is removed there, one at a time.
     removeR2: async (paths) => (await Promise.all(paths.map(removeObject))).every(Boolean),
     removeRows: async (ids) => { await rest(`stories?id=in.(${ids.join(',')})`, { method: 'DELETE' }); },
-  }).catch(e => ({ rows: 0, files: 0, held: true, error: String(e) }));
+  }).catch(e => { problem('the story sweep failed', e); return { rows: 0, files: 0, held: true, error: String(e) }; });
 
   // Is anything else on this schedule broken? Nothing else asks, which is how stories-expire
   // managed to fail for a day without a word.
   const health = await (async () => {
     if (!OWNER_USER_ID) return { checked: false };
     const rows: CronFail[] = await (rest('rpc/cron_health', { method: 'POST', body: '{}' }) as Promise<CronFail[]>)
-      .catch(() => []);
+      .catch(e => { problem('cron_health failed', e); return []; });
     if (!cronAlertDue(rows)) return { checked: true, failing: 0 };
     // Once a day, not once an hour: an alarm that goes off hourly gets silenced. The claim
     // is day_reminders, which exists to say exactly this — one row per person per day per
@@ -755,5 +834,5 @@ Deno.serve(async (req) => {
     return { checked: true, failing: rows.length, said: true, sent };
   })();
 
-  return Response.json({ due: due.length, spin, notices: notices.length, day, swept, sweepMax: SWEEP_MAX, health });
+  return Response.json({ due: due.length, spin, notices: notices.length, failed, day, swept, sweepMax: SWEEP_MAX, health });
 });
