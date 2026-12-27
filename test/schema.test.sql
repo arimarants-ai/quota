@@ -1859,7 +1859,7 @@ declare n int; d text;
 begin
   select count(*), min(pg_get_constraintdef(oid)) into n, d from pg_constraint
    where conrelid = 'public.posts'::regclass and contype = 'c' and pg_get_constraintdef(oid) ~ '\mamount\M';
-  if n <> 1 or d !~ 'amount >= 0' then raise exception 'posts should have one check on amount, amount >= 0; got % (%)', n, d; end if;
+  if n <> 1 or d !~ 'amount >= (0|\(0\)::numeric)' then raise exception 'posts should have one check on amount, amount >= 0; got % (%)', n, d; end if;
 end $$;
 
 -- A daily group and two people who joined long ago, for the one rule that asks only whether
@@ -2739,3 +2739,57 @@ end $$;
 delete from auth.users where id::text like '74000000-%';
 select set_config('test.uid', '', false);
 \echo PASS: the last one out ends the group, and a deleted account hands its groups on
+
+-- ---- v75: decimals
+insert into auth.users (id, email) select ('75000000-0000-0000-0000-00000000000' || n)::uuid, 'v75-' || n || '@example.test' from generate_series(1, 2) n;
+insert into public.profiles (id, username, tz, created_at) select ('75000000-0000-0000-0000-00000000000' || n)::uuid, 'dec' || n, 'UTC', now() - interval '9 days' from generate_series(1, 2) n
+  on conflict (id) do update set username = excluded.username, tz = excluded.tz, created_at = excluded.created_at;
+select set_config('test.uid', '', false);
+insert into public.groups (id, name, quotas, created_by) overriding system value values
+  (75001, 'Runners', '[{"metric":"miles","target":7,"exact":6.5},{"metric":"pushups","target":50}]', '75000000-0000-0000-0000-000000000001'),
+  (75002, 'Raw', '[{"metric":"miles","target":3.254}]', '75000000-0000-0000-0000-000000000001');
+insert into public.group_members (group_id, user_id) select 75001, id from public.profiles where id::text like '75000000-%';
+do $$
+declare q jsonb; r record; d date := (now() at time zone 'UTC')::date; u uuid := '75000000-0000-0000-0000-000000000001'; pid bigint;
+begin
+  -- An older phone never reads a goal that is not whole.
+  if exists (select 1 from public.groups, jsonb_array_elements(quotas) e where id in (75001, 75002) and (e->>'target')::numeric <> trunc((e->>'target')::numeric)) then raise exception 'an older phone is sent a decimal goal'; end if;
+  if (select quotas from public.groups where id = 75002) <> '[{"metric":"miles","target":4,"exact":3.25}]' then raise exception 'a decimal target is not kept as two numbers'; end if;
+  -- An older app saves the group: the goal it left alone keeps its decimals, one it changed does not.
+  update public.groups set quotas = '[{"metric":"miles","target":7},{"metric":"pushups","target":60}]' where id = 75001;
+  if (select quotas from public.groups where id = 75001) <> '[{"metric":"miles","target":7,"exact":6.5},{"metric":"pushups","target":60}]' then raise exception 'an older app loses the decimals: %', (select quotas from public.groups where id = 75001); end if;
+  update public.groups set quotas = '[{"metric":"miles","target":7,"exact":7}]' where id = 75001;
+  if (select quotas from public.groups where id = 75001) <> '[{"metric":"miles","target":7}]' then raise exception 'a goal made whole on purpose is put back'; end if;
+  update public.groups set quotas = '[{"metric":"miles","target":7,"exact":6.5}]' where id = 75001;
+
+  insert into public.posts (group_id, user_id, metric, amount, video_path, day) values (75001, u, 'miles', 3.25, '75001/a/a.mp4', d) returning id into pid;
+  select * into r from public.quota_owed(75001, u, d);
+  if r.owed::text <> '3.25' then raise exception 'what is left is %', r.owed; end if;
+  if (select count(*) from public.group_owing(75001) g where g.user_id = u) <> 1 or public.goal_done(u, d) then raise exception 'half way is not done'; end if;
+  insert into public.posts (group_id, user_id, metric, amount, video_path, day) values (75001, u, 'miles', 3.25, '75001/a/b.mp4', d);
+  if exists (select 1 from public.quota_owed(75001, u, d)) or not public.goal_done(u, d) then raise exception '3.25 twice is 6.5, and done'; end if;
+  if public.day_streak(u, d) <> 1 then raise exception 'and it counts for the streak'; end if;
+  if (select amount::text from public.award_top(75001, d, d) limit 1) <> '3.25' then raise exception 'the award drops the decimals'; end if;
+
+  -- Part of a post, in decimals.
+  perform set_config('test.uid', '75000000-0000-0000-0000-000000000002', true);
+  insert into public.flags (post_id, by_user, reason, amount) values (pid, '75000000-0000-0000-0000-000000000002', 'Looks off', 1.5);
+  update public.flags set outcome = 'upheld' where post_id = pid;
+  if (select f.amount from public.flags f where f.post_id = pid) <> 1.5 or public.post_counted(pid, 3.25) <> 1.75 then raise exception 'a decimal flag does not cut a decimal amount'; end if;
+  if (select owed::text from public.quota_owed(75001, u, d)) <> '1.5' then raise exception 'and what is left has a trailing zero or is wrong'; end if;
+
+  perform set_config('test.uid', '', true);
+  begin insert into public.posts (group_id, user_id, metric, amount, video_path, day) values (75001, u, 'miles', 3.255, 'x', d); raise exception 'three decimals went in';
+  exception when check_violation then null; end;
+  begin insert into public.posts (group_id, user_id, metric, amount, video_path, day) values (75001, u, 'miles', 'NaN', 'x', d); raise exception 'not a number went in';
+  exception when check_violation then null; end;
+end $$;
+do $$ declare f text; begin
+  foreach f in array array['quota_owed(bigint,uuid,date)', 'award_top(bigint,date,date)', 'day_notices_now(timestamptz)'] loop
+    if has_function_privilege('authenticated', 'public.' || f, 'execute') or has_function_privilege('anon', 'public.' || f, 'execute') then raise exception '% is open', f; end if;
+  end loop;
+  if not has_function_privilege('authenticated', 'public.held_posts()', 'execute') or has_function_privilege('anon', 'public.held_posts()', 'execute') then raise exception 'held_posts lost its grants'; end if;
+end $$;
+delete from public.groups where id in (75001, 75002);
+delete from auth.users where id::text like '75000000-%';
+\echo PASS: decimals go in, add up and come out exactly, and an older phone only ever reads whole goals

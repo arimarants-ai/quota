@@ -2450,7 +2450,7 @@ if (typeof supabase === 'undefined') {
 // Kept in step with VERSION in sw.js, and checked by test/static.test.mjs. It is what
 // answers "which build is this phone actually running", which is the first thing worth
 // knowing about a fault that only happens on somebody's own device.
-const BUILD = 'quota-v216';
+const BUILD = 'quota-v217';
 const SUPABASE_URL = 'https://txvjakpeyfnzigtsvmja.supabase.co';
 const SUPABASE_KEY = 'eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBhYmFzZSIsInJlZiI6InR4dmpha3BleWZuemlndHN2bWphIiwicm9sZSI6ImFub24iLCJpYXQiOjE3ODgyOTgzMDgsImV4cCI6MjEwMzg3NDMwOH0.W5YleWkxqjWFN-V9THtpO7Jcwy6LalqIYyAblXjkb9c';
 // Max video size. 50 MB is the hard cap on Supabase's free plan (verified: 50 MB uploads, 51 MB rejected).
@@ -2725,7 +2725,10 @@ function totalsIndex() {
   return tIdx;
 }
 const totalsFor = (gid, uid, metric, day) => totalsIndex().by.get(`${gid}|${uid}|${metric}|${day}`) || NO_ROWS;
-const done = (g, uid, metric, day = today()) => totalsFor(g.id, uid, metric, day).reduce((a, t) => a + t.n, 0);
+// Amounts have up to two decimals (v75), and adding those in a computer's own arithmetic
+// leaves things like 0.30000000000000004. Every sum and difference of them goes through here.
+const tidy = n => Math.round(n * 100) / 100;
+const done = (g, uid, metric, day = today()) => tidy(totalsFor(g.id, uid, metric, day).reduce((a, t) => a + (+t.n || 0), 0));
 // The same, but only what was done with one particular challenge. Matching the text as
 // well as the spin is the point: a post naming a different challenge — one somebody else
 // got, or one you have since swapped away from — does nothing for these days.
@@ -2733,15 +2736,29 @@ const done = (g, uid, metric, day = today()) => totalsFor(g.id, uid, metric, day
 // every row the old scan looked at.
 const doneWith = (g, uid, metric, sp, day) => {
   const ch = effChallenge(sp);
-  return totalsFor(g.id, uid, metric, day).filter(t => t.sp === sp.id && t.ch === ch).reduce((a, t) => a + t.n, 0);
+  return totalsFor(g.id, uid, metric, day).filter(t => t.sp === sp.id && t.ch === ch).reduce((a, t) => tidy(a + (+t.n || 0)), 0);
 };
 const effort = p => `${p.amount} ${p.challenge ? esc(p.challenge) + ' ' : ''}${esc(p.metric)}`;
 // An amount as typed or stored. 0 is an amount like any other (schema v61): a mile not run
 // is still a post, with its proof, and it adds nothing. Only nothing at all is missing, so
 // the checks are against null and '' rather than truthiness, which reads 0 as "not there".
 const hasAmount = v => v != null && String(v).trim() !== '';
-// A post's amount: a whole number, 0 or more. Anything else is null and the post is refused.
-const amountOf = v => { if (!hasAmount(v)) return null; const n = Number(String(v).trim()); return Number.isInteger(n) && n >= 0 ? n : null; };
+// A number the way people type one: 3.25 or 3,25, and 1,000 for a thousand. Null for
+// anything else, for a third decimal, and for more than the database holds.
+function numberOf(v) {
+  let t = String(v ?? '').trim();
+  if (/^\d{1,3}(,\d{3})+(\.\d{1,2})?$/.test(t)) t = t.replace(/,/g, '');
+  t = t.replace(',', '.');
+  if (!/^(\d+\.?\d{0,2}|\.\d{1,2})$/.test(t)) return null;
+  const n = tidy(Number(t));
+  return n <= 2147483647 ? n : null;
+}
+// A post's amount: 0 or more, two decimals at most. Anything else is null and the post is refused.
+const amountOf = v => hasAmount(v) ? numberOf(v) : null;
+// A group's goals as the app uses them. One that is not whole is stored as two numbers: the
+// goal in `exact`, and `target` rounded up, which is what an older app reads (v75).
+const quotasOf = qs => (Array.isArray(qs) ? qs : []).map(({exact, ...qq}) => typeof exact === 'number' ? {...qq, target: exact} : qq);
+const quotasOut = qs => qs.map(qq => ({...qq, target: Math.ceil(qq.target), exact: qq.target}));
 // ---- flags: one person saying a post does not meet the challenge, and the group deciding
 const flagOf = postId => S.flags.find(f => f.post === postId);
 const votesOn = fid => S.fvotes.filter(v => v.f === fid);
@@ -2751,8 +2768,8 @@ const myVote = fid => S.fvotes.find(v => v.f === fid && v.u === me().id);
 // (schema v69) takes off that much; one without, every flag from before, takes the whole post.
 const voidedPosts = () => new Set(S.flags.filter(f => f.outcome === 'upheld' && f.amount == null).map(f => f.post));
 // What upheld flags took off each post that only lost part of itself.
-const flagCuts = () => { const m = new Map(); for (const f of S.flags) if (f.outcome === 'upheld' && f.amount != null) m.set(f.post, (m.get(f.post) || 0) + f.amount); return m; };
-const cutDown = (cuts, id, n) => cuts.has(id) ? Math.max(0, (+n || 0) - cuts.get(id)) : n;
+const flagCuts = () => { const m = new Map(); for (const f of S.flags) if (f.outcome === 'upheld' && f.amount != null) m.set(f.post, tidy((m.get(f.post) || 0) + f.amount)); return m; };
+const cutDown = (cuts, id, n) => cuts.has(id) ? Math.max(0, tidy((+n || 0) - cuts.get(id))) : n;
 // "20 of 60 pushups" when a flag is about part of a post, and null when it is the whole of it.
 const cutOf = (f, p) => f && p && f.amount != null && f.amount < +p.amount ? `${f.amount} of ${effort(p)}` : null;
 const openFlags = () => S.flags.filter(f => !f.outcome);
@@ -2919,7 +2936,7 @@ function doneIn(g, uid, metric, day = today()) {
   const from = periodStart(g, day);
   let n = 0;
   for (const d of totalsIndex().days.get(`${g.id}|${uid}`) || NO_DAYS) if (d >= from && d <= day) n += done(g, uid, metric, d);
-  return n;
+  return tidy(n);
 }
 // The day's quota, met on that day.
 const dayHit = (g, uid, day = today()) => g.quotas.every(qq => done(g, uid, qq.metric, day) >= qq.target);
@@ -2940,7 +2957,7 @@ function periodHit(g, uid, p) {
 // What is still owed this stretch, in words: "2 more days", "4 lb", "30 pushups".
 function shortOf(g, uid, day = today()) {
   if (schedOf(g) === 'weekly') { const n = perWeek(g) - weekHits(g, uid, day).length; return n > 0 ? [plural(n, 'more day')] : []; }
-  return g.quotas.map(qq => ({n: qq.target - doneIn(g, uid, qq.metric, day), m: qq.metric})).filter(x => x.n > 0).map(x => `${x.n} ${x.m}`);
+  return g.quotas.map(qq => ({n: tidy(qq.target - doneIn(g, uid, qq.metric, day)), m: qq.metric})).filter(x => x.n > 0).map(x => `${x.n} ${x.m}`);
 }
 // Somebody's progress this stretch, as a chip says it: "30/50", "2/3 this week", "6/10 lb".
 function progressChips(g, uid, day = today()) {
@@ -3423,7 +3440,7 @@ const plural = (n, w) => `${n} ${w}${n === 1 ? '' : 's'}`;
 // small, thousands and millions shortened once it is not, so a busy post does not push a
 // five-digit number across the clip.
 function num(n) {
-  if (n < 1000) return `${n}`;
+  if (n < 1000) return `${tidy(n)}`;
   if (n < 999950) { const k = n / 1000; return `${k < 10 ? k.toFixed(1).replace(/\.0$/, '') : Math.round(k)}K`; }
   const m = n / 1e6; return `${m < 10 ? m.toFixed(1).replace(/\.0$/, '') : Math.round(m)}M`;
 }
@@ -3610,7 +3627,7 @@ async function fetchAll() {
   catch (e) {}
   claimBadges();                           // anything the history says was earned but never written down
   S.invites = inv.map(i => ({id: i.id, type: i.type, from: i.from_user, to: i.to_user, groupId: i.group_id, ts: Date.parse(i.created_at)}));
-  S.groups = groups.map(g => ({...g, quotas: Array.isArray(g.quotas) ? g.quotas : [],
+  S.groups = groups.map(g => ({...g, quotas: quotasOf(g.quotas),
     members: gm.filter(m => m.group_id === g.id).map(m => m.user_id),
     // Your own decision about this group, not anybody else's: the row that is yours.
     muted: !!(gm.find(m => m.group_id === g.id && m.user_id === uid) || {}).muted}));
@@ -5752,7 +5769,7 @@ function stillOut(g) {
   const weekly = schedOf(g) === 'weekly';
   return g.members.filter(id => weekly ? !periodHit(g, id, periodStart(g, today())) : !hit(g, id)).map(id => {
     // A day's shortfall is a bare number, read beside the quota; a stretch's carries its metric.
-    const short = byDay(g) ? g.quotas.map(qq => qq.target - done(g, id, qq.metric)).filter(n => n > 0) : shortOf(g, id);
+    const short = byDay(g) ? g.quotas.map(qq => tidy(qq.target - done(g, id, qq.metric))).filter(n => n > 0) : shortOf(g, id);
     // From the whole history, not the feed's first page: a month reaches back further than that.
     const from = periodStart(g, today());
     const posted = byDay(g) ? postedIn(g, id) : [...(totalsIndex().days.get(`${g.id}|${id}`) || NO_DAYS)].some(d => d >= from);
@@ -5986,7 +6003,7 @@ async function openFinder(id) {
   paintFind();
 }
 function paintFind() { if (S.find && $('#fgr')) redraw('#fgr', findList()); }
-const goalOf = g => { const x = {...g, quotas: Array.isArray(g.quotas) ? g.quotas : []}; return doesLine(x.quotas, x) || 'No goal yet'; };
+const goalOf = g => { const x = {...g, quotas: quotasOf(g.quotas)}; return doesLine(x.quotas, x) || 'No goal yet'; };
 const findCard = g => `<div class="fcard" data-find="${g.id}">${gav(g, 'lg')}<div class="grow"><b>${esc(g.name)}</b><span>${esc(goalOf(g))} · ${+g.people || 0} ${+g.people === 1 ? 'person' : 'people'}</span></div>
   <button type="button" class="${g.requested ? 'asked' : 'primary'}" onclick="askJoin(${g.id})">${g.requested ? 'Requested' : 'Request'}</button></div>`;
 function findList() {
@@ -6076,7 +6093,7 @@ async function joinFromBox(f) {
 // How often comes from the group when there is one: "10 lb a month", "50 pushups a day, 3
 // days a week". The invite page passes the row code_group() sent, which carries the same.
 function doesLine(quotas, g) {
-  const qs = (quotas || []).filter(x => x && x.metric && x.target);
+  const qs = quotasOf(quotas).filter(x => x && x.metric && x.target);
   if (!qs.length) return '';
   const parts = qs.map(x => `${x.target} ${x.metric}`), s = g ? schedOf(g) : 'daily';
   const each = s === 'monthly' ? ' a month' : s === 'yearly' ? ' a year' : ' a day';
@@ -6367,7 +6384,7 @@ function monthAwards(g, from) {
     const r = top(uid => Math.max(0, ...days.flatMap(d => totalsFor(g.id, uid, metric, d).map(x => +x.n || 0))));
     if (r.n > 0) out.push({k: 'most', ...r, unit: metric});
     // Most total: the month's sum towards the same quota.
-    const s = top(uid => days.reduce((a, d) => a + done(g, uid, metric, d), 0));
+    const s = top(uid => tidy(days.reduce((a, d) => a + done(g, uid, metric, d), 0)));
     if (s.n > 0) out.push({k: 'total', ...s, unit: metric});
   }
   // Longest streak: counted the way best() counts one, over rest days and over a day the
@@ -6829,7 +6846,7 @@ const markRecapDone = from => { try { localStorage.myRecapDone = from; } catch (
 function myMonth(from, uid = me().id) {
   const to = monthEndOf(from), gs = myGroups(), ids = new Set(gs.map(g => g.id)), gone = voidedPosts();
   const posts = S.hist.filter(p => p.userId === uid && ids.has(p.groupId) && p.day >= from && p.day <= to && !gone.has(p.id));
-  const sum = (a, b) => { const o = {}; for (const t of S.totals) if (t.u === uid && ids.has(t.g) && t.d >= a && t.d <= b) o[t.m] = (o[t.m] || 0) + (+t.n || 0); return o; };
+  const sum = (a, b) => { const o = {}; for (const t of S.totals) if (t.u === uid && ids.has(t.g) && t.d >= a && t.d <= b) o[t.m] = tidy((o[t.m] || 0) + (+t.n || 0)); return o; };
   const units = Object.entries(sum(from, to)).filter(x => x[1] > 0).map(([unit, n]) => ({unit, n})).sort((a, b) => b.n - a.n);
   const days = [...new Set(posts.map(p => p.day))];
   const pf = prevMonth(from), prev = units.length ? sum(pf, monthEndOf(pf))[units[0].unit] || 0 : 0;
@@ -8409,26 +8426,26 @@ function flagDlg(postId) {
     </form>
     <p class="muted fine">${esc(name(u))} is told now and can't vote. Voting closes three hours before their midnight.</p>`);
 }
-// How much to take off: the whole post to start with, down to 1. A post of 0 or 1 has
-// nothing to split, so it is flagged whole and gets no stepper.
+// How much to take off: the whole post to start with, down to 1, or to any part of it typed
+// in. A post of 0 or 1 has nothing to split, so it is flagged whole and gets no stepper.
 function cutField(p) {
   const max = +p.amount;
-  if (!Number.isInteger(max) || max < 2) return '';
+  if (!(max > 1)) return '';
   return `<div class="fcut"><label for="fcutn">Amount to remove</label>
     <div class="stepper">
       <button type="button" onclick="cutBy(this,-1)" aria-label="One fewer">−</button>
-      <input id="fcutn" class="num" name="cut" type="number" inputmode="numeric" min="1" max="${max}" step="1" value="${max}"
+      <input id="fcutn" class="num" name="cut" type="text" data-raw inputmode="decimal" autocomplete="off" maxlength="13" value="${max}"
         data-max="${max}" onblur="cutSet(this)" onchange="cutSet(this)">
       <button type="button" onclick="cutBy(this,1)" aria-label="One more" disabled>+</button>
       <span class="muted">${esc(p.metric)} of ${max}</span></div></div>`;
 }
 function cutSet(i, v = i.value) {
-  const max = +i.dataset.max, n = Math.round(Number(v));
-  i.value = Number.isFinite(n) && String(v).trim() !== '' ? Math.min(max, Math.max(1, n)) : max;
+  const max = +i.dataset.max, n = numberOf(v);
+  i.value = n == null ? max : n > 0 ? Math.min(max, n) : Math.min(1, max);
   const [minus, plus] = i.parentNode.querySelectorAll('button');
   minus.disabled = +i.value <= 1; plus.disabled = +i.value >= max;
 }
-function cutBy(b, d) { const i = b.parentNode.querySelector('input'); cutSet(i, (+i.value || 0) + d); }
+function cutBy(b, d) { const i = b.parentNode.querySelector('input'); cutSet(i, Math.max(Math.min(1, +i.dataset.max), tidy((numberOf(i.value) || 0) + d))); }
 // The word filter runs on a submit listener at the document, in the capture phase, so this
 // is never reached with a slur in it and nothing here has to remember to check.
 async function submitFlag(f, postId) {
@@ -8511,7 +8528,7 @@ function flagView(id) {
       <span class="sec">The group decided</span>
       <b>${f.outcome === 'upheld' ? (cut ? `${f.amount} of ${p.amount} removed` : 'Needs redoing') : 'It stands'}</b>
       <p>${f.outcome === 'upheld' && cut
-        ? `${esc(mine ? 'Your' : name(user(p.userId)) + '’s')} ${effort(p)} counts as ${+p.amount - f.amount} towards ${esc(dayLabel(p.day))}.${mine && p.day === today() ? ' Post again today to make up the rest.' : ''}`
+        ? `${esc(mine ? 'Your' : name(user(p.userId)) + '’s')} ${effort(p)} counts as ${tidy(+p.amount - f.amount)} towards ${esc(dayLabel(p.day))}.${mine && p.day === today() ? ' Post again today to make up the rest.' : ''}`
         : f.outcome === 'upheld'
         ? `${esc(mine ? 'Your' : name(user(p.userId)) + '’s')} ${esc(effort(p))} no longer counts towards ${esc(dayLabel(p.day))}.`
         : `${esc(effort(p))} counts, exactly as it did before.`}</p></div>` : ''}
@@ -9630,7 +9647,7 @@ function demoState(c, ci) {
   for (const m of c.members) {
     const n = Math.max(1, +m.streak || 1), u = uid(m.key), inToday = st.posts.some(p => p.userId === u && p.day === today());
     for (let x = inToday ? 0 : 1; x < (inToday ? n : n + 1); x++) {
-      const d = daysAgo(x), did = st.posts.filter(p => p.userId === u && p.day === d).reduce((a, p) => a + p.amount, 0);
+      const d = daysAgo(x), did = st.posts.filter(p => p.userId === u && p.day === d).reduce((a, p) => tidy(a + p.amount), 0);
       st.totals.push({g: gid, u, m: metric, d, n: Math.max(target, did)});
     }
     st.joined[`${gid}|${u}`] = new Date(`${daysAgo(inToday ? n - 1 : n)}T12:00`).getTime();
@@ -10996,13 +11013,21 @@ $('#cam').addEventListener('pointerdown', e => { if (!$('#camgpick').hidden && !
 function amountFor(g, metric) {
   const qq = g.quotas.find(x => x.metric === metric);
   if (!qq || isTotal(g)) return '';
-  const left = qq.target - done(g, me().id, metric);
+  const left = tidy(qq.target - done(g, me().id, metric));
   return left > 0 ? left : qq.target;
 }
-function amountHint(g, metric) {
-  if (!isTotal(g)) return `${metric} · what's left today`;
+// What will be left once this one is in, worked out again as the number changes.
+function amountHint(g, metric, typed) {
   const qq = g.quotas.find(x => x.metric === metric);
-  return qq ? `${Math.max(0, qq.target - doneIn(g, me().id, metric))} ${metric} left ${thisUnit(g)}` : metric;
+  if (!qq) return metric;
+  const left = tidy(qq.target - doneIn(g, me().id, metric)), n = amountOf(typed), when = isTotal(g) ? thisUnit(g) : 'today';
+  if (left <= 0) return `Already done for ${when}`;
+  if (n == null) return `${left} ${metric} left ${when}`;
+  return n >= left ? `Done for ${when} after this` : `${tidy(left - n)} left ${when} after this`;
+}
+function paintHint(f) {
+  const g = S.groups.find(x => x.id === postFor), h = $('#amthint');
+  if (g && h && f && f.metric) h.textContent = amountHint(g, f.metric.value, f.amount.value);
 }
 // The metric changed: what is left changes with it, unless a number has been typed already.
 function metricTo(sel) {
@@ -11010,12 +11035,14 @@ function metricTo(sel) {
   paintPick();
   if (!g) return;
   if (!f.amount.dataset.typed) f.amount.value = amountFor(g, sel.value);
-  const h = $('#amthint'); if (h) h.textContent = amountHint(g, sel.value);
+  paintHint(f);
+  const l = $('#amtlabel'); if (l) l.textContent = `How many ${sel.value}`;
 }
 function bump(btn, d) {
   const i = btn.closest('.howmany').querySelector('input');
-  i.value = Math.max(0, (Math.round(+i.value) || 0) + d);
+  i.value = Math.max(0, tidy((numberOf(i.value) || 0) + d));
   i.dataset.typed = '1';
+  paintHint(i.form);
   keepForm(i.form);
 }
 // ---- posting, camera first
@@ -11083,8 +11110,8 @@ function submitDlg(gid, keep) {
     <p class="warn" id="vsize" hidden style="margin-top:6px"></p>
     <i class="prog" id="uprog" hidden></i>
     <p class="muted small" id="keepopen" hidden style="margin-top:6px">Keep Quota open until this is done. Leaving the app stops the upload.</p>
-    <label>How many</label><div class="howmany"><button type="button" onclick="bump(this,-1)" aria-label="One fewer">−</button><input name="amount" type="number" min="0" step="1" inputmode="numeric" placeholder="0" value="${amt}" required oninput="this.dataset.typed='1'"><button type="button" onclick="bump(this,1)" aria-label="One more">+</button></div>
-    <p class="amthint" id="amthint">${esc(amountHint(g, m0))}</p>
+    <label id="amtlabel">How many ${esc(m0)}</label><div class="howmany"><button type="button" onclick="bump(this,-1)" aria-label="One fewer">−</button><input name="amount" type="text" data-raw inputmode="decimal" autocomplete="off" maxlength="13" placeholder="0" aria-labelledby="amtlabel" value="${amt}" required oninput="this.dataset.typed='1';paintHint(this.form)"><button type="button" onclick="bump(this,1)" aria-label="One more">+</button></div>
+    <p class="amthint" id="amthint">${esc(amountHint(g, m0, amt))}</p>
     ${metric}
     ${challengeBlock(g)}
     <label>Caption (optional)</label><textarea class="autogrow" rows="1" name="caption" placeholder="Add a caption" maxlength="200"></textarea>
@@ -11217,7 +11244,7 @@ function paintTakeBtns() {
   r.className = have ? 'retake' : 'teal grow';
   if (ph) ph.hidden = have;
 }
-const quotaRow = (qq = {metric: '', target: ''}) => `<div class="row" style="margin-top:8px"><input name="metric" placeholder="pushups" value="${esc(qq.metric)}" required maxlength="40"><input name="target" type="number" min="1" placeholder="100" value="${qq.target}" required style="width:96px;flex:none"><button type="button" class="ghost" onclick="this.parentNode.remove()">✕</button></div>`;
+const quotaRow = (qq = {metric: '', target: ''}) => `<div class="row" style="margin-top:8px"><input name="metric" placeholder="pushups" value="${esc(qq.metric)}" required maxlength="40"><input name="target" type="text" data-raw inputmode="decimal" autocomplete="off" maxlength="13" placeholder="100" value="${qq.target}" required style="width:96px;flex:none"><button type="button" class="ghost" onclick="this.parentNode.remove()">✕</button></div>`;
 // Everything you do to a group rather than in it. These were all on the group screen at
 // once — nine buttons under its name — which made the two anybody actually uses hard to
 // find among the seven they do not. Nothing has been taken away; it is behind one door.
@@ -12602,8 +12629,10 @@ async function inviteToGroup(gid, uid) { await q(sb.from('invites').insert({type
 async function saveGroup(f, id) {
   const fd = new FormData(f), metrics = fd.getAll('metric'), targets = fd.getAll('target');
   const gname = fd.get('name').trim(), goal = fd.get('goal').trim();
-  const quotas = metrics.map((m, i) => ({metric: m.trim(), target: +targets[i]})).filter(qq => qq.metric && qq.target > 0);
-  if (!quotas.length) return tell('Add at least one metric.');
+  const typed = metrics.map((m, i) => ({metric: m.trim(), target: numberOf(targets[i])})).filter(qq => qq.metric);
+  if (!typed.length) return tell('Add at least one metric.');
+  if (typed.some(qq => !(qq.target > 0))) return tell('A goal has to be a number above 0, like 50 or 3.25.');
+  const quotas = quotasOut(typed);
   working(f, 'Saving…');
   // All seven, or none picked at all, is stored as all seven rather than as nothing: it
   // reads the same and leaves no row where "no days" could be mistaken for an empty group.
@@ -13247,8 +13276,11 @@ const owingToday = (uid = me().id) => myGroups().filter(g => dueToday(g) && !hit
 // owed is a 0, which the widget reads as done.
 function countdownOf(g, uid) {
   const x = g && g.quotas.map(qq => ({qq, d: isTotal(g) ? doneIn(g, uid, qq.metric) : done(g, uid, qq.metric)})).find(y => y.d < y.qq.target);
-  return x ? {cdLeft: x.qq.target - x.d, cdMetric: x.qq.metric, cdGroup: g.name, cdPct: Math.round(Math.max(0, Math.min(1, x.d / x.qq.target)) * 100) / 100}
-    : {cdLeft: 0, cdMetric: '', cdGroup: '', cdPct: 1};
+  const left = x ? tidy(x.qq.target - x.d) : 0;
+  // cdLeft is whole, always: the widgets on build 3 cannot read anything else and go blank.
+  // The real number goes beside it, for the ones that can.
+  return x ? {cdLeft: Math.ceil(left), cdLeftExact: left, cdMetric: x.qq.metric, cdGroup: g.name, cdPct: Math.round(Math.max(0, Math.min(1, x.d / x.qq.target)) * 100) / 100}
+    : {cdLeft: 0, cdLeftExact: 0, cdMetric: '', cdGroup: '', cdPct: 1};
 }
 // The Countdown widget's list (schema-free, read by Build 3 on): every goal owed today, one
 // per quota of every group due today, at most five. Unfinished first: the one posted towards
@@ -13263,14 +13295,14 @@ function goalsForPhone(uid = me().id, now = new Date()) {
   myGroups().filter(g => dueToday(g, uid, day)).forEach((g, gi) => g.quotas.forEach((qq, qi) => {
     const target = +qq.target || 0, did = isTotal(g) ? doneIn(g, uid, qq.metric, day) : done(g, uid, qq.metric, day);
     if (target <= 0) return;
-    const left = Math.max(0, target - did);
+    const left = Math.max(0, tidy(target - did));
     // When it was finished: the post that took it over the line today, else its latest post.
     let at = 0;
-    if (!left) { let run = did - mine.filter(h => h.groupId === g.id && h.metric === qq.metric).reduce((a, h) => a + (+h.amount || 0), 0);
-      for (const h of mine) if (h.groupId === g.id && h.metric === qq.metric) { run += +h.amount || 0; if (run >= target) { at = h.ts || 0; break; } }
+    if (!left) { let run = tidy(did - mine.filter(h => h.groupId === g.id && h.metric === qq.metric).reduce((a, h) => a + (+h.amount || 0), 0));
+      for (const h of mine) if (h.groupId === g.id && h.metric === qq.metric) { run = tidy(run + (+h.amount || 0)); if (run >= target) { at = h.ts || 0; break; } }
       at = at || last(g.id, qq.metric); }
     goals.push({g, order: gi * 100 + qi, at, pct: did / target,
-      out: {group: g.name, metric: qq.metric, target, left, done: !left}});
+      out: {group: g.name, metric: qq.metric, target: Math.ceil(target), left: Math.ceil(left), targetExact: target, leftExact: left, done: !left}});
   }));
   const open = goals.filter(x => !x.out.done), fin = goals.filter(x => x.out.done);
   // Who goes first among the unfinished: most recent post today (that metric, then that group).
@@ -13284,7 +13316,7 @@ function goalsForPhone(uid = me().id, now = new Date()) {
     const counts = new Map(open.map(x => [x.g.id, x.g]).map(([id, g]) => [id, hitDays(g)]));
     first = open.reduce((a, x) => counts.get(x.g.id) > counts.get(a.g.id) ? x : a, open[0]);
   }
-  const rest = open.filter(x => x !== first).sort((a, b) => b.pct - a.pct || a.out.left - b.out.left || a.order - b.order);
+  const rest = open.filter(x => x !== first).sort((a, b) => b.pct - a.pct || a.out.leftExact - b.out.leftExact || a.order - b.order);
   fin.sort((a, b) => b.at - a.at || a.order - b.order);
   return [...(first ? [first] : []), ...rest, ...fin].slice(0, 5).map(x => x.out);
 }
@@ -13297,7 +13329,7 @@ function todayForPhone() {
   const gs = myGroups(), due = gs.filter(g => dueToday(g)), owing = owingToday(m.id), g = owing[0];
   // What is left: today's quota, or for a month or a year, what the total is still short by.
   const left = g ? (isTotal(g) ? shortOf(g, m.id) : g.quotas.map(qq => ({qq, n: done(g, m.id, qq.metric)})).filter(x => x.n < x.qq.target)
-    .map(x => `${x.qq.target - x.n} ${x.qq.metric}`)).join(' and ') + (owing.length > 1 ? ` and ${owing.length - 1} more` : '') : '';
+    .map(x => `${tidy(x.qq.target - x.n)} ${x.qq.metric}`)).join(' and ') + (owing.length > 1 ? ` and ${owing.length - 1} more` : '') : '';
   const fin = g ? g.members.filter(id => id !== m.id && hit(g, id)) : [];
   // The same number, in the same unit, as the top of the home screen. Done is the same day
   // counting towards it: something finished in at least one group today.
@@ -15048,13 +15080,13 @@ async function sendPost(f, gid) {
   // There is no other way in any more: the form has no file input, so proof is whatever
   // the camera last handed back and nothing else.
   if (!picked || !picked.size) return tell('Record your proof first \u2014 tap Record.');
-  // How many. 0 is fine; nothing, a negative or a fraction is not. The form's own required
-  // and min say so first, but a post built in code (the practice one) does not go through
+  // How many. 0 is fine; nothing, a negative or a third decimal is not. The form's own
+  // required says the first of those, but a post built in code (the practice one) does not go through
   // them, and +'' is 0, so an empty box would otherwise go up as a 0 nobody typed.
   const amount = amountOf(fd.get('amount'));
   if (amount == null) {
     if (f.amount && f.amount.focus) try { f.amount.focus(); } catch (e) {}
-    return tell(hasAmount(fd.get('amount')) ? 'How many has to be a whole number, 0 or more.' : 'Say how many first. 0 is fine.');
+    return tell(hasAmount(fd.get('amount')) ? 'How many has to be a number, 0 or more, like 3 or 3.25.' : 'Say how many first. 0 is fine.');
   }
   // Nothing ticked: the database will not take a post that is in no group, so Post opens
   // the list to pick one from, with everything on the form left where it is.
@@ -16237,6 +16269,9 @@ if (location.hash === '#test') {
   console.assert([true, false].every(due => [true, false].every(dn => [true, false].every(late => !wantCard(due, dn, late, false)))),
     'switched off, a card is never wanted');
   // The invite text: the person first, what the group does, and nothing about who else is in it.
+  console.assert(doesLine([{metric: 'miles', target: 4, exact: 3.25}]) === '3.25 miles a day', 'a goal that is not whole reads as itself');
+  console.assert(['3.25', '3,25', '.5', '1,000', '10,000.5', '007', '3.'].map(numberOf).join('|') === '3.25|3.25|0.5|1000|10000.5|7|3', 'numbers read the way they are typed');
+  console.assert(['', '-2', '1.255', 'abc', '1e5', '1,2,3', '99999999999'].every(v => numberOf(v) === null), 'and what is not one is refused');
   console.assert(doesLine([{metric: 'pushups', target: 50}]) === '50 pushups a day', 'one quota reads as a day of it');
   console.assert(doesLine([{metric: 'pushups', target: 50}, {metric: 'situps', target: 20}]) === '50 pushups and 20 situps a day', 'two join with and');
   console.assert(doesLine([]) === '' && doesLine(null) === '', 'no quota is no claim');

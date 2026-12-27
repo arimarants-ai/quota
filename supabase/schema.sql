@@ -3775,6 +3775,7 @@ grant execute on function public.lift_suspension(uuid) to authenticated;
 -- A post waiting on a decision is hidden from the group, but it still counts for its owner's
 -- day and streak, and the group counts days too. So the group gets the numbers and nothing
 -- else: no file, no caption, only what the totals are made of.
+drop function if exists public.held_posts();
 create or replace function public.held_posts()
 returns table (id bigint, group_id bigint, user_id uuid, day date, metric text, amount int, spin_id bigint, challenge text, created_at timestamptz)
 language sql stable security definer set search_path = public as $$
@@ -4346,6 +4347,7 @@ end $$;
 -- on a day that needs it. 'period' is a month's or a year's total that is still short in
 -- its last three days. Nothing at all for anything else, which is how a week on a Monday and
 -- a month on the 10th stay quiet.
+drop function if exists public.quota_owed(bigint, uuid, date);
 create or replace function public.quota_owed(p_group bigint, p_user uuid, p_day date)
 returns table (metric text, owed bigint, nag text)
 language plpgsql stable set search_path = public as $$
@@ -4788,6 +4790,7 @@ grant execute on function public.notices_due_now(timestamptz) to service_role;
 -- older block was run again, and a wheelday from before this would then get nothing at all.
 -- Both claim in day_reminders, so neither can repeat what the other already said.
 -- ============================================================
+drop function if exists public.award_top(bigint, date, date);
 create or replace function public.award_top(p_group bigint, p_from date, p_to date)
 returns table (user_id uuid, amount int, metric text)
 language sql stable security definer set search_path = public as $$
@@ -5426,6 +5429,7 @@ revoke all on function public.challenge_day_count(bigint, date) from public, ano
 
 -- Most in one video is what a post counts for, so one cut down by a flag is judged at what
 -- is left of it (as v64's otherwise).
+drop function if exists public.award_top(bigint, date, date);
 create or replace function public.award_top(p_group bigint, p_from date, p_to date)
 returns table (user_id uuid, amount int, metric text)
 language sql stable security definer set search_path = public as $$
@@ -6687,3 +6691,555 @@ begin
     if f.proname = any(signed_in) then execute format('grant execute on function %s to authenticated', f.sig); end if;
   end loop;
 end $$;
+
+-- ============================================================
+-- v75 (decimals): safe to run on an existing project, and safe to run twice. Run it before
+-- the app that posts them goes out, and redeploy `notify` and `wheelday` after it.
+--
+-- An amount and a goal can have up to two decimals: 3.25 miles towards 6.5. Every number
+-- already there is the same number afterwards; only the kind of column it sits in changes.
+--
+-- A goal is kept as two numbers when it is not a whole one: {"metric", "target", "exact"},
+-- where `exact` is the goal and `target` is it rounded up. Phones on the older app read
+-- `target` and hand it to a widget that can only read whole numbers and goes blank on
+-- anything else. They can also only post whole numbers, and for those, reaching 3.25 and
+-- reaching 4 are the same thing. Everything in here goes by quota_target().
+-- ============================================================
+create or replace function public.quota_target(q jsonb) returns numeric
+language sql immutable set search_path = public as $$
+  select case when jsonb_typeof(q->'exact') = 'number' then (q->>'exact')::numeric else (q->>'target')::numeric end;
+$$;
+
+-- Whatever way a goal is written, it is kept that way. An older app editing the group sends
+-- back `target` without `exact`: a goal it did not change keeps the decimals it had. The
+-- newer one always sends `exact`, so 3.25 changed to 4 is told apart from 3.25 left alone.
+create or replace function public.group_quotas_guard() returns trigger
+language plpgsql set search_path = public as $$
+declare q jsonb; o jsonb; n numeric; res jsonb := '[]'::jsonb;
+begin
+  if jsonb_typeof(new.quotas) is distinct from 'array' then return new; end if;
+  if tg_op = 'UPDATE' then
+    if new.quotas is not distinct from old.quotas then return new; end if;
+  end if;
+  for q in select * from jsonb_array_elements(new.quotas) loop
+    if jsonb_typeof(q) = 'object' and jsonb_typeof(q->'target') = 'number' then
+      if tg_op = 'UPDATE' and not (q ? 'exact') and jsonb_typeof(old.quotas) = 'array' then
+        select e into o from jsonb_array_elements(old.quotas) e
+         where e->>'metric' = q->>'metric' and e->'target' = q->'target' and jsonb_typeof(e->'exact') = 'number' limit 1;
+        if found then q := q || jsonb_build_object('exact', o->'exact'); end if;
+      end if;
+      n := trim_scale(round(public.quota_target(q), 2));
+      if n = trunc(n) then q := (q - 'exact') || jsonb_build_object('target', n);
+      else q := q || jsonb_build_object('target', ceil(n), 'exact', n); end if;
+    end if;
+    res := res || jsonb_build_array(q);
+  end loop;
+  new.quotas := res;
+  return new;
+end $$;
+drop trigger if exists groups_quotas_guard on public.groups;
+create trigger groups_quotas_guard before insert or update of quotas on public.groups
+  for each row execute function public.group_quotas_guard();
+
+do $$ begin
+  if (select data_type from information_schema.columns where table_schema = 'public' and table_name = 'posts' and column_name = 'amount') <> 'numeric' then
+    alter table public.posts alter column amount type numeric using amount::numeric;
+  end if;
+  if (select data_type from information_schema.columns where table_schema = 'public' and table_name = 'flags' and column_name = 'amount') <> 'numeric' then
+    alter table public.flags alter column amount type numeric using amount::numeric;
+  end if;
+end $$;
+-- Two decimals at most, and no bigger than it could be before (which also keeps out NaN).
+alter table public.posts drop constraint if exists posts_amount_two_places;
+alter table public.posts add constraint posts_amount_two_places check (amount = round(amount, 2) and amount <= 2147483647);
+alter table public.flags drop constraint if exists flags_amount_positive;
+alter table public.flags add constraint flags_amount_positive check (amount > 0 and amount = round(amount, 2) and amount <= 2147483647);
+
+drop function if exists public.quota_owed(bigint, uuid, date);
+create or replace function public.quota_owed(p_group bigint, p_user uuid, p_day date)
+returns TABLE(metric text, owed numeric, nag text)
+language plpgsql
+stable
+set search_path = public
+as $$
+declare g public.groups;
+begin
+  select * into g from public.groups where id = p_group;
+  if not found then return; end if;
+  if g.schedule in ('monthly', 'yearly') then
+    if p_day < public.period_end(g.schedule, p_day) - 2 then return; end if;
+    return query
+      select x.m, trim_scale(x.left_to_do), 'period'::text from (
+        select q->>'metric' as m, public.quota_target(q)
+               - public.done_between(p_group, p_user, q->>'metric', public.period_start(g.schedule, p_day), p_day) as left_to_do
+          from jsonb_array_elements(coalesce(g.quotas, '[]'::jsonb)) q) x
+       where x.left_to_do > 0;
+    return;
+  end if;
+  if not public.goal_due(p_group, p_user, p_day) then return; end if;
+  return query
+    select x.m, trim_scale(x.left_to_do), 'day'::text from (
+      select q->>'metric' as m, public.quota_target(q) - public.done_between(p_group, p_user, q->>'metric', p_day, p_day) as left_to_do
+        from jsonb_array_elements(coalesce(g.quotas, '[]'::jsonb)) q) x
+     where x.left_to_do > 0;
+end $$;
+
+create or replace function public.goal_done(p_user uuid, p_day date)
+returns boolean
+language sql
+stable
+set search_path = public
+as $$
+  select exists (
+    select 1 from public.group_members gm join public.groups g on g.id = gm.group_id
+     where gm.user_id = p_user
+       and jsonb_array_length(coalesce(g.quotas, '[]'::jsonb)) > 0
+       and (g.schedule not in ('monthly', 'yearly')
+            or exists (select 1 from public.posts po where po.group_id = g.id and po.user_id = p_user
+                         and po.day = p_day and po.removed_at is null))
+       and not exists (
+         select 1 from jsonb_array_elements(g.quotas) q
+          where public.done_between(g.id, p_user, q->>'metric',
+                  case when g.schedule in ('monthly', 'yearly') then public.period_start(g.schedule, p_day) else p_day end,
+                  p_day) < public.quota_target(q)));
+$$;
+
+create or replace function public.week_hits_before(p_group bigint, p_user uuid, p_day date)
+returns integer
+language sql
+stable
+set search_path = public
+as $$
+  select count(*)::int
+    from public.groups g, generate_series(public.period_start('weekly', p_day), p_day - 1, interval '1 day') d
+   where g.id = p_group and jsonb_array_length(coalesce(g.quotas, '[]'::jsonb)) > 0
+     and not exists (select 1 from jsonb_array_elements(g.quotas) q
+                      where public.done_between(p_group, p_user, q->>'metric', d::date, d::date) < public.quota_target(q));
+$$;
+
+create or replace function public.challenge_day_count(p_spin bigint, p_today date)
+returns integer
+language sql
+stable
+set search_path = public
+as $$
+  with s as (
+    select sp.id, sp.user_id, sp.cycle, w.every_days, w.starts_on, g.quotas, g.schedule
+      from public.spins sp
+      join public.wheels w on w.id = sp.wheel_id
+      join public.groups g on g.id = w.group_id
+     where sp.id = p_spin
+  ), span as (
+    select s.*, (s.starts_on + (s.cycle * s.every_days))::date as c0,
+                least((s.starts_on + ((s.cycle + 1) * s.every_days - 1))::date, p_today) as c1
+      from s
+  ), d as (
+    select span.*, gs::date as day
+      from span, lateral generate_series(span.c0, span.c1, interval '1 day') gs
+     where span.c1 >= span.c0
+  )
+  select count(*)::int from d
+   where jsonb_array_length(coalesce(d.quotas, '[]'::jsonb)) > 0
+     and not exists (
+       select 1 from jsonb_array_elements(d.quotas) q
+        where coalesce((
+                select sum(public.post_counted(po.id, po.amount)) from public.posts po
+                 where po.spin_id = d.id and po.user_id = d.user_id and po.day = d.day
+                   and po.metric = q->>'metric' and po.removed_at is null
+              ), 0) < case when d.schedule in ('monthly', 'yearly') then 1 else public.quota_target(q) end);
+$$;
+
+create or replace function public.day_streak(p_user uuid, p_today date)
+returns integer
+language plpgsql
+stable
+set search_path = public
+as $$
+declare
+  first_day date; z int; i int; d date; g record; zone text;
+  posted date[]; good date[]; covered date[]; made date[]; months text[];
+  is_good boolean[]; is_covered boolean[]; is_due boolean[]; is_going boolean[];
+  going boolean; due boolean; wk date; n int := 0; kept int := 0;
+begin
+  select case when p.tz in (select name from pg_timezone_names) then p.tz else 'UTC' end into zone
+    from public.profiles p where p.id = p_user;
+  -- Nothing counts before the first day anything was posted, so that is as far back as it looks.
+  select min(po.day) into first_day from public.posts po
+    join public.group_members gm on gm.group_id = po.group_id and gm.user_id = p_user
+   where po.user_id = p_user and po.day <= p_today and po.removed_at is null;
+  if first_day is null then return 0; end if;
+  z := p_today - first_day + 1;
+  is_good := array_fill(false, array[z]); is_covered := is_good; is_due := is_good; is_going := is_good;
+
+  for g in
+    select gr.id, gr.quotas, gr.schedule in ('daily', 'days') as by_day, gr.schedule, gr.per_week,
+           case when gr.schedule = 'days' and array_length(gr.active_days, 1) > 0 then gr.active_days end as on_days,
+           (coalesce(gm.joined_at, gr.created_at) at time zone coalesce(zone, 'UTC'))::date as start
+      from public.group_members gm join public.groups gr on gr.id = gm.group_id
+     where gm.user_id = p_user
+  loop
+    -- The days anything was posted that the group did not throw out whole.
+    select coalesce(array_agg(distinct po.day), '{}') into posted from public.posts po
+     where po.group_id = g.id and po.user_id = p_user and po.removed_at is null
+       and not exists (select 1 from public.flags f where f.post_id = po.id and f.outcome = 'upheld' and f.amount is null);
+    good := posted; covered := '{}'; made := '{}';
+    if g.by_day or g.schedule = 'weekly' then
+      -- The days the day's quota was met.
+      select coalesce(array_agg(x), '{}') into made from unnest(posted) x
+       where not exists (select 1 from jsonb_array_elements(g.quotas) q
+                          where public.done_between(g.id, p_user, q->>'metric', x, x) < public.quota_target(q));
+    end if;
+    if g.by_day then
+      select coalesce(array_agg(x), '{}') into good from unnest(made) x where not public.wheel_broke(g.id, p_user, x, p_today);
+      -- This group's own pass: the first day of each month it was due and not done.
+      months := '{}';
+      for i in greatest(coalesce(g.start + 1 - p_today, -400), -400) .. -1 loop
+        d := p_today + i;
+        continue when g.on_days is not null and not (extract(dow from d)::int = any (g.on_days));
+        continue when d = any (good) or to_char(d, 'YYYY-MM') = any (months);
+        months := months || to_char(d, 'YYYY-MM'); covered := covered || d;
+      end loop;
+    end if;
+
+    going := false;
+    for i in 1 .. z loop
+      d := first_day + i - 1;
+      continue when d < g.start;
+      if g.on_days is not null and not (extract(dow from d)::int = any (g.on_days)) then
+        if going then is_going[i] := true; end if;      -- its day off, with its streak going
+        continue;
+      end if;
+      if d = any (good) then is_good[i] := true; going := true; continue; end if;
+      continue when d = g.start;                         -- the day they joined counts only if they did it
+      if g.by_day then
+        if d = any (covered) then is_covered[i] := true; else is_due[i] := true; going := false; end if;
+      elsif g.schedule = 'weekly' then
+        wk := public.period_start('weekly', d);
+        n := (select count(*) from unnest(made) x where x between wk and d);
+        due := coalesce(g.per_week, 3) - n > 0 and wk + 7 - d <= coalesce(g.per_week, 3) - n;
+        if due then
+          if d < p_today then is_due[i] := true; end if;
+        elsif not is_good[i] and not is_going[i]
+          and not exists (select 1 from generate_series(wk, d, interval '1 day') e where public.wheel_broke(g.id, p_user, e::date, p_today))
+          and (n >= coalesce(g.per_week, 3)
+            or ((g.start is null or g.start < wk)
+                and (select count(*) from unnest(made) x where x between wk - 7 and wk - 1) >= coalesce(g.per_week, 3)
+                and not exists (select 1 from generate_series(wk - 7, wk - 1, interval '1 day') e where public.wheel_broke(g.id, p_user, e::date, p_today))))
+        then is_going[i] := true;
+        end if;
+      elsif d < p_today and d = public.period_end(g.schedule, d) then
+        -- A month or a year is missed on its last day, unless it was made before it.
+        if exists (select 1 from jsonb_array_elements(g.quotas) q
+                    where public.done_between(g.id, p_user, q->>'metric', public.period_start(g.schedule, d), d - 1) < public.quota_target(q))
+        then is_due[i] := true; end if;
+      end if;
+    end loop;
+  end loop;
+
+  -- Back from today, or from yesterday while today is still going. A covered day only
+  -- carries a run, so the count stops at the earliest day that was done.
+  n := 0;
+  for i in reverse z .. 1 loop
+    continue when i = z and not is_good[i];
+    if is_good[i] then n := n + 1; kept := n;
+    elsif is_covered[i] then n := n + 1;
+    elsif is_due[i] and not is_going[i] then exit;
+    end if;
+  end loop;
+  return kept;
+end $$;
+
+create or replace function public.wheel_broke(p_group bigint, p_user uuid, p_day date, p_today date)
+returns boolean
+language sql
+stable
+set search_path = public
+as $$
+  select p_day < p_today and exists (
+    select 1
+      from public.wheels w
+      join public.groups g on g.id = w.group_id
+      left join public.spins sp on sp.wheel_id = w.id and sp.user_id = p_user and sp.cycle = public.wheel_cycle(w, p_day)
+     where w.group_id = p_group and w.active and w.breaks_streak and p_day >= w.starts_on
+       and w.starts_on + ((public.wheel_cycle(w, p_day) + 1) * w.every_days - 1) = p_day
+       and (sp.id is null or (not sp.sat_out and public.challenge_required(sp.id) > (
+         -- The days whose posts with this very challenge met the day's quota on their own.
+         select count(*) from generate_series(p_day - w.every_days + 1, p_day, interval '1 day') d
+          where jsonb_array_length(coalesce(g.quotas, '[]'::jsonb)) > 0
+            and not exists (
+              select 1 from jsonb_array_elements(g.quotas) q
+               where coalesce((
+                       select sum(public.post_counted(po.id, po.amount)) from public.posts po
+                        where po.group_id = g.id and po.user_id = p_user and po.spin_id = sp.id and po.day = d::date
+                          and po.metric = q->>'metric' and po.removed_at is null
+                          and po.challenge = coalesce(nullif(sp.challenge_override, ''),
+                                (select nullif(r->>'value', public.borrow_slice()) from jsonb_array_elements(sp.results) r
+                                  where r->>'kind' = 'challenge' limit 1), '')), 0)
+                     < case when g.schedule in ('monthly', 'yearly') then 1 else public.quota_target(q) end)))));
+$$;
+
+create or replace function public.group_owing(p_group bigint, p_now timestamp with time zone DEFAULT now())
+returns TABLE(user_id uuid)
+language sql
+stable
+set search_path = public
+as $$
+  select x.user_id from (
+    select gm.user_id, g.schedule, g.quotas, coalesce(g.per_week, 3) as per_week,
+           case when g.schedule = 'days' then public.goal_due(g.id, gm.user_id, t.d) else true end as asked,
+           t.d, public.period_start(case when g.schedule in ('monthly', 'yearly') then g.schedule end, t.d) as since
+      from public.group_members gm
+      join public.groups g on g.id = gm.group_id
+      join public.profiles p on p.id = gm.user_id
+      cross join lateral (select (p_now at time zone case when p.tz in (select name from pg_timezone_names) then p.tz else 'UTC' end)::date as d) t
+     where gm.group_id = p_group) x
+   where x.asked
+     and exists (select 1 from jsonb_array_elements(coalesce(x.quotas, '[]'::jsonb)) q
+                  where public.done_between(p_group, x.user_id, q->>'metric', x.since, x.d) < public.quota_target(q))
+     and (x.schedule <> 'weekly' or public.week_hits_before(p_group, x.user_id, x.d) < x.per_week);
+$$;
+
+drop function if exists public.award_top(bigint, date, date);
+create or replace function public.award_top(p_group bigint, p_from date, p_to date)
+returns TABLE(user_id uuid, amount numeric, metric text)
+language sql
+stable security definer
+set search_path = public
+as $$
+  with m as (
+    select g.quotas->0->>'metric' as metric from public.groups g where g.id = p_group
+  ), c as (
+    select po.user_id, trim_scale(public.post_counted(po.id, po.amount)) as amount, po.metric
+      from public.posts po join m on po.metric = m.metric
+     where po.group_id = p_group and po.day between p_from and p_to
+       and po.removed_at is null
+       and exists (select 1 from public.group_members gm where gm.group_id = p_group and gm.user_id = po.user_id)
+  )
+  select distinct c.user_id, c.amount, c.metric from c
+   where c.amount > 0 and c.amount = (select max(c2.amount) from c c2);
+$$;
+
+drop function if exists public.day_notices_now(timestamptz);
+create or replace function public.day_notices_now(p_now timestamp with time zone DEFAULT now())
+returns TABLE(user_id uuid, kind text, hours integer, group_name text, others integer, mates integer, line text, done integer, needs integer, unit text, days_left integer, since_days integer, award_month date, award_leaders text[], award_amount numeric, award_metric text, award_groups integer, streak integer)
+language sql
+security definer
+set search_path = public
+as $$
+  with folk as (
+    select p.id, coalesce(nullif(p.tz, ''), 'UTC') as zone, p.created_at
+      from public.profiles p
+     where coalesce(nullif(p.tz, ''), 'UTC') in (select name from pg_timezone_names)
+       and exists (select 1 from public.group_members gm where gm.user_id = p.id)
+  ), whenIs as (
+    select id, zone, created_at,
+           (p_now at time zone zone)::date as day,
+           extract(hour from (p_now at time zone zone))::int as hr
+      from folk
+  ), plan0 as (
+    select w.*,
+           public.slot_hour(w.id, w.day) as slot,
+           public.lastcall_hour(public.slot_hour(w.id, w.day)) as lc,
+           public.night_hour(w.id, w.day) as nh,
+           (w.created_at < p_now - interval '3 days'
+            and not exists (select 1 from public.posts po
+                             where po.user_id = w.id and po.day > w.day - 3 and po.removed_at is null)) as lapsed
+      from whenIs w
+  ), plan as (
+    select p.*, exists (select 1 from public.group_members gm
+                         where gm.user_id = p.id and public.goal_due(gm.group_id, p.id, p.day)) as daydue
+      from plan0 p
+  ), owed as (
+    select pl.id as uid, pl.day, g.id as gid, g.name as gname, g.schedule, o.metric, o.owed, o.nag
+      from plan pl
+      join public.group_members gm on gm.user_id = pl.id
+      join public.groups g on g.id = gm.group_id
+      cross join lateral public.quota_owed(g.id, pl.id, pl.day) o
+  ), behind as (
+    select uid, day, string_agg(distinct owed::text || ' ' || metric, ', ') as line
+      from owed where nag = 'day' group by uid, day
+  ), periodic as (
+    -- One a stretch: not again if one went in the last three days, whichever group it named.
+    select distinct on (o.uid) o.uid, o.day, o.gname,
+           case o.schedule when 'yearly' then 'year' else 'month' end as unit,
+           (public.period_end(o.schedule, o.day) - o.day + 1)::int as days_left,
+           (select string_agg(o2.owed::text || ' ' || o2.metric, ', ' order by o2.metric)
+              from owed o2 where o2.uid = o.uid and o2.gid = o.gid and o2.nag = 'period') as line
+      from owed o
+     where o.nag = 'period'
+       and not exists (select 1 from public.day_reminders r
+                        where r.user_id = o.uid and r.kind = 'period' and r.day > o.day - 3)
+     order by o.uid, public.period_end(o.schedule, o.day), o.gname
+  ), closing as (
+    select pl.id as uid, pl.day, w.name as wname,
+           public.challenge_day_count(sp.id, pl.day) as done,
+           public.challenge_required(sp.id) as needs
+      from plan pl
+      join public.group_members gm on gm.user_id = pl.id
+      join public.wheels w on w.group_id = gm.group_id and w.active
+      join public.spins sp on sp.wheel_id = w.id and sp.user_id = pl.id
+                          and sp.cycle = public.wheel_cycle(w, pl.day)
+     where not sp.sat_out
+       and (w.starts_on + ((sp.cycle + 1) * w.every_days - 1))::date = pl.day
+  ), closingNow as (
+    select distinct on (uid) uid, day, wname, done, needs
+      from closing where done < needs order by uid, needs - done desc, wname
+  ), prize0 as (
+    -- The month's awards (v64). At the hour the window would open, in each group of two or
+    -- more: on the 1st, last month's are in; with three days of the month left (today
+    -- counted), whoever leads Most in one video so far is there to be beaten.
+    select pl.id as uid, pl.day, g.id as gid, g.name as gname,
+           case when extract(day from pl.day) = 1 then 'awards' else 'beat' end as pkind,
+           case when extract(day from pl.day) = 1 then (pl.day - interval '1 month')::date
+                else date_trunc('month', pl.day)::date end as mfrom
+      from plan pl
+      join public.group_members gm on gm.user_id = pl.id
+      join public.groups g on g.id = gm.group_id
+     where pl.hr = pl.slot
+       and (extract(day from pl.day) = 1 or public.period_end('monthly', pl.day) - pl.day = 2)
+       and (select count(*) from public.group_members m2 where m2.group_id = g.id) >= 2
+  ), prize1 as (
+    select p0.*, t.leaders, t.leader_ids, t.amount, t.metric
+      from prize0 p0
+      cross join lateral (
+        select array_agg(coalesce(nullif(pr.display_name, ''), pr.username, 'Someone')
+                         order by coalesce(nullif(pr.display_name, ''), pr.username, 'Someone')) as leaders,
+               array_agg(a.user_id) as leader_ids, max(a.amount) as amount, max(a.metric) as metric
+          from public.award_top(p0.gid, p0.mfrom, case when p0.pkind = 'awards' then p0.day - 1 else p0.day end) a
+          join public.profiles pr on pr.id = a.user_id
+      ) t
+     where t.amount is not null
+       -- Last month's are in only for somebody who was in the group before it closed.
+       and (p0.pkind = 'beat' or exists (select 1 from public.group_members gm
+                                          where gm.group_id = p0.gid and gm.user_id = p0.uid
+                                            and coalesce(gm.joined_at, '-infinity'::timestamptz) < p0.day))
+       -- Somebody to beat is for everybody else, and never names somebody blocked either way.
+       and (p0.pkind = 'awards' or (not (p0.uid = any(t.leader_ids))
+            and not exists (select 1 from public.blocks b
+                             where (b.by_user = p0.uid and b.user_id = any(t.leader_ids))
+                                or (b.user_id = p0.uid and b.by_user = any(t.leader_ids)))))
+  ), prize as (
+    -- One a person, however many groups: the biggest number, then the oldest group.
+    select distinct on (uid) uid, day, pkind, gname, mfrom, leaders, amount, metric,
+           (count(*) over (partition by uid))::int as ngroups
+      from prize1
+     order by uid, amount desc, gid
+  ), want as (
+    select id, day, 'lapsed'::text as kind, 0 as hours from plan where hr = slot and lapsed and daydue
+    union all
+    select pl.id, pl.day, 'period'::text, 24 - pl.slot from plan pl
+      join periodic pe on pe.uid = pl.id
+     where pl.hr = pl.slot and not (pl.lapsed and pl.daydue)
+    union all
+    select pl.id, pl.day, pz.pkind, 24 - pl.slot from plan pl
+      join prize pz on pz.uid = pl.id
+     where pl.hr = pl.slot and not (pl.lapsed and pl.daydue)
+       and not exists (select 1 from periodic pe where pe.uid = pl.id)
+    union all
+    select pl.id, pl.day, 'open'::text, 24 - pl.slot from plan pl
+     where pl.hr = pl.slot and pl.daydue and not pl.lapsed
+       and not exists (select 1 from periodic pe where pe.uid = pl.id)
+       and not exists (select 1 from prize pz where pz.uid = pl.id)
+    union all
+    select pl.id, pl.day, 'challenge'::text, 24 - pl.hr from plan pl
+      join closingNow c on c.uid = pl.id where pl.hr = pl.lc and not pl.lapsed
+    union all
+    -- The night one (v71): at 20:00 or 21:00 where they are, never beside a lapsed or a
+    -- challenge notice the same day, even one that went out at another hour.
+    select pl.id, pl.day, 'lastcall'::text, 24 - pl.hr from plan pl
+      join behind b on b.uid = pl.id
+     where pl.hr = pl.nh and not pl.lapsed
+       and not exists (select 1 from closingNow c where c.uid = pl.id)
+       and not exists (select 1 from public.day_reminders r
+                        where r.user_id = pl.id and r.day = pl.day and r.kind in ('lapsed', 'challenge'))
+  ), pick as (
+    select w.id, w.day, w.kind, w.hours, x.gname, x.others, x.mates,
+           case when w.kind = 'period' then pe.line else b.line end as line,
+           c.done, c.needs, c.wname, pe.gname as pgname, pe.unit, pe.days_left,
+           pz.gname as zgname, pz.mfrom, pz.leaders, pz.amount as zamount, pz.metric as zmetric, pz.ngroups
+      from want w
+      left join behind b on b.uid = w.id and b.day = w.day
+      left join closingNow c on c.uid = w.id and c.day = w.day
+      left join periodic pe on pe.uid = w.id and w.kind = 'period'
+      left join prize pz on pz.uid = w.id and w.kind in ('awards', 'beat')
+      -- The group a message names is one that needs something today.
+      left join lateral (
+        select g.name as gname,
+               count(*) filter (where exists (
+                 select 1 from public.posts po
+                  where po.group_id = g.id and po.user_id = gm2.user_id and po.day = w.day and po.removed_at is null)) as others,
+               count(*) as mates
+          from public.group_members gm
+          join public.groups g on g.id = gm.group_id
+          join public.group_members gm2 on gm2.group_id = g.id and gm2.user_id <> w.id
+         where gm.user_id = w.id and public.goal_due(g.id, w.id, w.day)
+         group by g.id, g.name
+         order by 2 desc, g.id
+         limit 1
+      ) x on true
+  ), claimed as (
+    insert into public.day_reminders (user_id, day, kind)
+    select id, day, kind from pick
+    on conflict do nothing
+    returning day_reminders.user_id as uid, day_reminders.kind as k
+  )
+  select p.id, p.kind, p.hours,
+         coalesce(nullif(p.wname, ''), case when p.kind = 'period' then p.pgname when p.kind in ('awards', 'beat') then p.zgname end, p.gname, ''),
+         coalesce(p.others, 0)::int, coalesce(p.mates, 0)::int,
+         coalesce(p.line, ''), coalesce(p.done, 0)::int, coalesce(p.needs, 0)::int,
+         coalesce(p.unit, ''), coalesce(p.days_left, 0)::int,
+         -- How long it has really been, for a lapsed notice only: the days back from today, on
+         -- their own clock, to their last post that still stands. Asked here rather than for
+         -- everybody up in plan, so it is one lookup per lapsed person and not one per person.
+         -- Null for somebody who has never posted.
+         case when p.kind = 'lapsed' then
+           (p.day - (select max(po.day) from public.posts po
+                      where po.user_id = p.id and po.day <= p.day and po.removed_at is null))::int end,
+         p.mfrom, p.leaders, p.zamount, p.zmetric, p.ngroups,
+         -- Their own day streak, for the night one only: one count per person it goes to.
+         case when p.kind = 'lastcall' then public.day_streak(p.id, p.day) end
+    from pick p join claimed c on c.uid = p.id and c.k = p.kind;
+$$;
+
+drop function if exists public.held_posts();
+create or replace function public.held_posts()
+returns TABLE(id bigint, group_id bigint, user_id uuid, day date, metric text, amount numeric, spin_id bigint, challenge text, created_at timestamp with time zone)
+language sql
+stable security definer
+set search_path = public
+as $$
+  select p.id, p.group_id, p.user_id, p.day, p.metric, p.amount, p.spin_id, p.challenge, p.created_at
+    from public.posts p
+   where p.hidden_at is not null and p.removed_at is null and p.user_id <> auth.uid() and public.is_member(p.group_id);
+$$;
+
+create or replace function public.flag_open_guard()
+returns trigger
+language plpgsql
+security definer
+set search_path = public
+as $$
+declare zone text; nine timestamptz; whole numeric;
+begin
+  select coalesce(nullif(pr.tz, ''), 'UTC'), p.amount into zone, whole
+    from public.posts p join public.profiles pr on pr.id = p.user_id where p.id = new.post_id;
+  begin
+    nine := ((now() at time zone zone)::date + time '21:00') at time zone zone;
+  exception when others then
+    nine := ((now() at time zone 'UTC')::date + time '21:00') at time zone 'UTC';
+  end;
+  new.by_user := auth.uid();
+  new.created_at := now();
+  new.outcome := null; new.closed_at := null;
+  if new.amount is not null and (whole is null or new.amount >= whole) then new.amount := null; end if;
+  new.closes_at := greatest(nine, now() + interval '30 minutes');
+  return new;
+end $$;
+
+-- Dropped and made again, so who may call them is said again. The same as before.
+revoke execute on function public.quota_owed(bigint, uuid, date) from public, anon, authenticated;
+revoke execute on function public.award_top(bigint, date, date) from public, anon, authenticated;
+revoke execute on function public.day_notices_now(timestamptz) from public, anon, authenticated;
+revoke execute on function public.held_posts() from public, anon;
+grant execute on function public.quota_owed(bigint, uuid, date), public.award_top(bigint, date, date), public.day_notices_now(timestamptz) to service_role;
+grant execute on function public.held_posts() to authenticated, service_role;

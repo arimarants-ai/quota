@@ -626,7 +626,8 @@ await withPage({ ...NO_WHEEL, samToday: true }, async page => {
   check('  while yesterday stays open', await page.locator('.reel .proof[data-src]').count() > 0,
     'history was locked too');
   await submitProof(page);
-  await page.waitForTimeout(1200);
+  await page.waitForFunction(() => !$('#app').innerHTML.includes('Post yours to unlock'), null, { timeout: 8000 }).catch(() => {});
+  await page.waitForTimeout(300);
   check('  and posting unlocks it with no reload',
     !(await page.innerHTML('#app')).includes('Post yours to unlock'), 'still locked after posting');
   check('    with the clip signed at last', await signed(), 'unlocked but never signed');
@@ -9092,7 +9093,7 @@ await withPage({ ...NO_WHEEL, quotas: [{ metric: 'pushups', target: 80 }] }, asy
     retake: ($('#recbtn') || {}).textContent, photo: $('#photobtn') && !$('#photobtn').hidden}));
   check('  after the shot, one Post screen, with the take on it', post.take, JSON.stringify(post));
   check('    and a Retake link where the buttons were', post.retake === 'Retake' && !post.photo, JSON.stringify(post));
-  check('    How many is filled in with what is left today', post.amount === '30' && post.hint === "pushups · what's left today", JSON.stringify(post));
+  check('    How many is filled in with what is left today', post.amount === '30' && post.hint === 'Done for today after this', JSON.stringify(post));
   await page.locator('#dlg .howmany button[aria-label="One more"]').click();
   check('    and + and − change it', await page.evaluate(() => $('#dlg form').amount.value) === '31');
   check('  no Cancel button, an ✕ instead, and Draft and Post sharing the width of the sheet, Post the bigger',
@@ -9143,7 +9144,7 @@ await withPage({ ...NO_WHEEL, extraGroups: [{ id: 3, name: 'Readers', quotas: [{
   await page.locator('#gplist .gprow:has-text("Mornings")').click(); await page.waitForTimeout(200);
   check('  switching group on the Post screen keeps the take, and what was typed', /Mornings/.test(await page.locator('#dlg .postfor').innerText())
     && await page.evaluate(() => !!recorded && !!document.querySelector('#takeprev img') && $('#dlg form').caption.value === 'kept'));
-  check('    with How many and its hint redone for it', await page.evaluate(() => $('#dlg form').metric.value === 'pushups' && /pushups/.test($('#amthint').textContent)));
+  check('    with How many and its hint redone for it', await page.evaluate(() => $('#dlg form').metric.value === 'pushups' && $('#amtlabel').textContent === 'How many pushups' && $('#amthint').textContent === 'Already done for today'));
 });
 // The default group is the first that still needs something; the wheel still comes first.
 await withPage({ ...NO_WHEEL, extraGroups: [{ id: 3, name: 'Readers', quotas: [{ metric: 'pages', target: 20 }] }] }, async page => {
@@ -9341,10 +9342,9 @@ await withPage(NO_WHEEL, async (page, alerts) => {
   await openForm(page);
   await giveTake(page, { name: 'neg.mp4', mimeType: 'video/mp4', buffer: Buffer.alloc(2048, 6) });
   const amt = page.locator('#dlg input[name=amount]');
-  check('How many takes 0 and nothing below it', await amt.getAttribute('min') === '0');
+  check('How many opens the decimal keyboard', await amt.getAttribute('inputmode') === 'decimal');
   await amt.fill('-3'); await page.locator('#dlg button.primary').click(); await page.waitForTimeout(300);
-  check('  a negative number does not go up', await page.evaluate(() => self.__posts.length === 0 && $('#dlg').open
-    && $('#dlg form').amount.validity.rangeUnderflow));
+  check('  a negative number does not go up', await page.evaluate(() => self.__posts.length === 0 && $('#dlg').open));
   await amt.fill(''); await page.locator('#dlg button.primary').click(); await page.waitForTimeout(300);
   check('  and neither does an empty box', await page.evaluate(() => self.__posts.length === 0 && $('#dlg').open
     && $('#dlg form').amount.validity.valueMissing));
@@ -9353,7 +9353,7 @@ await withPage(NO_WHEEL, async (page, alerts) => {
   await minus.click(); await minus.click(); await minus.click();
   check('  − goes down to 0 and stops there', await amt.inputValue() === '0', await amt.inputValue());
   const n = await page.evaluate(async () => {
-    for (const v of ['', '-2', '1.5']) {
+    for (const v of ['', '-2', '1.555']) {
       const f = document.createElement('form');
       f.innerHTML = `<input name="amount" value="${v}"><input name="metric" value="pushups"><input name="caption" value="">`;
       await sendPost(f, S.groups[0].id);
@@ -9361,9 +9361,58 @@ await withPage(NO_WHEEL, async (page, alerts) => {
     return self.__posts.length;
   });
   await page.waitForTimeout(200);                  // the app's own dialogs are handed over one at a time
-  check('  a post built without the box is refused the same way, empty, negative or a fraction', n === 0
-    && alerts.filter(a => /Say how many first/.test(a)).length === 1 && alerts.filter(a => /whole number, 0 or more/.test(a)).length === 2,
+  check('  a post built without the box is refused the same way, empty, negative or with a third decimal', n === 0
+    && alerts.filter(a => /Say how many first/.test(a)).length === 1 && alerts.filter(a => /a number, 0 or more, like 3 or 3\.25/.test(a)).length === 3,
     alerts.join(' | '));
+});
+// ---- decimals (v75)
+await withPage(NO_WHEEL, async page => {
+  await settle(page);
+  await page.evaluate(() => { const g = S.groups.find(x => x.id === 1); g.quotas = [{metric: 'miles', target: 6.5}]; S.totals = []; S.hist = []; });
+  await openForm(page);
+  await giveTake(page, { name: 'dec.mp4', mimeType: 'video/mp4', buffer: Buffer.alloc(2048, 6) });
+  const amt = page.locator('#dlg input[name=amount]'), hint = () => page.locator('#amthint').innerText();
+  check('How many names what is counted, and starts on what is left', await page.locator('#amtlabel').innerText() === 'How many miles' && await amt.inputValue() === '6.5');
+  await amt.fill('3,25');
+  check('  a comma is a decimal point, and the line says what will be left', await hint() === '3.25 left today after this', await hint());
+  await page.locator('#dlg .howmany button').last().click();
+  check('  + still goes up by one', await amt.inputValue() === '4.25' && await hint() === '2.25 left today after this', await hint());
+  await page.locator('#dlg .howmany button').first().click();
+  await page.locator('#dlg button.primary').click(); await page.waitForTimeout(900);
+  const sent = await page.evaluate(() => self.__posts.map(p => p.amount));
+  check('  and it goes up as a number', sent.length === 1 && sent[0] === 3.25, JSON.stringify(sent));
+});
+await withPage(NO_WHEEL, async (page, alerts) => {
+  await settle(page);
+  const r = await page.evaluate(() => {
+    const g = S.groups.find(x => x.id === 1); g.quotas = [{metric: 'miles', target: 0.3}];
+    S.totals = [0.1, 0.2].map(n => ({g: 1, u: 'u1', d: today(), m: 'miles', n}));
+    const a = {done: done(g, 'u1', 'miles'), hit: hit(g, 'u1')};
+    g.quotas = [{metric: 'miles', target: 6.5}];
+    return {...a, short: shortOf(g, 'u1'), cd: countdownOf(g, 'u1'), goal: goalsForPhone('u1')[0], read: quotasOf([{metric: 'miles', target: 4, exact: 3.25}, {metric: 'x', target: 5}])};
+  });
+  check('0.1 and 0.2 make 0.3, and that is the goal', r.done === 0.3 && r.hit === true, JSON.stringify(r));
+  check('  what is left has no rounding noise', r.short[0] === '6.2 miles', JSON.stringify(r.short));
+  check('  a widget from before decimals only gets whole numbers, with the real ones beside them',
+    r.cd.cdLeft === 7 && r.cd.cdLeftExact === 6.2 && r.goal.left === 7 && r.goal.target === 7 && r.goal.leftExact === 6.2 && r.goal.targetExact === 6.5, JSON.stringify(r));
+  check('  a goal stored as two numbers is read as the exact one', JSON.stringify(r.read) === '[{"metric":"miles","target":3.25},{"metric":"x","target":5}]', JSON.stringify(r.read));
+  await page.evaluate(() => groupDlg(S.groups.find(x => x.id === 1))); await page.waitForTimeout(200);
+  await page.locator('#dlg input[name=target]').first().fill('none');
+  await page.locator('#dlg button.primary').click(); await page.waitForTimeout(300);
+  check('a goal that is not a number is refused, with the form left up', alerts.some(a => /A goal has to be a number above 0/.test(a)) && await page.evaluate(() => $('#dlg').open), alerts.join('|'));
+  await page.locator('#dlg input[name=target]').first().fill('3,25');
+  await page.locator('#dlg button.primary').click(); await page.waitForTimeout(700);
+  const e = await page.evaluate(() => self.__edits.filter(x => x.table === 'groups' && x.quotas).at(-1));
+  check('  3,25 saves as the goal, and rounded up for older phones', e && JSON.stringify(e.quotas) === '[{"metric":"miles","target":4,"exact":3.25}]', JSON.stringify(e));
+  const cut = await page.evaluate(() => {
+    const d = document.createElement('div'); d.innerHTML = cutField({amount: 6.5, metric: 'miles'}); document.body.append(d);
+    const i = d.querySelector('input'), out = [i.value];
+    cutBy(d.querySelector('button'), -1); out.push(i.value);
+    i.value = '3,25'; cutSet(i); out.push(i.value);
+    i.value = '99'; cutSet(i); out.push(i.value);
+    d.remove(); return out.join('|');
+  });
+  check('part of a post can be flagged in decimals', cut === '6.5|5.5|3.25|6.5', cut);
 });
 // The moderators' screen shows a reported 0 post's amount rather than leaving the line out.
 await withPage(SIGNED_IN, async page => {

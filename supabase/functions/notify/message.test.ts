@@ -102,6 +102,13 @@ for (const seed of [0, 1, 2]) {
 eq(said(messageFor('Sam', 'pushups', 100, push100, [{ metric: 'pushups', amount: 100 }], null, 'Mornings', null, 0, false)),
    "✅ Sam hit the goal | Sam finished today's goal in Mornings 🎉", 'and a goal hit, without "You next?"');
 
+// Decimals (schema v75): the goal is `exact` when there is one, and adding up has no noise.
+{
+  const q = [{ metric: 'miles', target: 1, exact: 0.3 }];
+  ok(/hit the goal/.test(messageFor('Sam', 'miles', 0.2, q, [{ metric: 'miles', amount: 0.1 }, { metric: 'miles', amount: 0.2 }]).title), '0.1 and 0.2 finish a goal of 0.3');
+  ok(/0\.1 miles/.test(messageFor('Sam', 'miles', 0.1, q, [{ metric: 'miles', amount: 0.1 }]).body), 'and an amount is said with its decimals');
+}
+
 console.log(`\nall ${n} message checks passed`);
 
 // --- everything that is not a post
