@@ -225,6 +225,38 @@ label{display:block;font-size:13px;font-weight:700;color:var(--muted);margin:12p
 .dots{display:grid;grid-template-columns:repeat(10,minmax(0,1fr));gap:6px;margin:0 18px}
 .dots i{display:block;aspect-ratio:1;border-radius:50%;background:var(--soft)}
 .dots i.on{background:var(--mk);box-shadow:none}
+/* Your numbers: what a post usually is, week by week, for one thing at a time. */
+.nchips{display:flex;gap:7px;overflow-x:auto;padding:0 18px 4px;scrollbar-width:none}
+.nchips::-webkit-scrollbar{display:none}
+.nchips .chip{flex:none;font-size:13px;padding:10px 15px;color:var(--text)}
+.nchips .chip.on{background:var(--text);color:var(--bg)}
+.navg{display:flex;align-items:center;gap:12px;margin:14px 18px 0;min-height:66px}
+.navg b{font-size:62px;line-height:1.1;letter-spacing:-.02em;color:var(--mkt)}
+.navg div{font-weight:700;font-size:14.5px;line-height:1.35}
+.navg small{display:block;font-size:13px;font-weight:700;color:var(--mkt)}
+.navg small.mut{color:var(--muted)}
+.nbars{display:grid;grid-template-columns:repeat(8,minmax(0,1fr));gap:6px;height:128px;margin:16px 18px 0;align-items:end}
+.nbars span{display:flex;flex-direction:column;justify-content:flex-end;align-items:stretch;height:100%;gap:5px;text-align:center;
+  font-size:11px;font-weight:700;color:var(--muted);font-variant-numeric:tabular-nums;white-space:nowrap}
+.nbars i{display:block;height:var(--h);min-height:3px;border-radius:6px;background:var(--heat1)}
+.nbars .now{color:var(--text)}
+.nbars .now i{background:var(--mk)}
+.nbars .none i{height:0;min-height:0}
+.nends{display:flex;justify-content:space-between;margin:7px 18px 16px;font-size:11.5px;font-weight:700;color:var(--muted)}
+.nums4{margin-bottom:6px}
+/* Badges, one row each. */
+.brows{display:grid;gap:9px;margin:4px 18px 0}
+.brow{display:flex;align-items:center;gap:13px;width:100%;padding:15px 14px;border-radius:18px;background:var(--soft);text-align:left;color:var(--text)}
+.brow.next{background:var(--mktint)}
+.brow .bdg{flex:none;width:30px;height:30px}
+.brow .lk{fill:var(--muted);opacity:.35}
+.brow > div{flex:1;min-width:0}
+.brow b{display:block;font-size:15px}
+.brow small{display:block;margin-top:2px;font-size:13px;font-weight:600;color:var(--muted)}
+.brow.next small{color:var(--mkt)}
+.brow em{flex:none;font-style:normal;font-size:12.5px;font-weight:800;color:var(--mkt)}
+.bbar{display:block;height:6px;margin-top:9px;border-radius:3px;background:var(--bg);overflow:hidden}
+.bbar i{display:block;height:100%;width:var(--w);border-radius:3px;background:var(--mk)}
 /* The last thirty days on Your numbers: a square a day, shaded by how much of it got done.
    Four steps rather than a smooth ramp, so a glance can tell them apart. */
 .heat{display:grid;grid-template-columns:repeat(10,minmax(0,1fr));gap:6px;margin:0 18px}
@@ -2216,6 +2248,26 @@ dialog h2{font-size:20px;margin-bottom:2px}
 #party button{width:100%;margin-top:22px;padding:14px;background:var(--mk);color:var(--onmk);
   font-size:12px;font-weight:800;letter-spacing:.14em;text-transform:uppercase}
 #party button.share{margin-top:9px;background:var(--soft);color:var(--mkt)}
+/* The goal is done: the whole screen, in the green, over whatever was there. */
+#party.goal:not([hidden]){display:flex;flex-direction:column;align-items:center;justify-content:space-between;gap:20px;overflow-y:auto;color:#fff;background:#0b5a34;backdrop-filter:none;
+  padding:calc(40px + env(safe-area-inset-top)) 18px calc(22px + env(safe-area-inset-bottom))}
+#party:focus{outline:none}
+#party.goal .in{width:100%;max-width:420px;margin:auto 0;text-align:center}
+#party.goal .foot{width:100%;max-width:420px}
+#party.goal .ring{display:block;width:128px;height:128px;margin:0 auto 28px}
+#party.goal .ring path{stroke-dasharray:1;animation:gtick .45s .15s ease-out both}
+@keyframes gtick{from{stroke-dashoffset:1}to{stroke-dashoffset:0}}
+#party.goal .run{display:block;font-family:Oswald,system-ui,sans-serif;font-weight:600;font-size:58px;line-height:1.1;text-transform:uppercase}
+#party.goal p{margin:6px 0 0;color:#fff;font-size:15.5px;font-weight:700;overflow-wrap:anywhere}
+#party.goal .bit{display:flex;align-items:center;gap:13px;margin-top:9px;padding:14px;border-radius:18px;background:rgba(255,255,255,.13);text-align:left;font-size:14px;font-weight:700}
+#party.goal p + .bit{margin-top:24px}
+#party.goal .bit > div{flex:1;min-width:0}
+#party.goal .bit small{display:block;margin-top:2px;font-size:13px;font-weight:600}
+#party.goal .bit .bdg{flex:none;width:28px;height:28px}
+#party.goal .bbar{background:rgba(255,255,255,.28)}
+#party.goal .bbar i{background:#48ec8b}
+#party.goal button{display:block;margin-top:0;padding:15px;border-radius:var(--r-pill);background:#fff;color:#0b0c0e;font-size:15px;letter-spacing:0;text-transform:none}
+#party.goal button.off{margin-top:6px;background:none;color:#fff}
 
 /* the splash while the first load runs, and the banner when it fails */
 #sendbar{position:fixed;left:12px;right:12px;bottom:calc(84px + env(safe-area-inset-bottom));z-index:65;display:flex;align-items:center;gap:10px;
@@ -2450,7 +2502,7 @@ if (typeof supabase === 'undefined') {
 // Kept in step with VERSION in sw.js, and checked by test/static.test.mjs. It is what
 // answers "which build is this phone actually running", which is the first thing worth
 // knowing about a fault that only happens on somebody's own device.
-const BUILD = 'quota-v217';
+const BUILD = 'quota-v218';
 const SUPABASE_URL = 'https://txvjakpeyfnzigtsvmja.supabase.co';
 const SUPABASE_KEY = 'eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBhYmFzZSIsInJlZiI6InR4dmpha3BleWZuemlndHN2bWphIiwicm9sZSI6ImFub24iLCJpYXQiOjE3ODgyOTgzMDgsImV4cCI6MjEwMzg3NDMwOH0.W5YleWkxqjWFN-V9THtpO7Jcwy6LalqIYyAblXjkb9c';
 // Max video size. 50 MB is the hard cap on Supabase's free plan (verified: 50 MB uploads, 51 MB rejected).
@@ -3657,7 +3709,7 @@ async function fetchAll() {
   // Whatever the recaps already signed is kept, so a reload does not empty their cards.
   const was = new Map(S.hist.map(h => [h.id, h]));
   S.hist = totals.map(t => ({id: t.id, groupId: t.group_id, userId: t.user_id, day: t.day, ts: Date.parse(t.created_at),
-    metric: t.metric, amount: cutDown(cuts, t.id, t.amount), path: t.video_path, store: storeOf(t), held: !!t.hidden_at}))
+    metric: t.metric, amount: cutDown(cuts, t.id, t.amount), path: t.video_path, store: storeOf(t), held: !!t.hidden_at, removed: !!t.removed_at}))
     .map(h => { const o = was.get(h.id); return o && o.path === h.path ? {...h, url: o.url, until: o.until, poster: o.poster} : h; });
   // How far back the whole feed runs without a gap: the newest FIRST_PAGE by time, which
   // are the first FIRST_PAGE of these. Yesterday's posts can reach further back than that
@@ -6184,6 +6236,7 @@ const histTabs = (g, on) => S.demo ? '' : `<div class="htabs" role="tablist">${[
 function subScreen(v) {
   const g = S.groups.find(x => x.id === v.gid);
   return v.kind === 'stats' ? statsView()
+    : v.kind === 'badges' ? badgesView()
     : v.kind === 'drafts' ? draftsView(v)
     : v.kind === 'myday' ? myDayView(v.day)
     : !g ? (closeSub(), '')
@@ -6254,12 +6307,63 @@ function dayView(g, day) {
 // No rank, no comparison, nobody else on the screen. The leaderboard is on the group
 // screen and that is where it stays: this one answers "how am I doing", which is a
 // different question and a worse one to answer with somebody else's number.
+// Every post of yours that counts: not one the group voted out, nor one that was taken down.
+// What a flag cut a post down to is already its amount.
+function myPosts() {
+  const gone = voidedPosts();
+  return S.hist.filter(p => p.userId === me().id && !p.removed && !gone.has(p.id));
+}
+const metricKey = m => String(m || '').trim().toLowerCase();
+const cap = t => t ? t[0].toUpperCase() + t.slice(1) : t;
+// The things you track: what your groups count, then anything else you have posted in the
+// last eight weeks. "Pushups" in one group and "pushups" in another are one thing.
+function myMetrics(posts = myPosts()) {
+  const out = new Map(), from = daysAgo(55);
+  const add = m => { const k = metricKey(m); if (k && !out.has(k)) out.set(k, String(m).trim()); };
+  for (const g of myGroups()) for (const qq of g.quotas) add(qq.metric);
+  for (const p of posts) if (p.day >= from) add(p.metric);
+  return [...out].map(([k, name]) => ({k, name}));
+}
+// The biggest single post of something, 0 when there is none.
+const bestPost = (metric, posts = myPosts()) => posts.reduce((n, p) => metricKey(p.metric) === metricKey(metric) ? Math.max(n, +p.amount || 0) : n, 0);
+// Eight weeks of one thing, the week now last: what a post was on average, and null for a
+// week with no posts in it, which is not the same as a week of nothing. `up` compares this
+// week with the earliest of the eight that has any, and is null until there are two weeks
+// of posts to compare.
+function weeksOf(key, posts = myPosts(), t = today()) {
+  const mine = posts.filter(p => metricKey(p.metric) === key), start = weekStart(t);
+  const back = (d, n) => { const x = new Date(d + 'T12:00'); x.setDate(x.getDate() - n); return ymd(x); };
+  const weeks = [7, 6, 5, 4, 3, 2, 1, 0].map(n => {
+    const from = back(start, n * 7), to = back(start, n * 7 - 7), ps = mine.filter(p => p.day >= from && p.day < to);
+    return ps.length ? Math.round(ps.reduce((a, p) => a + (+p.amount || 0), 0) / ps.length * 10) / 10 : null;
+  });
+  const first = mine.reduce((d, p) => !d || p.day < d ? p.day : d, ''), i = weeks.findIndex(n => n != null);
+  const up = weeks[7] == null || i === 7 || i < 0 || first > back(t, 14) ? null : tidy(weeks[7] - weeks[i]);
+  return {weeks, up, over: 8 - i};
+}
+const grouped = n => (+n).toLocaleString(undefined, {maximumFractionDigits: 2});
+function pickMetric(k) { S.nmetric = k; render(); }
+function numbersTop() {
+  const m = me(), posts = myPosts(), all = myMetrics(posts), now = all.find(x => x.k === S.nmetric) || all[0];
+  const run = headStreak(m.id).n, days = new Set(posts.map(p => p.day)).size;
+  const tile = (n, l) => `<div class="card"><b class="num big2">${n}</b><span>${l}</span></div>`;
+  const both = tile(grouped(run), 'day streak') + tile(grouped(days), days === 1 ? 'day posted' : 'days posted');
+  if (!now) return `<div class="twoup nums4">${both}</div>`;
+  const {weeks, up, over} = weeksOf(now.k, posts), avg = weeks[7], top = Math.max(...weeks.map(n => n || 0), 1);
+  const month = tidy(posts.filter(p => metricKey(p.metric) === now.k && p.day.slice(0, 7) === today().slice(0, 7)).reduce((a, p) => a + (+p.amount || 0), 0));
+  const when = i => i === 7 ? 'This week' : i === 6 ? 'Last week' : `${8 - i} weeks ago`;
+  return `<div class="nchips" role="group" aria-label="What to show">${all.map(x =>
+      `<button type="button" class="chip${x === now ? ' on' : ''}" aria-pressed="${x === now}" onclick="pickMetric(${jsq(x.k)})">${esc(cap(x.name))}</button>`).join('')}</div>
+    <div class="navg">${avg == null ? `<div>No ${esc(now.name)} posted yet this week</div>`
+      : `<b class="num">${num(avg)}</b><div>per post, on average${up == null ? '' : `<small${up < 0 ? ' class="mut"' : ''}>${
+          up ? `${up > 0 ? 'Up' : 'Down'} ${num(Math.abs(up))}` : 'No change'} in ${over} weeks</small>`}</div>`}</div>
+    <div class="nbars" role="list">${weeks.map((n, i) => `<span role="listitem" class="${i === 7 ? 'now' : ''}${n == null ? ' none' : ''}" aria-label="${when(i)}: ${
+      n == null ? 'no posts' : `${n} per post`}">${n == null ? '' : num(n)}<i style="--h:${Math.round((n || 0) / top * 82)}%"></i></span>`).join('')}</div>
+    <div class="nends" aria-hidden="true"><span>8 weeks ago</span><span>This week</span></div>
+    <div class="twoup nums4">${tile(num(bestPost(now.k, posts)), 'best post')}${tile(grouped(month), 'this month')}${both}</div>`;
+}
 function statsView() {
-  const m = me(), gs = myGroups(), head = headStreak(m.id);
-  const cur = head.n, bst = head.best;
-  const mon = today().slice(0, 7);
-  // From the whole history rather than the feed's pages, which stop well short of a month.
-  const mine = new Set(S.hist.filter(p => p.userId === m.id && p.day.startsWith(mon)).map(p => p.day));
+  const m = me();
   // A square a day, shaded by how much of it got done; tap one to see what went in.
   const t = today(), cells = [];
   let full = 0;
@@ -6269,12 +6373,8 @@ function statsView() {
     cells.push(`<button type="button" class="s${st}${d === t ? ' now' : ''}" onclick="openSub('myday',0,'${d}')" aria-label="${esc(dayLabel(d))}: ${FILL_WORD[st]}"></button>`);
   }
   return `<div class="hdr"><div class="top"><button type="button" class="ghost gback" onclick="closeSub()">‹ Profile</button>
-      <span class="end"><span class="date">Your numbers</span>${helpBtn()}</span></div>
-    <div class="big"><b class="num">${cur}</b><div>${headLabel(gs)}<small>${cur ? 'keep it going' : 'nothing going right now'}</small></div></div></div>
-  <div class="twoup">
-    <div class="card"><b class="num big2">${bst}</b><span>longest ever</span></div>
-    <div class="card"><b class="num big2">${mine.size}</b><span>${mine.size === 1 ? 'day' : 'days'} this month</span></div>
-  </div>
+      <span class="end">${helpBtn()}</span></div><h1>Your numbers</h1></div>
+  ${numbersTop()}
   <h3>The last thirty days</h3>
   <div class="heat">${cells.join('')}</div>
   <div class="hlegend">${FILL_WORD.map((w, i) => `<span><i class="s${i}"></i>${w}</span>`).join('')}</div>
@@ -9370,8 +9470,8 @@ function personView(uid) {
     ${own ? `<div class="row pad"><button class="small grow" onclick="openSub('stats')">Stats</button></div>`
       : `<div class="row pad"><button class="small grow" onclick="reportDlg('user',0,${jsq(uid)})">Report</button>${S.blocked.has(uid)
         ? `<button class="small grow" onclick="unblockUser(${jsq(uid)})">Unblock</button>` : `<button class="small grow" onclick="blockAsk(${jsq(uid)})">Block</button>`}</div>`}
-    ${badgesOf(uid).length ? `<div class="bshelf">${badgesOf(uid).map(b => `<button type="button" onclick="badgeDlg(${jsq(uid)},${b.n})" aria-label="${b.n} day streak badge">${badgeMark(b.n)}<span>${b.n}</span></button>`).join('')}</div>`
-      : own ? `<p class="muted pad">Badges start at a 10 day streak.</p>` : ''}
+    ${badgesOf(uid).length ? `<div class="bshelf">${badgesOf(uid).map(b => `<button type="button" onclick="${own ? `openSub('badges')` : `badgeDlg(${jsq(uid)},${b.n})`}" aria-label="${b.n} day streak badge">${badgeMark(b.n)}<span>${b.n}</span></button>`).join('')}</div>`
+      : own ? `<button type="button" class="ghost pad" style="margin-top:12px" onclick="openSub('badges')">Badges start at a 10 day streak ›</button>` : ''}
     ${chips.length ? `<div class="gchips">${chips.map(g => `<button type="button" class="gchip" onclick="${g.members.includes(me().id) ? `openGroup(${g.id})` : ''}"><b>${esc(g.name)}</b>${
       mine.includes(g) && streak(g, uid) ? `<em>${esc(streakText(g, streak(g, uid)))}</em>` : ''}</button>`).join('')}</div>` : ''}
     ${own ? draftsCard() : ''}
@@ -10441,6 +10541,25 @@ function badgeDlg(uid, n) {
     <p class="muted">${esc(MILESTONE_LINE[n] || '')}</p>
     <p class="who">${esc(name(u))}${when ? ` · earned ${when}` : ''}</p></div>`);
 }
+// The one to go for: the first not earned yet, how far the run is towards it, 0 to 1.
+function nextBadge(run = headStreak(me().id).n) {
+  const have = new Set(badgesOf(me().id).map(b => b.n)), n = MILESTONES.find(d => !have.has(d) && d > run);
+  return n ? {n, run, left: n - run, w: Math.round(run / n * 100)} : null;
+}
+// Every badge there is: the ones you have, the next one and how far off it is, and the rest.
+function badgesView() {
+  const uid = me().id, have = new Set(badgesOf(uid).map(b => b.n)), next = nextBadge();
+  const row = (d, i) => {
+    if (have.has(d)) return `<button type="button" class="brow" onclick="badgeDlg(${jsq(uid)},${d})">${badgeMark(d)}<div><b>${d}-day streak</b><small>You got this one</small></div><em>\u2713 Earned</em></button>`;
+    const lock = `<svg class="bdg lk" viewBox="0 0 24 24" aria-hidden="true"><path d="${SHIELD}"/></svg>`;
+    if (next && d === next.n) return `<div class="brow next">${lock}<div><b>${d}-day streak</b><small>${plural(next.run, 'day')} done, ${next.left} to go</small><span class="bbar" style="--w:${next.w}%"><i></i></span></div></div>`;
+    return `<div class="brow">${lock}<div><b>${d}-day streak</b><small>${i ? `Unlocks after ${MILESTONES[i - 1]}` : 'Not yet'}</small></div></div>`;
+  };
+  return `<div class="hdr"><div class="top"><button type="button" class="ghost gback" onclick="closeSub()">‹ Profile</button>
+      <span class="end">${helpBtn()}</span></div><h1 style="margin-bottom:2px">Badges</h1></div>
+    <p class="muted" style="margin:0 18px 14px">Keep your streak going to earn the next one.</p>
+    <div class="brows">${MILESTONES.map(row).join('')}</div>`;
+}
 // Written down the first time the history says it was reached, so a run that happened
 // before badges existed still counts. The primary key is what stops a second one.
 async function claimBadges() {
@@ -10498,10 +10617,43 @@ function shareMilestone() {
     .sort((a, b) => streak(b, m.id) - streak(a, m.id))[0];
   if (g) suggestAfterPost(g);
 }
+// ---- the goal is done
+// After the post that finishes a group's goal, once per group per day. Which ones have had it
+// is kept on the phone, so deleting that post and posting again does not bring it back.
+function goalDoneNew(ids) {
+  const k = `${me().id}|${today()}`; let was = {};
+  try { was = JSON.parse(localStorage.goalDone || '{}'); } catch (e) {}
+  const had = was.k === k && Array.isArray(was.ids) ? was.ids : [], fresh = ids.filter(id => !had.includes(id));
+  if (fresh.length) try { localStorage.goalDone = JSON.stringify({k, ids: [...had, ...fresh]}); } catch (e) {}
+  return fresh;
+}
+// `was` is the best single post there was before this one. Only a number that beats a real
+// one is a new best: a first ever post beats nothing.
+function goalDone(gs, metric, amount, was) {
+  const run = headStreak(me().id).n, next = run ? nextBadge(run) : null, box = $('#party');
+  const total = gs.every(isTotal), list = gs.map(g => g.name);
+  const who = list.length < 3 ? list.join(' and ') : `${list.slice(0, -1).join(', ')} and ${list.at(-1)}`;
+  buzz('success');
+  box.className = 'goal';
+  box.innerHTML = `<div class="in">
+      <svg class="ring" viewBox="0 0 128 128" aria-hidden="true"><circle cx="64" cy="64" r="55" fill="none" stroke="#48ec8b" stroke-width="17"/>
+        <path d="M44 66l14 13 27-28" pathLength="1" fill="none" stroke="#fff" stroke-width="10" stroke-linecap="round" stroke-linejoin="round"/></svg>
+      ${run ? `<b class="run">${plural(run, 'day')}</b>` : ''}
+      <p>${esc(who)} ${gs.length > 1 ? 'are' : 'is'} done for ${total ? thisUnit(gs[0]) : 'today'}.</p>
+      ${next ? `<div class="bit">${badgeMark(next.n)}<div>${plural(next.left, 'day')} until your ${next.n}-day badge<span class="bbar" style="--w:${next.w}%"><i></i></span></div></div>` : ''}
+      ${was > 0 && amount > was ? `<div class="bit"><div>New best: ${amount} ${esc(metric)} in one post<small>${tidy(amount - was)} more than your last best</small></div></div>` : ''}
+    </div>
+    <div class="foot"><button type="button" onclick="closeParty();suggestAfterPost(S.groups.find(g => g.id === ${gs[0].id}))">Share it</button>
+      <button type="button" class="off" onclick="closeParty();go('feed')">Back to feed</button></div>`;
+  box.hidden = false;
+  box.tabIndex = -1; box.focus({preventScroll: true});
+}
+function closeParty() { $('#party').hidden = true; }
 function party(d) {
   try { localStorage.milestone = String(d); } catch (e) {}
   buzz('heavy');
   const box = $('#party');
+  box.className = '';
   box.innerHTML = `<canvas></canvas><div class="card">
     <div class="n num">${d}</div><span class="days">day streak</span>
     <h2>${d >= 365 ? 'A year of this' : 'Still going'}</h2>
@@ -15162,6 +15314,7 @@ async function sendPost(f, gid) {
     row: {...row, group_id: a.g.id, metric: a.qq.metric, on_profile: false, challenge: null, spin_id: null}}))];
   const before = new Map(sends.map(x => [x.gid, hit(S.groups.find(g => g.id === x.gid) || {quotas: []}, me().id)]));
   wasDone = before.get(gid);
+  const wasBest = bestPost(row.metric);
   chalWas = doneChallengeIds();
   let at = 0;
   try {
@@ -15221,9 +15374,13 @@ async function sendPost(f, gid) {
   // pushups" rather than "62 pushups", the way a post already says it.
   const fresh = [...doneChallengeIds()].find(id => !chalWas.has(id));
   const freshIn = fresh && myGroups().find(x => myChallenges(x).some(sp => sp.id === fresh));
-  const fin = freshIn || sends.map(x => S.groups.find(g => g.id === x.gid))
-    .find(g => g && !before.get(g.id) && hit(g, me().id)) || null;
-  if (fin) suggestAfterPost(fin);
+  // A goal finished has its own screen, with sharing on it. A badge earned by the same post
+  // has already put its own up (render, in the load above), and that one is instead of both.
+  if (!$('#party').hidden) return;
+  const fin = sends.map(x => S.groups.find(g => g.id === x.gid)).filter(g => g && !before.get(g.id) && hit(g, me().id));
+  const fresh1 = goalDoneNew(fin.map(g => g.id));
+  if (fresh1.length) return goalDone(fin.filter(g => fresh1.includes(g.id)), row.metric, amount, wasBest);
+  if (freshIn) suggestAfterPost(freshIn);
 }
 // What you can do to a post of your own. Showing it on your profile is a decision you can
 // change later, which is the only way anything posted before today gets into the grid.
@@ -15770,6 +15927,7 @@ if (NATIVE) {
   });
   // Android's back button goes back the way the swipe does, and only leaves from the top.
   plug('App')?.addListener('backButton', () => {
+    if (!$('#party').hidden) return closeParty();
     if ($('#cam').open) return camX();
     if ($('#crop').open) return cropBack();
     if ($('#dlg').open) return dlg();
