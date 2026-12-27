@@ -1164,7 +1164,8 @@ await withPage(SIGNED_IN, async page => {
   await page.evaluate(() => { S.spins = [{ wheel_id: 7, user_id: 'u1', cycle: 2, id: 1, results: [], days_required: 0 }]; render(); openGroup(1); });
   await page.waitForTimeout(200);
   await page.locator('button:has-text("Manage")').click();          // v93 moved it here
-  await page.locator('#dlg button:has-text("Add wheel")').click();
+  await page.locator('#dlg button:has-text("Edit group")').click();
+  await page.locator('#dlg button:has-text("add wheel")').click();
   await page.locator('#dlg textarea[name=segments]').fill('cold plunge\nsauna\nrun');
   await page.locator('#dlg input[name=name]').fill('Recovery');
   await page.locator('#dlg input[name=every]').fill('4');
@@ -1184,7 +1185,8 @@ await withPage(SIGNED_IN, async (page, alerts) => {
   await page.evaluate(() => { S.spins = [{ wheel_id: 7, user_id: 'u1', cycle: 2, id: 1, results: [], days_required: 0 }]; render(); openGroup(1); });
   await page.waitForTimeout(200);
   await page.locator('button:has-text("Manage")').click();          // v93 moved it here
-  await page.locator('#dlg button:has-text("Add wheel")').click();
+  await page.locator('#dlg button:has-text("Edit group")').click();
+  await page.locator('#dlg button:has-text("add wheel")').click();
   await page.locator('#dlg input[name=name]').fill('Bad');
   await page.locator('#dlg textarea[name=segments]').fill('a\nb');
   await page.locator('#dlg input[name=every]').fill('3');
@@ -2119,7 +2121,7 @@ await withPage(SIGNED_IN, async page => {
   check('  and the other tabs still work', await page.isVisible('#bar'));
   await page.evaluate(() => go('groups'));
   await page.waitForTimeout(300);
-  check('  going to one of them gets there', /my groups/i.test(await page.innerText('#app')),
+  check('  going to one of them gets there', /join a group/i.test(await page.innerText('#app')),
     (await page.innerText('#app')).slice(0, 200));
 });
 
@@ -3476,9 +3478,10 @@ await withPage(SIGNED_IN, async page => {
 // Presets are a place to start, not a choice: they fill the same form.
 await withPage({ ...NO_WHEEL, noGroup: true }, async page => {
   await settle(page);
-  check('starting a crew offers common goals to start from', await page.locator('#app .presets button').count() === 6);
-  await page.locator('#app .presets button:has-text("Read 20 pages")').click();
+  await page.locator('#app .way:has-text("Start a group")').click();
   await page.waitForTimeout(300);
+  check('starting a crew offers common goals to start from', await page.locator('#dlg .presets button').count() === 6);
+  await page.locator('#dlg .presets button:has-text("Read 20 pages")').click();
   check('  one opens the group form filled in, still editable',
     await page.locator('#dlg input[name=name]').inputValue() === 'Book club'
     && await page.locator('#dlg input[name=metric]').inputValue() === 'pages'
@@ -4740,11 +4743,11 @@ await withPage(SIGNED_IN, async page => {
   void miss;
 });
 
-// Whoever made the group sets the forfeit, from Manage, with a few to pick from.
+// Whoever made the group sets the forfeit, from Edit group, with a few to pick from.
 await withPage(SIGNED_IN, async page => {
   await settle(page);
   await page.evaluate(() => { openGroup(1); manageDlg(1); }); await page.waitForTimeout(300);
-  await page.locator('#dlg button:has-text("Set a forfeit")').click(); await page.waitForTimeout(250);
+  await page.locator('#dlg button:has-text("Edit group")').click(); await page.waitForTimeout(250);
   check('setting a forfeit offers a few to pick from', await page.locator('#dlg .sugg .chip').count() === 4);
   check('  and says it is never money', /never money/i.test(await page.locator('#dlg').innerText()));
   await page.locator('#dlg .sugg .chip:has-text("buys coffee")').click();
@@ -4756,7 +4759,10 @@ await withPage(SIGNED_IN, async page => {
 await withPage({ ...SIGNED_IN, groupBy: 'u2' }, async page => {
   await settle(page);
   await page.evaluate(() => manageDlg(1)); await page.waitForTimeout(250);
-  check('somebody who did not make the group gets no forfeit to set', await page.locator('#dlg button:has-text("forfeit")').count() === 0);
+  check('somebody who does not own the group gets no Delete group', await page.locator('#dlg button:has-text("Delete group")').count() === 0
+    && await page.locator('#dlg button:has-text("Leave group")').count() === 1);
+  await page.locator('#dlg button:has-text("Edit group")').click(); await page.waitForTimeout(250);
+  check('  and no forfeit to set', await page.locator('#dlg input[name=forfeit]').count() === 0);
 });
 
 // Owed: kindly, per day, and marked paid by somebody else.
@@ -4794,9 +4800,9 @@ await withPage({ session: { user: { id: 'u2' } }, forfeit: 'buys coffee', forfei
 // A database without forfeits yet: the app carries on, and offers nothing it cannot do.
 await withPage({ ...SIGNED_IN, noForfeits: true, forfeit: 'buys coffee' }, async (page, alerts) => {
   await settle(page);
-  await page.evaluate(() => { openGroup(1); manageDlg(1); }); await page.waitForTimeout(300);
+  await page.evaluate(() => { openGroup(1); groupDlg(S.groups.find(x => x.id === 1)); }); await page.waitForTimeout(300);
   check('without forfeits in the database the group screen still draws', await page.locator('#app .mrow').count() === 2);
-  check('  with no forfeit offered, owed or shown', await page.locator('#dlg button:has-text("forfeit")').count() === 0
+  check('  with no forfeit offered, owed or shown', await page.locator('#dlg input[name=forfeit]').count() === 0
     && await page.locator('#app .owed, #app .forfeitline').count() === 0);
   check('  and nothing said about it', alerts.length === 0, alerts.join(' | '));
 });
@@ -6598,10 +6604,9 @@ await withPage(NO_WHEEL, async (page, alerts) => {
 await withPage({ ...NO_WHEEL, noGroup: true }, async page => {
   await settle(page);
   const html = await page.innerHTML('#app');
-  check('an account with no group is held on one screen', /Quota is a group thing/.test(html), html.slice(0, 300));
+  check('an account with no group is held on one screen', /Find your crew/.test(html) && /Quota works in groups\. Join one, or start your own\./.test(html), html.slice(0, 300));
   check('  with a way to start one and a way to take an invite',
-    await page.locator('button:has-text("New group")').count() === 1
-    && await page.locator('button:has-text("Join with a link")').count() === 1);
+    (await page.locator('#app .way b').allInnerTexts()).join('|') === 'Find a group|I have an invite link|Start a group');
   check('  and a way out, which is not the feed', await page.locator('button:has-text("Log out")').count() === 1);
   check('  the feed is not reachable behind it', !/class="post"/.test(html));
 });
@@ -6612,7 +6617,7 @@ await withPage({ ...NO_WHEEL, noGroup: true }, async page => {
   await page.evaluate(() => { setPending('abc123XYZ789'); return takePendingJoin(); });
   await page.waitForTimeout(900);
   check('an invite link taken while signed in joins the group',
-    !/Quota is a group thing/.test(await page.innerHTML('#app')), 'still gated after joining');
+    !/Find your crew/.test(await page.innerHTML('#app')), 'still gated after joining');
   check('  and does not leave the code lying about', await page.evaluate(() => pendingJoin()) === '');
 });
 
@@ -6651,7 +6656,7 @@ await withPage({ ...NO_WHEEL, noGroup: true }, async page => {
   await page.waitForTimeout(300);
   check('  Not now joins nothing and lets the code go',
     await page.evaluate(() => !self.__joined && pendingJoin() === '' && !S.askJoin)
-    && /Quota is a group thing/.test(await page.innerHTML('#app')));
+    && /Find your crew/.test(await page.innerHTML('#app')));
 });
 // Already in it: no question, just the group, and a word saying so.
 await withPage(NO_WHEEL, async page => {
@@ -6669,7 +6674,7 @@ await withPage({ ...NO_WHEEL, noGroup: true }, async (page, alerts) => {
   await page.waitForTimeout(700);
   check('a dead invite opened while signed in says so, and asks nothing',
     alerts.some(a => /expired or was replaced/.test(a)) && await page.evaluate(() => !S.askJoin && pendingJoin() === ''), alerts.join(' | '));
-  check('  and the screen is not blank', /Quota is a group thing/.test(await page.innerHTML('#app')));
+  check('  and the screen is not blank', /Find your crew/.test(await page.innerHTML('#app')));
 });
 // What the App Store hand-off leaves on the clipboard, read back by the app. Exactly that,
 // with a code exactly twelve long, and nothing else counts.
@@ -6947,15 +6952,18 @@ await withPage(NO_WHEEL, async page => {
   await page.waitForTimeout(400);
   // Behind Manage since v93, with the rest of what you do to a group rather than in it.
   await page.locator('button:has-text("Manage")').click();
-  check('a group offers to be muted', await page.locator('#dlg button:has-text("Mute")').count() === 1);
-  await page.locator('#dlg button:has-text("Mute")').click();
+  const bell = page.locator('#dlg button[role=switch]:has-text("Notifications")');
+  check('a group has a Notifications switch, on', await bell.getAttribute('aria-checked') === 'true');
+  await bell.click();
   await page.waitForTimeout(500);
+  check('  which goes off where it is, with the sheet still up', await bell.getAttribute('aria-checked') === 'false' && await page.locator('#dlg .sw.on').count() === 0);
+  await page.locator('#dlg button:has-text("Done")').click();
   check('  and the group says so once it is', /Manage · muted/.test(await page.innerText('#app')),
     await page.innerText('#app').then(h => h.slice(0, 200)));
   await page.locator('button:has-text("Manage")').click();
-  check('  and offers to unmute', await page.locator('#dlg button:has-text("Unmute")').count() === 1);
+  check('  and the switch is still off', await bell.getAttribute('aria-checked') === 'false');
   check('    with what it does and does not cover',
-    /own daily reminders still come/.test(await page.innerHTML('#dlg')));
+    /Your own reminders always come/.test(await page.innerHTML('#dlg')));
   await page.evaluate(() => dlg());
   check('    written down rather than only held on screen', await page.evaluate(() => !!self.__muted[1]));
 
@@ -6965,7 +6973,7 @@ await withPage(NO_WHEEL, async page => {
   await page.waitForTimeout(900);
   check('  and comes back from the server that way', await page.evaluate(() => !!S.groups.find(g => g.id === 1).muted));
   await page.locator('button:has-text("Manage")').click();
-  await page.locator('#dlg button:has-text("Unmute")').click();
+  await bell.click();
   await page.waitForTimeout(500);
   check('  and unmutes again', await page.evaluate(() => !self.__muted[1]));
 });
@@ -7271,12 +7279,14 @@ await withPage({ ...NO_WHEEL, noGroup: true }, async page => {
   await keepPractice(page, 'pushups', 5);
   await page.waitForTimeout(200);
   const txt = await page.innerText('#app');
-  check('a saved practice is named on Start your crew', /Your 5 pushups are saved/.test(txt) && /They post as your first proof today, as soon as your crew is made\./.test(txt), txt.slice(0, 300));
-  check('  with its goal first among the presets, and marked', await page.locator('#app .presets button').first().evaluate(b => b.classList.contains('on') && /pushups/.test(b.textContent)));
+  check('a saved practice is named on Find your crew', /Your 5 pushups are saved/.test(txt) && /They post as your first proof today, as soon as your crew is made\./.test(txt), txt.slice(0, 300));
+  await page.locator('#app .way:has-text("Start a group")').click(); await page.waitForTimeout(300);
+  check('  and Start a group opens on its goal', await page.locator('#dlg input[name=metric]').first().inputValue() === 'pushups');
+  await page.evaluate(() => dlg());
   await keepPractice(page, 'minutes of plank', 1);
   await page.waitForTimeout(200);
   check('  in the singular for one', /Your 1 minute of plank is saved/.test(await page.innerText('#app')) && /It posts as your first proof/.test(await page.innerText('#app')));
-  await page.locator('#app button:has-text("New group")').click();
+  await page.locator('#app .way:has-text("Start a group")').click();
   await page.waitForTimeout(300);
   check('  and with no preset for it, New group starts on it', await page.locator('#dlg input[name=metric]').first().inputValue() === 'minutes of plank'
     && await page.locator('#dlg input[name=target]').first().inputValue() === '1');
@@ -7394,7 +7404,7 @@ await withPage({ ...NO_WHEEL, noGroup: true }, async page => {
 // A brand-new person's first group goes straight to asking who else is in it.
 await withPage({ ...NO_WHEEL, noGroup: true }, async page => {
   await settle(page);
-  await page.locator('button:has-text("New group")').click();
+  await page.locator('#app .way:has-text("Start a group")').click();
   await page.waitForTimeout(300);
   await page.locator('#dlg input[name=name]').fill('Mornings');
   await page.locator('#dlg button.primary').click();
@@ -7411,7 +7421,7 @@ await withPage({ ...NO_WHEEL, noGroup: true }, async page => {
 // The walkthrough comes once, right after the first group, when the invite sheet goes.
 await withPage({ ...NO_WHEEL, noGroup: true }, async page => {
   await settle(page);
-  await page.locator('button:has-text("New group")').click();
+  await page.locator('#app .way:has-text("Start a group")').click();
   await page.waitForTimeout(300);
   await page.locator('#dlg input[name=name]').fill('Mornings');
   await page.locator('#dlg button.primary').click();
@@ -7535,7 +7545,7 @@ await withPage({ ...NO_WHEEL, samToday: true, tourSeen: '2026-11-01T12:00:00Z' }
 await withPage({ ...NO_WHEEL, noGroup: true, tourSeen: null }, async page => {
   await settle(page);
   check('  an account with no group is not shown it', await page.locator('.tour').count() === 0);
-  await page.locator('button:has-text("New group")').click();
+  await page.locator('#app .way:has-text("Start a group")').click();
   await page.waitForTimeout(300);
   await page.locator('#dlg input[name=name]').fill('Mornings');
   await page.locator('#dlg button.primary').click();
@@ -9371,6 +9381,99 @@ await withPage(NO_WHEEL, async page => {
   await page.waitForFunction(() => $('#cam').open, null, { timeout: 4000 }).catch(() => {});
   check('"Post first, invite later" opens the camera', await page.evaluate(() => $('#cam').open && CAM.for === 'post' && postFor === 1));
   await page.evaluate(() => camClose());
+});
+
+// ---- finding, joining, leaving and deleting groups (v74)
+const LOCKIN = { id: 40, name: 'Lock In', avatar_path: null, quotas: [{ metric: 'pushups', target: 100 }], schedule: 'daily', per_week: null, active_days: [0, 1, 2, 3, 4, 5, 6], people: 4, requested: false };
+const LEGDAY = { ...LOCKIN, id: 41, name: 'Leg Day', quotas: [{ metric: 'squats', target: 50 }], people: 6, requested: true };
+const FOUND = { groups: [LOCKIN, LEGDAY], people: [{ id: 'u8', username: 'samlock', display_name: 'Sam Lock', avatar_path: null, groups: 2 }] };
+const crew = (page, fn) => page.evaluate(f => (self.__crew || []).filter(c => c.fn === f), fn);
+await withPage({ ...NO_WHEEL, noGroup: true, found: FOUND, theirs: [LOCKIN] }, async (page, alerts) => {
+  await settle(page);
+  await page.locator('#app .way:has-text("Find a group")').click(); await page.waitForTimeout(300);
+  check('Find a group opens from the no-group screen, with a way in by link', await page.locator('#findq').count() === 1
+    && await page.locator('#app .way:has-text("I have an invite link")').count() === 1);
+  await page.locator('#findq').pressSequentially('l'); await page.waitForTimeout(500);
+  check('  one letter asks nothing', (await crew(page, 'find_groups')).length === 0);
+  await page.locator('#findq').pressSequentially('ock', { delay: 30 }); await page.waitForTimeout(700);
+  check('  typing asks once, when it stops', JSON.stringify(await crew(page, 'find_groups')) === JSON.stringify([{ fn: 'find_groups', p_q: 'lock' }]), JSON.stringify(await crew(page, 'find_groups')));
+  const txt = await page.innerText('#app');
+  check('  groups show name, goal and people, and people their groups', /Lock In\n100 pushups a day · 4 people/.test(txt) && /Sam Lock\n@samlock · 2 groups/.test(txt)
+    && /Groups are private\. The owner accepts your request\./.test(txt), txt);
+  check('  the box keeps the keyboard while results come in', await page.evaluate(() => document.activeElement.id) === 'findq');
+  await page.locator('.fcard[data-find="40"] button').click(); await page.waitForTimeout(300);
+  check('  Request asks, and says Requested', (await crew(page, 'ask_to_join')).map(c => c.gid).join() === '40' && await page.locator('.fcard[data-find="40"] button').innerText() === 'Requested');
+  await page.evaluate(() => { self.confirm = () => false; });
+  await page.locator('.fcard[data-find="41"] button').click(); await page.waitForTimeout(400);
+  check('  tapping Requested offers to cancel, and no keeps it', alerts.some(a => /Cancel your request to Leg Day\?/.test(a)) && (await crew(page, 'cancel_join')).length === 0, alerts.join('|'));
+  await page.evaluate(() => { self.confirm = () => true; });
+  await page.locator('.fcard[data-find="41"] button').click(); await page.waitForTimeout(400);
+  check('    and yes takes it back', (await crew(page, 'cancel_join')).map(c => c.gid).join() === '41' && await page.locator('.fcard[data-find="41"] button').innerText() === 'Request');
+  await page.locator('.fcard:has-text("Sam Lock")').click(); await page.waitForTimeout(400);
+  check('  a person opens to their groups, still as they were left', /Sam Lock's groups/i.test(await page.innerText('#app')) && await page.locator('.fcard').count() === 1
+    && (await crew(page, 'groups_of_person'))[0].p_user === 'u8');
+  await page.locator('#app .backx').click(); await page.waitForTimeout(500);
+  check('  back is the search, with what was typed and found', await page.locator('#findq').inputValue() === 'lock' && await page.locator('.fcard').count() === 3);
+  await page.locator('#app .backx').click(); await page.waitForTimeout(500);
+  check('  and back again is Find your crew', /Find your crew/i.test(await page.innerText('#app')) && await page.evaluate(() => !S.find));
+});
+await withPage({ ...NO_WHEEL, found: FOUND, crewRefuse: { ask_to_join: { code: 'P0001', message: "That's a lot of requests for one day. Try again tomorrow.", hint: 'write_limit' } } }, async (page, alerts) => {
+  await settle(page);
+  await page.evaluate(() => go('groups')); await page.waitForTimeout(300);
+  check('the Groups tab has Join a group beside New group', (await page.locator('#app .two2 button').allInnerTexts()).join('|') === 'Join a group|New group');
+  await page.locator('#app button:has-text("Join a group")').click(); await page.waitForTimeout(300);
+  await page.locator('#findq').fill('lock'); await page.waitForTimeout(700);
+  await page.locator('.fcard[data-find="40"] button').click(); await page.waitForTimeout(400);
+  check('  a refused request goes back to Request, and says why', await page.locator('.fcard[data-find="40"] button').innerText() === 'Request' && alerts.some(a => /a lot of requests for one day/.test(a)), alerts.join('|'));
+  await page.evaluate(() => go('feed')); await page.waitForTimeout(300);
+  check('  and a tab leaves the search', await page.evaluate(() => !S.find) && await page.locator('#findq').count() === 0);
+});
+await withPage({ ...NO_WHEEL, asks: [{ id: 5, group_id: 1, user_id: 'u7', username: 'maya', display_name: 'Maya', avatar_path: null, created_at: '2026-12-01T00:00:00Z' },
+  { id: 6, group_id: 1, user_id: 'u6', username: 'leo', display_name: 'Leo', avatar_path: null, created_at: '2026-12-01T00:00:00Z' }] }, async page => {
+  await settle(page);
+  await page.evaluate(() => go('groups')); await page.waitForTimeout(300);
+  const card = page.locator('#app .card.asking').first();
+  check('the owner sees who is asking', /Maya requested to join Mornings\n@maya/.test(await card.innerText()), await card.innerText());
+  await card.locator('button:has-text("Accept")').click(); await page.waitForTimeout(700);
+  await page.locator('#app .card.asking button:has-text("Decline")').click(); await page.waitForTimeout(700);
+  check('  Accept and Decline each answer that one', JSON.stringify((await crew(page, 'answer_join')).map(c => [c.p_id, c.p_yes])) === '[[5,true],[6,false]]');
+  check('  and both cards go', await page.locator('#app .card.asking').count() === 0);
+});
+// The group sheet: leaving and deleting.
+await withPage(NO_WHEEL, async (page, alerts) => {
+  await settle(page);
+  await page.evaluate(() => openGroup(1)); await page.waitForTimeout(400);
+  check('Share streak is on the group page', await page.locator('#app button:has-text("Share streak")').count() === 1);
+  await page.locator('#app button:has-text("Manage")').click(); await page.waitForTimeout(200);
+  const sheet = await page.locator('#dlg').innerText();
+  check('Manage is titled with the group and holds the four things', /^Mornings/i.test(sheet) && ['Edit group', 'Notifications', 'Leave group', 'Delete group', 'Only the owner sees this'].every(t => sheet.includes(t)), sheet);
+  await page.locator('#dlg button:has-text("Delete group")').click(); await page.waitForTimeout(200);
+  const del = await page.locator('#dlg').innerText();
+  check('deleting says what goes, for how many, and what stays', /Delete Mornings\?/i.test(del) && /The group, its chat and everyone's proof in it are gone for all 2 people\. Badges stay\./.test(del), del);
+  await page.locator('#dlg input[name=sure]').fill('Evenings');
+  await page.locator('#dlg button.danger').click(); await page.waitForTimeout(300);
+  check('  the wrong name deletes nothing', (await crew(page, 'delete_group')).length === 0 && alerts.some(a => /Type Mornings to confirm/.test(a)), alerts.join('|'));
+  await page.locator('#dlg input[name=sure]').fill(' mornings ');
+  await page.locator('#dlg button.danger').click(); await page.waitForTimeout(700);
+  check('  the right one asks the server, and leaves the group page', (await crew(page, 'delete_group')).map(c => c.gid).join() === '1' && await page.evaluate(() => !S.open && !$('#dlg').open));
+});
+await withPage({ ...NO_WHEEL, crewRefuse: { delete_group: { code: 'P0001', message: "something in this group is under review, so it can't be deleted yet", hint: 'under_review' } } }, async (page, alerts) => {
+  await settle(page);
+  await page.evaluate(() => { openGroup(1); deleteGroupDlg(1); }); await page.waitForTimeout(300);
+  await page.locator('#dlg input[name=sure]').fill('Mornings');
+  await page.locator('#dlg button.danger').click(); await page.waitForTimeout(500);
+  check('a group under review says so and stays', alerts.some(a => /under review/.test(a)) && await page.evaluate(() => S.open === 1 && S.groups.some(g => g.id === 1)), alerts.join('|'));
+  await page.evaluate(() => { dlg(); self.confirm = () => false; leaveGroup(1); }); await page.waitForTimeout(400);
+  check('leaving asks first, and tells an owner who takes over', alerts.some(a => /Leave Mornings\?/.test(a) && /longest becomes the owner/.test(a)) && (await crew(page, 'leave_group')).length === 0, alerts.join('|'));
+  await page.evaluate(() => { self.confirm = () => true; leaveGroup(1); }); await page.waitForTimeout(700);
+  check('  and yes leaves', (await crew(page, 'leave_group')).map(c => c.gid).join() === '1' && await page.evaluate(() => !S.open));
+});
+await withPage(NO_WHEEL, async (page, alerts) => {
+  await settle(page);
+  await page.evaluate(() => { self.confirm = () => false; groupDlg(S.groups.find(x => x.id === 1)); }); await page.waitForTimeout(300);
+  await page.locator('#dlg input[name=name]').fill('Mornings 2');
+  await page.locator('#dlg button:has-text("add wheel")').click(); await page.waitForTimeout(300);
+  check('going to the wheel with something unsaved asks first', alerts.some(a => /Leave without saving/.test(a)) && await page.locator('#dlg input[name=name]').inputValue() === 'Mornings 2', alerts.join('|'));
 });
 
 // The group card: Chat, Invite a friend, one History button, and Manage.

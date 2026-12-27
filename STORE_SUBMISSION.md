@@ -190,7 +190,7 @@ own database and is never shared, which is not tracking in Apple's sense.
 | Contact Info → Name | Yes (display name) | Yes | App Functionality | Personal info → Name |
 | User Content → Photos or Videos | Yes (proof, stories, pictures) | Yes | App Functionality | Photos and videos → Photos, Videos |
 | User Content → Audio Data | Yes (the sound on proof clips and stories) | Yes | App Functionality | Audio → Voice or sound recordings |
-| User Content → Other User Content | Yes (captions, comments, stories, group names) | Yes | App Functionality | App activity → Other user-generated content |
+| User Content → Other User Content | Yes (captions, comments, stories, group names, requests to join a group) | Yes | App Functionality | App activity → Other user-generated content |
 | User Content → Emails or Text Messages | Yes (in-app chat) | Yes | App Functionality | Messages → Other in-app messages |
 | User Content → Customer Support | Yes (if they email) | Yes | App Functionality | — |
 | Identifiers → User ID | Yes | Yes | App Functionality | App info → User IDs |
@@ -208,6 +208,11 @@ also declared in `native/ios/App/App/PrivacyInfo.xcprivacy`, and `test/native.te
 the manifest names a type this table does not. Change the policy, the manifest and these
 answers together.
 
+**Finding groups (build 216) changes none of these answers.** Searching for a group sends the
+words to Quota's own database to answer that one search; they are not kept (only a count, to
+stop somebody searching thousands of times), so "Search history" stays **not collected**. What a
+search shows another user (a group's picture, name, goal and size) is in the privacy policy.
+
 ---
 
 ## 4. App Review notes (Apple) and testing instructions (Google)
@@ -224,7 +229,7 @@ Paste this, with the password filled in:
 >
 > **Locked proof:** today's proof from other people in a group stays locked ("Post yours to unlock") until you post your own, which is the point of the app. Earlier days are never locked. To see today's posts, tap + and post a photo of anything.
 >
-> **Joining a group:** the demo account is already in one. To try joining, tap Groups → + → create one, then Invite; or open the invite link we can send on request.
+> **Joining a group:** the demo account is already in one. To try joining, tap Groups → Join a group, search for a group or a person, and tap Request; the group's owner accepts or declines it on their Groups tab. An invite link joins straight away. Search shows only a group's picture, name, goal and number of people.
 >
 > **Posting proof:** tap + and record a photo or clip with the camera. Proof must be taken in the app that day, so the photo library isn't offered for proof. It is used for profile and group pictures.
 >

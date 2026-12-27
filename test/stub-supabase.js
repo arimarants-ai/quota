@@ -435,6 +435,19 @@
       if (sp) sp.challenge_override = args.p_text;
       return { data: sp, error: null };
     }
+    // Finding, asking, answering, leaving and deleting (v74). What was asked is kept, and a
+    // case can say what comes back or what is refused.
+    if (['find_groups', 'groups_of_person', 'ask_to_join', 'cancel_join', 'join_requests_for_me', 'answer_join', 'leave_group', 'delete_group'].includes(fn)) {
+      if (fn !== 'join_requests_for_me') (self.__crew = self.__crew || []).push({ fn, ...args });
+      const no = (M().crewRefuse || {})[fn];
+      if (no) return { data: null, error: no };
+      if (fn === 'find_groups') return { data: M().found || { groups: [], people: [] }, error: null };
+      if (fn === 'groups_of_person') return { data: M().theirs || [], error: null };
+      if (fn === 'ask_to_join') return { data: 'requested', error: null };
+      if (fn === 'join_requests_for_me') return { data: (M().asks || []).filter(a => !(self.__crew || []).some(c => c.fn === 'answer_join' && c.p_id === a.id)), error: null };
+      if (fn === 'leave_group') return { data: 'left', error: null };
+      return { data: null, error: null };
+    }
     if (fn === 'save_wheel') { self.__saved = args; return { data: 1, error: null }; }
     self.__rpcs.push(fn);
     // The record of agreeing: what the app sent, kept so a case can see it.

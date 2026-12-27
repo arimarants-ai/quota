@@ -380,6 +380,20 @@ export function socialFor(kind: 'friend' | 'group' | 'comment' | 'reply' | 'like
 }
 
 /**
+ * Asking to join a group (schema v74): to its owner, and to whoever they let in. A no is
+ * never sent. And a group its owner deleted, to everybody who was in it.
+ */
+export function joinRequestFor(name: string, group: string): Lines {
+  return { title: `🙋 ${name} wants to join`, body: `${name} asked to join ${group}. Accept or decline?` };
+}
+export function joinAcceptedFor(group: string): Lines {
+  return { title: "🎉 You're in!", body: `You were accepted into ${group}. See what the crew's up to 👀` };
+}
+export function groupDeletedFor(name: string, group: string): Lines {
+  return { title: `${group} was deleted`, body: `${name} deleted the group. Your badges are still yours.` };
+}
+
+/**
  * A forfeit. The group hears who owes and what, in the words the group chose; the person
  * who owed hears when somebody else marked it paid. Never money, so never an amount.
  */

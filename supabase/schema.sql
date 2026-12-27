@@ -6243,3 +6243,447 @@ end $$;
 
 -- The API reads the new columns from now on.
 notify pgrst, 'reload schema';
+
+-- ============================================================
+-- v74 (finding, joining, leaving and deleting groups): safe to run on an existing project,
+-- and safe to run twice. Run it before the app that uses it goes out, and redeploy `notify`
+-- and `wheelday` after it.
+--
+-- A group can be found by its name, or by somebody in it, and asked to join. All a search
+-- says is a group's picture, name, goal and how many are in it. The groups and
+-- group_members policies are not opened by an inch: the functions below are the only way to
+-- see a group you are not in, and none of them returns who is in it.
+--
+-- Being findable is new, so nobody is until they have agreed to the terms that say so: a
+-- person once they have, a group once its owner has.
+-- ============================================================
+
+-- The first version of the terms that says groups and people can be found.
+create or replace function public.findable(uid uuid) returns boolean
+language sql stable security definer set search_path = public as $$
+  select exists (select 1 from public.profiles p
+                  where p.id = uid and p.username is not null and p.suspended_at is null
+                    and p.terms_accepted_at is not null and p.terms_version >= '2026-12-27');
+$$;
+create or replace function public.blocked_between(x uuid, y uuid) returns boolean
+language sql stable security definer set search_path = public as $$
+  select exists (select 1 from public.blocks where (by_user = x and user_id = y) or (by_user = y and user_id = x));
+$$;
+
+-- ---- asking to join
+-- One row per person per group, whatever became of it, so there is only ever one open
+-- request between the two. `asked` is what the person who asked is shown: a no is silent, so
+-- a request that was declined still says "Requested" to them.
+create table if not exists public.join_requests (
+  id bigint generated always as identity primary key,
+  group_id bigint not null references public.groups on delete cascade,
+  user_id uuid not null references public.profiles on delete cascade,
+  status text not null default 'open' check (status in ('open', 'cancelled', 'declined', 'accepted')),
+  asked boolean not null default true,
+  created_at timestamptz not null default now(),
+  told_at timestamptz not null default now(),        -- when the owner was last pushed about it
+  answered_at timestamptz,
+  unique (group_id, user_id)
+);
+create index if not exists join_requests_user on public.join_requests (user_id);
+alter table public.join_requests enable row level security;
+revoke all on table public.join_requests from public, anon, authenticated;
+grant select on table public.join_requests to authenticated;
+-- The owner and nobody else, and only what is waiting: the person who asked is not to learn
+-- of a no from here either. Every write goes through a function.
+drop policy if exists "the owner sees who is asking" on public.join_requests;
+create policy "the owner sees who is asking" on public.join_requests for select
+  using (status = 'open' and exists (select 1 from public.groups g where g.id = group_id and g.created_by = auth.uid()));
+
+do $$
+begin
+  if exists (select 1 from pg_publication where pubname = 'supabase_realtime')
+     and not exists (select 1 from pg_publication_tables
+                      where pubname = 'supabase_realtime' and schemaname = 'public' and tablename = 'join_requests') then
+    alter publication supabase_realtime add table public.join_requests;
+  end if;
+end $$;
+
+-- Whether this person could ask to join this group: it can be found, they are not in it,
+-- and nothing stands between them and its owner.
+create or replace function public.can_find_group(gid bigint, uid uuid) returns boolean
+language sql stable security definer set search_path = public as $$
+  select exists (select 1 from public.groups g
+                  where g.id = gid and g.created_by is not null and public.findable(g.created_by)
+                    and exists (select 1 from public.group_members o where o.group_id = g.id and o.user_id = g.created_by)
+                    and not exists (select 1 from public.group_members m where m.group_id = g.id and m.user_id = uid)
+                    and not public.blocked_between(uid, g.created_by));
+$$;
+
+-- What a search may say about a group. This list is the whole of it.
+create or replace function public.group_card(gid bigint, uid uuid) returns jsonb
+language sql stable security definer set search_path = public as $$
+  select jsonb_build_object('id', g.id, 'name', g.name, 'avatar_path', g.avatar_path, 'quotas', g.quotas,
+           'schedule', g.schedule, 'per_week', g.per_week, 'active_days', g.active_days,
+           'people', (select count(*) from public.group_members m where m.group_id = g.id),
+           'requested', exists (select 1 from public.join_requests r where r.group_id = g.id and r.user_id = uid and r.asked
+                                   and (r.status = 'open' or (r.status = 'declined' and r.answered_at > now() - interval '7 days'))))
+    from public.groups g where g.id = gid;
+$$;
+
+-- Who may look at all: an account that has finished setting up and is not suspended.
+create or replace function public.finder() returns uuid
+language plpgsql security definer set search_path = public as $$
+declare me uuid := auth.uid();
+begin
+  if me is null then raise exception 'not signed in'; end if;
+  if not public.is_set_up(me) then raise exception 'finish setting up first'; end if;
+  if public.is_suspended(me) then raise exception 'this account is suspended'; end if;
+  return me;
+end $$;
+
+create or replace function public.find_groups(p_q text) returns jsonb
+language plpgsql security definer set search_path = public as $$
+declare
+  me uuid := public.finder();
+  s text := lower(btrim(left(coalesce(p_q, ''), 60)));
+  pat text; handle text;
+begin
+  if char_length(ltrim(s, '@')) < 2 then return jsonb_build_object('groups', '[]'::jsonb, 'people', '[]'::jsonb); end if;
+  if not public.rate_ok('find:' || me, 60, '1 minute', 1000, '1 day') then
+    raise exception 'That''s a lot of searching. Take a short break and try again.' using errcode = 'P0001', hint = 'write_limit';
+  end if;
+  -- What was typed is text to look for, never a pattern.
+  pat := replace(replace(replace(s, '\', '\\'), '%', '\%'), '_', '\_');
+  handle := ltrim(pat, '@');
+  return jsonb_build_object(
+    'groups', coalesce((select jsonb_agg(public.group_card(f.id, me) order by f.at, f.name, f.id)
+        from (select g.id, lower(g.name) as name, case when lower(g.name) like pat || '%' then 0 else 1 end as at
+                from public.groups g
+               where lower(g.name) like '%' || pat || '%' and public.can_find_group(g.id, me)
+               order by 3, 2, 1 limit 20) f), '[]'::jsonb),
+    'people', coalesce((select jsonb_agg(jsonb_build_object('id', f.id, 'username', f.username, 'display_name', f.display_name,
+                 'avatar_path', f.avatar_path, 'groups', f.n) order by f.at, f.username)
+        from (select p.id, p.username, p.display_name, p.avatar_path,
+                     case when p.username like handle || '%' or lower(coalesce(p.display_name, '')) like handle || '%' then 0 else 1 end as at,
+                     (select count(*) from public.group_members m where m.user_id = p.id and public.can_find_group(m.group_id, me)) as n
+                from public.profiles p
+               where p.id <> me and (p.username like '%' || handle || '%' or lower(coalesce(p.display_name, '')) like '%' || handle || '%')
+                 and public.findable(p.id) and not public.blocked_between(me, p.id)
+               order by 5, 2 limit 20) f), '[]'::jsonb));
+end $$;
+
+-- One person, opened: the groups of theirs that can be found.
+create or replace function public.groups_of_person(p_user uuid) returns jsonb
+language plpgsql security definer set search_path = public as $$
+declare me uuid := public.finder();
+begin
+  if not public.rate_ok('find:' || me, 60, '1 minute', 1000, '1 day') then
+    raise exception 'That''s a lot of searching. Take a short break and try again.' using errcode = 'P0001', hint = 'write_limit';
+  end if;
+  if p_user is null or not public.findable(p_user) or public.blocked_between(me, p_user) then return '[]'::jsonb; end if;
+  return coalesce((select jsonb_agg(public.group_card(g.id, me) order by lower(g.name), g.id)
+                     from public.groups g join public.group_members m on m.group_id = g.id and m.user_id = p_user
+                    where public.can_find_group(g.id, me)), '[]'::jsonb);
+end $$;
+
+create or replace function public.ask_to_join(gid bigint) returns text
+language plpgsql security definer set search_path = public as $$
+declare me uuid := public.finder(); r public.join_requests;
+begin
+  if public.is_member(gid) then return 'member'; end if;
+  if not public.can_find_group(gid, me) then raise exception 'that group can''t be joined right now'; end if;
+  select * into r from public.join_requests where group_id = gid and user_id = me for update;
+  if r.id is not null and r.status = 'open' then return 'requested'; end if;
+  -- Said no within the week: nothing is sent, and nothing gives it away.
+  if r.id is not null and r.status = 'declined' and r.answered_at > now() - interval '7 days' then
+    update public.join_requests set asked = true where id = r.id;
+    return 'requested';
+  end if;
+  if not public.rate_ok('join:' || me, 10, '1 hour', 20, '1 day') then
+    raise exception 'That''s a lot of requests for one day. Try again tomorrow.' using errcode = 'P0001', hint = 'write_limit';
+  end if;
+  -- Asking, cancelling and asking again puts it back in front of the owner without another
+  -- push the same day.
+  insert into public.join_requests (group_id, user_id) values (gid, me)
+  on conflict (group_id, user_id) do update set status = 'open', asked = true, created_at = now(), answered_at = null,
+    told_at = case when join_requests.status = 'accepted' or join_requests.told_at < now() - interval '1 day' then now() else join_requests.told_at end;
+  return 'requested';
+end $$;
+
+create or replace function public.cancel_join(gid bigint) returns void
+language plpgsql security definer set search_path = public as $$
+begin
+  if auth.uid() is null then raise exception 'not signed in'; end if;
+  update public.join_requests
+     set asked = false, status = case when status = 'open' then 'cancelled' else status end
+   where group_id = gid and user_id = auth.uid() and status in ('open', 'declined');
+end $$;
+
+-- Who is waiting on the person asking, with enough to know them by.
+create or replace function public.join_requests_for_me()
+returns table (id bigint, group_id bigint, user_id uuid, username text, display_name text, avatar_path text, created_at timestamptz)
+language sql stable security definer set search_path = public as $$
+  select r.id, r.group_id, r.user_id, p.username, p.display_name, p.avatar_path, r.created_at
+    from public.join_requests r
+    join public.groups g on g.id = r.group_id and g.created_by = auth.uid()
+    join public.profiles p on p.id = r.user_id and p.suspended_at is null
+   where r.status = 'open' and not public.blocked_between(r.user_id, auth.uid())
+     and not exists (select 1 from public.group_members m where m.group_id = r.group_id and m.user_id = r.user_id)
+   order by r.created_at;
+$$;
+
+create or replace function public.answer_join(p_id bigint, p_yes boolean) returns void
+language plpgsql security definer set search_path = public as $$
+declare me uuid := auth.uid(); r public.join_requests;
+begin
+  if me is null then raise exception 'not signed in'; end if;
+  select q.* into r from public.join_requests q join public.groups g on g.id = q.group_id and g.created_by = me
+   where q.id = p_id for update of q;
+  if r.id is null then raise exception 'that request is not yours to answer'; end if;
+  if r.status <> 'open' then return; end if;                -- answered already, or taken back
+  if not coalesce(p_yes, false) then
+    update public.join_requests set status = 'declined', answered_at = now() where id = r.id;
+    return;
+  end if;
+  if public.is_suspended(r.user_id) or public.blocked_between(me, r.user_id) then
+    raise exception 'that request is no longer open';
+  end if;
+  update public.join_requests set status = 'accepted', asked = false, answered_at = now() where id = r.id;
+  -- The same row accepting an invite writes, and an invite still waiting is answered by it.
+  insert into public.group_members (group_id, user_id) values (r.group_id, r.user_id) on conflict do nothing;
+  delete from public.invites where type = 'group' and group_id = r.group_id and to_user = r.user_id;
+end $$;
+
+-- In by another door (an invite, a link): nothing left to ask for.
+create or replace function public.join_request_settled() returns trigger
+language plpgsql security definer set search_path = public as $$
+begin
+  delete from public.join_requests where group_id = new.group_id and user_id = new.user_id and status <> 'accepted';
+  return new;
+end $$;
+drop trigger if exists group_members_settle_requests on public.group_members;
+create trigger group_members_settle_requests after insert on public.group_members
+  for each row execute function public.join_request_settled();
+
+drop trigger if exists join_requests_notify on public.join_requests;
+create trigger join_requests_notify after insert on public.join_requests
+  for each row when (new.status = 'open') execute function public.notify_hook('join_request');
+drop trigger if exists join_requests_again on public.join_requests;
+create trigger join_requests_again after update on public.join_requests
+  for each row when (new.status = 'open' and new.told_at is distinct from old.told_at) execute function public.notify_hook('join_request');
+drop trigger if exists join_requests_accepted on public.join_requests;
+create trigger join_requests_accepted after update on public.join_requests
+  for each row when (new.status = 'accepted' and old.status is distinct from new.status) execute function public.notify_hook('join_accepted');
+
+-- ---- who owns a group
+-- created_by is now what decides who may let people in and who may delete it all, and the
+-- update policy lets any member write any column. So it only ever changes from in here; a
+-- member's own update keeps what was there. An account being deleted clears it through the
+-- foreign key, which is a trigger of its own (depth 2), and is let past.
+create or replace function public.group_owner_guard() returns trigger
+language plpgsql security definer set search_path = public as $$
+begin
+  if auth.uid() is not null and new.created_by is distinct from old.created_by
+     and pg_trigger_depth() = 1 and coalesce(current_setting('quota.handing_on', true), '') <> 'yes' then
+    new.created_by := old.created_by;
+  end if;
+  return new;
+end $$;
+drop trigger if exists groups_owner_guard on public.groups;
+create trigger groups_owner_guard before update on public.groups
+  for each row execute function public.group_owner_guard();
+
+-- Whoever has been in it longest after the one going. A null joined_at is from before that
+-- was written down, so it is the earliest there is.
+create or replace function public.hand_on_group(gid bigint, p_from uuid) returns void
+language plpgsql security definer set search_path = public as $$
+declare heir uuid;
+begin
+  select m.user_id into heir from public.group_members m join public.profiles p on p.id = m.user_id
+   where m.group_id = gid and m.user_id <> p_from
+   order by m.joined_at nulls first, p.created_at nulls first, m.user_id limit 1;
+  if heir is null then return; end if;
+  perform set_config('quota.handing_on', 'yes', true);
+  update public.groups set created_by = heir where id = gid;
+  perform set_config('quota.handing_on', '', true);
+end $$;
+
+-- ---- files whose rows are gone
+-- SQL cannot delete a file, and a delete that failed used to leave one behind for good. So
+-- what a deleted group leaves is written down in the same transaction, and the functions
+-- take it from here: at once, and again every hour for any that did not go.
+create table if not exists public.gone_files (
+  id bigint generated always as identity primary key,
+  store text not null check (store in ('r2', 'proof', 'avatars')),
+  path text not null,
+  tries int not null default 0,
+  next_at timestamptz not null default now(),
+  created_at timestamptz not null default now(),
+  unique (store, path)
+);
+alter table public.gone_files enable row level security;
+revoke all on table public.gone_files from public, anon, authenticated;
+grant all on table public.gone_files to service_role;
+
+-- Claimed as it is handed out, so two runs never hold the same one, and handed out again
+-- later (longer each time, a day at most) unless it is crossed off.
+create or replace function public.gone_files_due(p_max int default 200)
+returns table (id bigint, store text, path text)
+language plpgsql security definer set search_path = public as $$
+begin
+  -- A file a report is keeping is not ours to remove.
+  delete from public.gone_files f using public.media_held(array(select x.path from public.gone_files x where x.next_at <= now())) h
+   where f.next_at <= now() and (f.path = h or f.path = h || '.jpg');
+  return query
+    update public.gone_files f
+       set tries = f.tries + 1, next_at = now() + least(interval '1 day', interval '10 minutes' * power(2, least(f.tries, 10)))
+      from (select x.id from public.gone_files x where x.next_at <= now() order by x.next_at, x.id
+             limit greatest(1, least(p_max, 500)) for update skip locked) due
+     where f.id = due.id
+    returning f.id, f.store, f.path;
+end $$;
+create or replace function public.gone_files_done(p_ids bigint[]) returns void
+language sql security definer set search_path = public as $$
+  delete from public.gone_files where id = any(p_ids);
+$$;
+
+-- ---- the end of a group
+-- The rows, and a note of every file they had. The files are read before the rows go and
+-- removed only after. A report about anything in it keeps its own copy and its file, and a
+-- strike hangs off the report, so both outlive this.
+create or replace function public.end_group(gid bigint) returns void
+language plpgsql security definer set search_path = public as $$
+declare files jsonb; held text[];
+begin
+  select jsonb_agg(jsonb_build_object('store', f.store, 'path', f.path)) into files from (
+    select case when p.video_store = 'r2' then 'r2' else 'proof' end as store, x.path
+      from public.posts p cross join lateral (values (p.video_path),
+             (case when p.video_path ~* '\.(mp4|mov|webm|m4v)$' then p.video_path || '.jpg' end)) x(path)
+     where p.group_id = gid
+    union select 'proof', p.legacy_video_path from public.posts p where p.group_id = gid
+    union select 'r2', k from public.posts p cross join lateral public.extra_keys(p.extras) k where p.group_id = gid
+    union select 'avatars', g.avatar_path from public.groups g where g.id = gid and g.avatar_path like 'g/' || gid || '/%'
+    union select o.bucket_id, o.name from storage.objects o
+           where (o.bucket_id = 'proof' and o.name like gid || '/%') or (o.bucket_id = 'avatars' and o.name like 'g/' || gid || '/%')) f
+   where coalesce(f.path, '') <> '';
+  update public.profiles set shown_groups = array_remove(shown_groups, gid) where gid = any(shown_groups);
+  delete from public.groups where id = gid;
+  -- Asked once the posts are gone, so what is still held is held by a report.
+  held := array(select h from public.media_held(array(select f->>'path' from jsonb_array_elements(coalesce(files, '[]'::jsonb)) f)) h where h is not null);
+  insert into public.gone_files (store, path)
+    select f->>'store', f->>'path' from jsonb_array_elements(coalesce(files, '[]'::jsonb)) f
+     where not (f->>'path' = any(held)) and not (regexp_replace(f->>'path', '\.jpg$', '') = any(held))
+    on conflict do nothing;
+end $$;
+
+-- Whether anything in it is waiting on a moderator.
+create or replace function public.group_under_review(gid bigint) returns boolean
+language sql stable security definer set search_path = public as $$
+  select exists (select 1 from public.reports r where r.resolved_at is null and r.what in ('post', 'comment', 'message')
+    and (r.group_id = gid
+      or (r.what = 'post' and exists (select 1 from public.posts p where p.id = r.thing_id and p.group_id = gid))
+      or (r.what = 'comment' and exists (select 1 from public.comments c join public.posts p on p.id = c.post_id where c.id = r.thing_id and p.group_id = gid))
+      or (r.what = 'message' and exists (select 1 from public.messages m where m.id = r.thing_id and m.group_id = gid))));
+$$;
+
+-- Something the notify function should know that no row is left to say.
+create or replace function public.tell_notify(p_kind text, p_record jsonb) returns void
+language plpgsql security definer set search_path = public as $$
+declare secret text := coalesce((select value from private.config where key = 'hook_secret'), '');
+begin
+  if secret = '' then raise warning 'tell_notify: no hook_secret in private.config, so % is not being sent', p_kind; return; end if;
+  perform net.http_post(
+    url     := 'https://txvjakpeyfnzigtsvmja.supabase.co/functions/v1/notify',
+    headers := jsonb_build_object('Content-Type', 'application/json', 'x-hook-secret', secret),
+    body    := jsonb_build_object('kind', p_kind, 'record', p_record));
+end $$;
+
+-- Leaving. The next owner, or the end of the group, is settled in the same transaction.
+create or replace function public.leave_group(gid bigint) returns text
+language plpgsql security definer set search_path = public as $$
+declare me uuid := auth.uid(); g public.groups;
+begin
+  if me is null then raise exception 'not signed in'; end if;
+  select * into g from public.groups where id = gid for update;   -- two people leaving at once take turns
+  if g.id is null or not public.is_member(gid) then raise exception 'you are not in that group'; end if;
+  if not exists (select 1 from public.group_members where group_id = gid and user_id <> me) then
+    if public.group_under_review(gid) then
+      raise exception 'Something in this group is under review, so it can''t be deleted yet. Try again once that''s decided.' using errcode = 'P0001', hint = 'under_review';
+    end if;
+    perform public.end_group(gid);
+    perform public.tell_notify('group_ended', jsonb_build_object('people', '[]'::jsonb));
+    return 'deleted';
+  end if;
+  if g.created_by is null or g.created_by = me then perform public.hand_on_group(gid, me); end if;
+  delete from public.group_members where group_id = gid and user_id = me;
+  update public.profiles set shown_groups = array_remove(shown_groups, gid) where id = me and gid = any(shown_groups);
+  return 'left';
+end $$;
+-- The only way out from here on: a member deleting their own row would leave a group with
+-- nobody to answer for it. No version of the app ever did.
+drop policy if exists "leave a group" on public.group_members;
+
+create or replace function public.delete_group(gid bigint, p_name text) returns void
+language plpgsql security definer set search_path = public as $$
+declare me uuid := auth.uid(); g public.groups; them jsonb;
+begin
+  if me is null then raise exception 'not signed in'; end if;
+  select * into g from public.groups where id = gid for update;
+  if g.id is null or g.created_by is distinct from me then raise exception 'only the owner can delete a group'; end if;
+  if lower(regexp_replace(btrim(coalesce(p_name, '')), '\s+', ' ', 'g')) <> lower(regexp_replace(btrim(g.name), '\s+', ' ', 'g')) then
+    raise exception 'That isn''t the group''s name.' using errcode = 'P0001', hint = 'wrong_name';
+  end if;
+  if public.group_under_review(gid) then
+    raise exception 'Something in this group is under review, so it can''t be deleted yet. Try again once that''s decided.' using errcode = 'P0001', hint = 'under_review';
+  end if;
+  select coalesce(jsonb_agg(user_id), '[]'::jsonb) into them from public.group_members where group_id = gid and user_id <> me;
+  perform public.end_group(gid);
+  perform public.tell_notify('group_ended', jsonb_build_object('group_id', gid, 'name', g.name, 'by', me, 'people', them));
+end $$;
+
+-- Deleting an account is leaving every group: the ones with nobody else in them end, and
+-- the ones it owned go to whoever is next. Never refused, whatever is under review: the
+-- report keeps its copy.
+create or replace function public.delete_account() returns void
+language plpgsql security definer set search_path = public as $$
+declare uid uuid := auth.uid(); r record; ended boolean := false;
+begin
+  if uid is null then raise exception 'not signed in'; end if;
+  for r in select g.id, g.created_by from public.groups g
+            where g.created_by = uid or exists (select 1 from public.group_members m where m.group_id = g.id and m.user_id = uid)
+            order by g.id for update of g loop
+    if not exists (select 1 from public.group_members m where m.group_id = r.id and m.user_id <> uid) then
+      perform public.end_group(r.id); ended := true;
+    elsif r.created_by is null or r.created_by = uid then
+      perform public.hand_on_group(r.id, uid);
+    end if;
+  end loop;
+  begin update storage.objects set owner = null where owner = uid; exception when others then null; end;
+  begin update storage.objects set owner_id = null where owner_id = uid::text; exception when others then null; end;
+  delete from auth.users where id = uid;
+  if ended then perform public.tell_notify('group_ended', jsonb_build_object('people', '[]'::jsonb)); end if;
+end $$;
+
+-- A block also ends a request between the two.
+create or replace function public.block_cleanup() returns trigger
+language plpgsql security definer set search_path = public as $$
+begin
+  delete from public.friendships where a = least(new.by_user, new.user_id) and b = greatest(new.by_user, new.user_id);
+  delete from public.invites where (from_user = new.by_user and to_user = new.user_id)
+                               or (from_user = new.user_id and to_user = new.by_user);
+  delete from public.join_requests r using public.groups g
+   where g.id = r.group_id and r.status = 'open'
+     and ((r.user_id = new.by_user and g.created_by = new.user_id) or (r.user_id = new.user_id and g.created_by = new.by_user));
+  return new;
+end $$;
+
+do $$
+declare f record;
+  signed_in text[] := array['find_groups', 'groups_of_person', 'ask_to_join', 'cancel_join', 'join_requests_for_me',
+                            'answer_join', 'leave_group', 'delete_group', 'delete_account'];
+begin
+  for f in select p.oid::regprocedure as sig, p.proname from pg_proc p join pg_namespace n on n.oid = p.pronamespace
+            where n.nspname = 'public' and p.proname = any(signed_in || array['findable', 'blocked_between', 'can_find_group',
+              'group_card', 'finder', 'join_request_settled', 'group_owner_guard', 'hand_on_group', 'gone_files_due',
+              'gone_files_done', 'end_group', 'group_under_review', 'tell_notify', 'block_cleanup']) loop
+    execute format('revoke execute on function %s from public, anon, authenticated', f.sig);
+    execute format('grant execute on function %s to service_role', f.sig);
+    if f.proname = any(signed_in) then execute format('grant execute on function %s to authenticated', f.sig); end if;
+  end loop;
+end $$;

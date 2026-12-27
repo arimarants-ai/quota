@@ -69,7 +69,15 @@ You can, but on your own it's a diary with a camera. Quota is a group thing. Mak
 
 ### Can I leave a group?
 
-Yes, any time, from the group's settings. Your past posts stay in the group. The group's streak carries on without you.
+Yes, any time, from the group's settings. Your past posts stay in the group. The group's streak carries on without you. If you own the group, whoever has been in it longest takes over. If you are the last one in it, the group is deleted.
+
+### Can people find my group?
+
+Yes. Anyone with an account can search for a group by its name or by somebody in it, and see its picture, name, goal and how many people are in it. Nothing else. To get in, they ask, and the group's owner says yes or no.
+
+### Can I delete a group?
+
+If you own it, yes, from the group's settings. The group, its chat and everyone's proof in it are gone for good. Everybody keeps the badges they earned.
 
 ### What do I need to sign up?
 
@@ -81,7 +89,7 @@ Tap "Forgot password?" on the log in screen. We email you a code, and you choose
 
 ### How do friends find me?
 
-By your username. Or skip that and send them your group's invite link. Your email is never shown to anyone.
+By your username or your name. Or skip that and send them your group's invite link. Your email is never shown to anyone.
 
 ### Who makes Quota?
 
