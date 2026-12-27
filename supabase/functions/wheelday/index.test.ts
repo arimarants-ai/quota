@@ -179,5 +179,45 @@ try {
   given = false;
   r = await run({ kind: 'group_ended', record: { group_id: 1, name: 'Lock In', by: 'owner', people: [] } });
   ok(!pushes().length && r.body.files.removed === 2, '  with nobody else in it, only the files', r);
+
+  // ---- names (schema v76): who was named is the database's word, and one push each
+  let names: () => [number, unknown] = () => [200, []];
+  let asked: any[] = [], blocks: { by_user: string }[] = [];
+  const nameDb = (p: string, b: any): [number, unknown] => {
+    const k = p.split('?')[0];
+    if (k === 'rpc/take_mentions') { asked.push(b); return names(); }
+    if (k === 'blocks') return [200, blocks];
+    if (k === 'groups') return [200, [{ name: 'Lock In' }]];
+    if (k === 'profiles') return [200, [{ username: 'sam', display_name: 'Sam' }]];
+    if (k === 'posts') return [200, [{ user_id: 'poster', group_id: 1 }]];
+    if (k === 'comments') return [200, [{ user_id: 'asker' }]];
+    if (k === 'group_members') return [200, /user_id=eq\.(\w+)/.test(p) ? [{ user_id: RegExp.$1, muted: false }] : [{ user_id: 'poster' }, { user_id: 'mate' }, { user_id: 'foe' }]];
+    if (k === 'rpc/share_push_token') return [200, [shared]];
+    if (k === 'push_subscriptions') return [200, phones(p)];
+    return [200, []];
+  };
+  db = nameDb;
+  const urls = () => Object.fromEntries(calls.filter(c => c.url.startsWith('https://api.push')).map(c => [c.url.split('/').at(-1), JSON.stringify(c.body)]));
+  // 'quiet' muted the group: the database gives them back only because they were named themselves.
+  names = () => [200, [{ user_id: 'mate', fresh: true }, { user_id: 'quiet', fresh: true }]];
+  blocks = [{ by_user: 'foe' }];
+  await run({ kind: 'message', record: { id: 40, group_id: 1, user_id: 'sam', body: '@mate @quiet' } });
+  ok(titles()['phone-mate'] === 'Sam mentioned you' && titles()['phone-quiet'] === 'Sam mentioned you', 'a name in a chat is a mention, a muted group or not', titles());
+  ok(pushes().filter(p => p.to === 'phone-mate').length === 1 && 'phone-poster' in titles() && titles()['phone-poster'] !== 'Sam mentioned you', '  in place of the ordinary one, which everybody else still gets', pushes());
+  ok(!('phone-foe' in titles()), '  and nobody who blocked them hears at all', titles());
+  ok(/\?m=40#chat-g:1/.test(urls()['phone-mate']) && asked.at(-1).p_what === 'message' && asked.at(-1).p_id === 40, '  a tap goes to that very message', urls());
+  blocks = [];
+  names = () => [200, [{ user_id: 'poster', fresh: true }]];
+  await run({ kind: 'comment', record: { id: 50, post_id: 9, user_id: 'sam', body: '@poster' } });
+  ok(pushes().length === 1 && titles()['phone-poster'] === 'Sam mentioned you' && /#comment-50/.test(urls()['phone-poster']), 'named under your own post is one push, not two, and it opens the comment', pushes());
+  names = () => [200, [{ user_id: 'poster', fresh: false }, { user_id: 'mate', fresh: true }]];
+  await run({ kind: 'comment_edited', record: { id: 50, post_id: 9, user_id: 'sam', body: '@poster @mate' } });
+  ok(pushes().map(p => p.to).join() === 'phone-mate', 'an edit is only for whoever is newly named', pushes());
+  names = () => [200, [{ user_id: 'mate', fresh: false }]];
+  await run({ kind: 'message_edited', record: { id: 40, group_id: 1, user_id: 'sam', body: '@mate!' } });
+  ok(!pushes().length, '  and one that names nobody new is for nobody', pushes());
+  names = () => [404, { code: 'PGRST202', message: 'no such function' }];
+  await run({ kind: 'comment', record: { id: 51, post_id: 9, user_id: 'sam', body: '@poster' } });
+  ok(pushes().length === 1 && titles()['phone-poster'] !== 'Sam mentioned you', 'if the names cannot be read, the ordinary one still goes', pushes());
 } finally { rmSync(dir, { recursive: true, force: true }); }
 console.log(`\nPASS: ${n} checks, the functions that push, run as deployed`);

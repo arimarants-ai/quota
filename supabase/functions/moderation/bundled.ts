@@ -362,7 +362,7 @@ export const who = (p: Who) => p.display_name || p.username;
  * beside what a post says, and tested without Deno or a database. Who, never the words
  * of a comment: those are read in the app, under the post they belong to.
  */
-export function socialFor(kind: 'friend' | 'group' | 'comment' | 'reply' | 'like' | 'reaction' | 'story_like' | 'story_reaction' | 'comment_like' | 'message_reaction' | 'accepted_friend' | 'joined_group', name: string, extra?: string | null): Lines {
+export function socialFor(kind: 'friend' | 'group' | 'comment' | 'reply' | 'like' | 'reaction' | 'story_like' | 'story_reaction' | 'comment_like' | 'message_reaction' | 'accepted_friend' | 'joined_group' | 'mention', name: string, extra?: string | null): Lines {
   const reacted = (on: string) => ({
     title: `${extra ? `${extra} ` : ''}${name} reacted`,
     body: `${name} reacted ${extra ?? ''} to your ${on}`.replace(/ {2,}/g, ' '),
@@ -378,6 +378,7 @@ export function socialFor(kind: 'friend' | 'group' | 'comment' | 'reply' | 'like
     case 'story_reaction': return reacted('story');
     case 'message_reaction': return reacted('message');
     case 'comment_like': return { title: `👍 ${name} liked your comment`, body: "Looks like you're funny 😄" };
+    case 'mention': return { title: `${name} mentioned you`, body: extra ? `In ${extra}. Tap to see it` : 'Tap to see it' };
     case 'reply': return { title: `↩️ ${name} replied`, body: `${name} replied to your comment. Keep the convo going!` };
     default: return { title: `💬 ${name} commented`, body: `${name} commented on your proof. Tap to see what they said 👀` };
   }

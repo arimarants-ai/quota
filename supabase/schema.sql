@@ -7243,3 +7243,101 @@ revoke execute on function public.day_notices_now(timestamptz) from public, anon
 revoke execute on function public.held_posts() from public, anon;
 grant execute on function public.quota_owed(bigint, uuid, date), public.award_top(bigint, date, date), public.day_notices_now(timestamptz) to service_role;
 grant execute on function public.held_posts() to authenticated, service_role;
+
+-- ============================================================
+-- v76 (@mentions): safe to run on an existing project, and safe to run twice.
+--
+-- "@maya" in a comment or a group's chat names somebody, and "@everyone" names the group.
+-- Who was named is worked out here, from the words themselves and who is in the group, and
+-- never from anything a phone says. notify asks once per comment or message, and again when
+-- one is edited, and only the people new since the last time are pushed.
+-- ============================================================
+create table if not exists public.mentions (
+  id bigint generated always as identity primary key,
+  what text not null check (what in ('comment', 'message')),
+  thing_id bigint not null,
+  group_id bigint not null references public.groups on delete cascade,
+  by_user uuid not null references public.profiles on delete cascade,
+  -- Null is the @everyone itself, kept so it can be counted; a person is a row of their own.
+  user_id uuid references public.profiles on delete cascade,
+  created_at timestamptz not null default now()
+);
+create unique index if not exists mentions_once on public.mentions (what, thing_id, user_id) nulls not distinct;
+create index if not exists mentions_everyone on public.mentions (by_user, group_id, created_at) where user_id is null;
+create index if not exists mentions_user on public.mentions (user_id);
+create index if not exists mentions_group on public.mentions (group_id);
+-- No policies on purpose: nobody reads or writes this but the function below.
+alter table public.mentions enable row level security;
+revoke all on public.mentions from anon, authenticated;
+
+-- The names in a line, in small letters. An address is not a mention, and neither is a link
+-- to somebody's page somewhere else: what comes before the @ has to be the start of the line
+-- or something that is not part of a word, and what comes after the name has to end it.
+create or replace function public.names_in(body text) returns text[]
+language sql immutable set search_path = public as $$
+  select coalesce(array_agg(distinct m[1]), '{}')
+    from regexp_matches(lower(coalesce(body, '')), '(?:^|[^[:alnum:]_@/+])@([a-z0-9_]{3,20})(?![[:alnum:]_@]|\.[[:alnum:]])', 'g') m;
+$$;
+
+-- Everybody one comment or message names, who can see it, and whether that is news (`fresh`):
+-- somebody already told about this same line is not told again when it is edited.
+--   Blocked, either way round, is never named to the other.
+--   By name gets through a muted group. @everyone does not, and works three times a day for
+-- each person in each group, on that person's own clock; after that it is just a word.
+create or replace function public.take_mentions(p_what text, p_id bigint)
+returns table (user_id uuid, fresh boolean)
+language plpgsql security definer set search_path = public as $$
+#variable_conflict use_column
+declare by_whom uuid; gid bigint; line text; said text[]; everyone boolean := false; zone text; midnight timestamptz;
+begin
+  if p_what = 'comment' then
+    select c.user_id, p.group_id, c.body into by_whom, gid, line
+      from comments c join posts p on p.id = c.post_id
+     where c.id = p_id and c.removed_at is null and c.hidden_at is null and p.removed_at is null and p.hidden_at is null;
+  elsif p_what = 'message' then
+    select m.user_id, m.group_id, m.body into by_whom, gid, line
+      from messages m where m.id = p_id and m.group_id is not null and m.removed_at is null and m.hidden_at is null;
+  end if;
+  if gid is null then return; end if;
+  said := names_in(line);
+  if cardinality(said) = 0 then return; end if;
+  -- Two at once from one person cannot both be the third @everyone.
+  perform pg_advisory_xact_lock(hashtextextended('mentions:' || by_whom || ':' || gid, 0));
+  delete from mentions x where x.group_id = gid and x.created_at < now() - interval '7 days';
+
+  if 'everyone' = any (said) then
+    select z.name into zone from profiles p join pg_timezone_names z on z.name = p.tz where p.id = by_whom;
+    zone := coalesce(zone, 'UTC');
+    midnight := date_trunc('day', now() at time zone zone) at time zone zone;
+    everyone := exists (select 1 from mentions x where x.what = p_what and x.thing_id = p_id and x.user_id is null)
+      or (select count(*) from mentions x where x.by_user = by_whom and x.group_id = gid and x.user_id is null and x.created_at >= midnight) < 3;
+    if everyone then
+      insert into mentions (what, thing_id, group_id, by_user, user_id) values (p_what, p_id, gid, by_whom, null) on conflict do nothing;
+    end if;
+  end if;
+
+  return query
+  with named as (
+    select gm.user_id from group_members gm join profiles p on p.id = gm.user_id
+     where gm.group_id = gid and gm.user_id <> by_whom and not blocked_between(gm.user_id, by_whom)
+       and (p.username = any (said) or (everyone and not coalesce(gm.muted, false)))
+  ), added as (
+    insert into mentions (what, thing_id, group_id, by_user, user_id)
+    select p_what, p_id, gid, by_whom, n.user_id from named n
+    on conflict do nothing returning mentions.user_id
+  )
+  select n.user_id, exists (select 1 from added a where a.user_id = n.user_id) from named n;
+end $$;
+revoke all on function public.names_in(text) from public, anon, authenticated;
+revoke all on function public.take_mentions(text, bigint) from public, anon, authenticated;
+grant execute on function public.names_in(text), public.take_mentions(text, bigint) to service_role;
+
+-- An edit is only worth a call when the words changed and there is a name in them.
+drop trigger if exists comments_edited_notify on public.comments;
+create trigger comments_edited_notify after update of body on public.comments
+  for each row when (new.body is distinct from old.body and new.body like '%@%')
+  execute function public.notify_hook('comment_edited');
+drop trigger if exists messages_edited_notify on public.messages;
+create trigger messages_edited_notify after update of body on public.messages
+  for each row when (new.group_id is not null and new.body is distinct from old.body and new.body like '%@%')
+  execute function public.notify_hook('message_edited');

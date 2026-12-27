@@ -9446,6 +9446,76 @@ await withPage({ ...NO_WHEEL, samToday: true }, async page => {
   await page.locator('#party button:has-text("Back to feed")').click(); await page.waitForTimeout(200);
   check('  Back to feed is the feed', await page.locator('#party').isHidden() && await page.evaluate(() => S.tab === 'feed'));
 });
+// ---- names (v76)
+await withPage({ ...NO_WHEEL }, async page => {
+  await settle(page);
+  // Two more in the group, and one of them blocked.
+  await page.evaluate(() => {
+    for (const [id, u, n] of [['u7', 'jsmith', 'Justin'], ['u8', 'jules', 'Jules'], ['u9', 'jblock', 'Jay']]) S.profiles[id] = {id, username: u, display_name: n};
+    S.groups[0].members.push('u7', 'u8', 'u9'); S.blocked.add('u9'); openChat('g:1');
+  });
+  await page.waitForTimeout(500);
+  const box = page.locator('.csend [name=body]'), rows = () => page.locator('.mlist:not([hidden]) button').allInnerTexts().then(t => t.map(x => x.replace(/^[A-Z?]?\n+/, '').replace(/\s+/g, ' ')));
+  await box.click(); await page.keyboard.type('get in here @');
+  const all = await rows(), mine = await page.evaluate(() => me().username);
+  check('@ lists the group\'s people, with Everyone last', all.length >= 3 && /Everyone @everyone$/.test(all.at(-1)) && all.some(x => /Justin @jsmith/.test(x)), JSON.stringify(all));
+  check('  not you, and nobody blocked', !all.some(x => /@jblock/.test(x)) && !all.some(x => x.endsWith(`@${mine}`)), JSON.stringify(all));
+  await page.keyboard.type('j');
+  const js = await rows();
+  check('  filtered as you type, Everyone still there', js.length === 3 && /@jules/.test(js[0] + js[1]) && /@jsmith/.test(js[0] + js[1]) && /@everyone/.test(js[2]), JSON.stringify(js));
+  check('  over the box, in the same place on the screen, the first one lit', await page.evaluate(() => { const l = document.querySelector('.mlist').getBoundingClientRect(), f = document.querySelector('.csend').getBoundingClientRect();
+    return l.bottom <= f.top + 1 && l.height > 60 && document.querySelector('.mlist button.on') === document.querySelector('.mlist button'); }));
+  await page.locator('.mlist button[data-name=jsmith]').click();
+  check('  a tap puts the name in, and the box keeps the keyboard', await box.inputValue() === 'get in here @jsmith ' && await page.evaluate(() => document.activeElement.name === 'body') && !(await rows()).length, await box.inputValue());
+  await page.keyboard.type('and @e'); await page.keyboard.press('Tab');
+  check('  Tab takes the one lit', await box.inputValue() === 'get in here @jsmith and @everyone ', await box.inputValue());
+  await box.fill(''); await page.keyboard.type('mail me at sam@');
+  check('  an email address is not a mention', !(await rows()).length);
+  await box.fill(''); await page.keyboard.type('@zzz');
+  check('  and nobody by that name is no list', !(await rows()).length);
+  await box.fill('');
+  // How one looks once it is sent.
+  const say = await page.evaluate(() => { const g = S.groups[0], h = document.createElement('div');
+    h.innerHTML = named('hey @jsmith and @everyone, not @nobody99 or a@jsmith or <b>@jules</b>', g); document.querySelector('#app').append(h);
+    const m = [...h.querySelectorAll('.mt')], c = m[0] && getComputedStyle(m[0]);
+    const r = {names: m.map(x => x.textContent), weight: c && c.fontWeight, green: c && c.color, want: (() => { const i = document.createElement('i'); i.style.color = 'var(--mkt)'; h.append(i); return getComputedStyle(i).color; })(), html: h.innerHTML, bold: h.querySelectorAll('b:not(.mt)').length};
+    h.remove(); return r; });
+  check('a mention is bold and green, and only for somebody who is in the group', say.names.join() === '@jsmith,@everyone,@jules' && +say.weight >= 700 && say.green === say.want, JSON.stringify(say));
+  check('  and nothing typed is ever markup', /&lt;b&gt;/.test(say.html) && !say.bold, say.html);
+  await page.evaluate(() => { S.msgs.push({id: 9901, groupId: 1, a: null, b: null, userId: 'u7', body: 'over to you @jules', ts: Date.now(), replyTo: null}); render(); });
+  await page.waitForTimeout(300);
+  if (await page.locator('[data-msg="9901"] .mt').count()) {
+    await page.locator('[data-msg="9901"] .mt').click(); await page.waitForTimeout(300);
+    check('  a tap on one opens their profile, not the reactions', await page.evaluate(() => S.who === 'u8'), await page.evaluate(() => String(S.who)));
+  } else check('  a message with a name in it draws the name', false, await page.locator('.msgs').innerHTML());
+});
+await withPage({ ...NO_WHEEL }, async page => {
+  await settle(page);
+  await page.evaluate(() => { S.friends = ['u2']; openChat('u:u2'); }); await page.waitForTimeout(400);
+  const box = page.locator('.csend [name=body]');
+  await box.click(); await page.keyboard.type('hi @');
+  check('a private chat has no list: there is only the one other person', await page.locator('.mlist:not([hidden])').count() === 0 && await box.inputValue() === 'hi @');
+  await page.evaluate(() => { const g = S.groups[0]; g.name = '<img src=x onerror="self.__pwn=1">'; });
+  const b = await page.evaluate(() => { S.chat = null; const m = me(); S.msgs.push({id: 77, groupId: 1, a: null, b: null, userId: 'u2', body: 'x', ts: Date.now()}); return bannerFor({table: 'messages', ev: 'INSERT', row: {id: 77, group_id: 1, user_id: 'u2', body: `@${m.username} look`, created_at: new Date().toISOString()}}); });
+  check('the banner for one says so, goes to the line, and a group\'s name is never markup', b && /^mentioned you in &lt;img/.test(b.text) && b.msg === 77 && b.go === '#chat-g:1', JSON.stringify(b));
+  // A push about a line in a chat opens the chat on that line; one about a comment on a post
+  // the feed has not got to opens the post.
+  await page.evaluate(() => { self.jumped = 0; jumpToMsg = id => { self.jumped = id; }; toMsg = 77; goTarget('#chat-g:1'); });
+  await page.waitForTimeout(700);
+  check('a tap on the push opens that very message', await page.evaluate(() => S.chat === 'g:1' && self.jumped === 77));
+});
+await withPage({ ...NO_WHEEL }, async page => {
+  await settle(page);
+  await page.evaluate(() => { S.profiles.u7 = {id: 'u7', username: 'jsmith', display_name: 'Justin'}; S.groups[0].members.push('u7'); render(); });
+  const pid = await page.evaluate(() => { const p = S.posts.find(x => x.groupId === 1); openPost(p.id); return p.id; });
+  await page.waitForTimeout(500);
+  const ask = page.locator('#onewrap .cin [name=body]');
+  if (!await ask.isVisible()) { await page.evaluate(id => { S.openc && S.openc.add ? S.openc.add(id) : 0; document.querySelector('#onewrap [onclick*=omment]')?.click(); }, pid); await page.waitForTimeout(400); }
+  await ask.click(); await page.keyboard.type('nice @ju');
+  check('a comment has the same list', await page.locator('#onewrap .mlist:not([hidden]) button').count() === 2);
+  await page.keyboard.press('Escape');
+  check('  Escape puts it away and keeps the words', await page.locator('#onewrap .mlist:not([hidden])').count() === 0 && await ask.inputValue() === 'nice @ju');
+});
 // ---- decimals (v75)
 await withPage(NO_WHEEL, async page => {
   await settle(page);
