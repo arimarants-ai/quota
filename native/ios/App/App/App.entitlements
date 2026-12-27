@@ -13,6 +13,7 @@
 	<key>com.apple.developer.associated-domains</key>
 	<array>
 		<string>applinks:app.hitquota.app</string>
+		<string>webcredentials:app.hitquota.app</string>
 	</array>
 	<key>com.apple.security.application-groups</key>
 	<array>

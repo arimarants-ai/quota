@@ -1556,6 +1556,7 @@ main.chatting{padding:0;min-height:0;height:calc(100vh - var(--kb,0px));height:c
 /* The iPhone app's keyboard resizes nothing, so the page is given the keyboard's height
    at its foot: room to bring a low field up above it. Gone again when the keyboard goes. */
 :root.nkb body{padding-bottom:var(--kb,0px)}
+:root.nkb #one{padding-bottom:var(--kb,0px)}
 /* The way into a group's own chat, on the group screen. */
 .chatrow{display:flex;align-items:center;justify-content:center;gap:8px}
 .chatrow svg{width:19px;height:19px;fill:none;stroke:currentColor;stroke-width:1.9;stroke-linejoin:round}
@@ -1681,7 +1682,7 @@ main.chatting{padding:0;min-height:0;height:calc(100vh - var(--kb,0px));height:c
 .legal p,.legal li{color:var(--muted);font-weight:600;font-size:13.5px;line-height:1.55;margin:8px 0}
 .legal ul{margin:8px 0;padding:0 0 0 18px}
 .legal b{color:var(--text)}
-.legal a{color:var(--mkt)}
+.legal a,.sup a{color:var(--mkt)}
 .legal .stamp{font-size:11px;font-weight:800;letter-spacing:.1em;text-transform:uppercase;margin:0}
 .legallinks{text-align:center;margin-top:16px}
 .legallinks button{background:none;color:var(--muted);font-weight:800;font-size:10.5px;letter-spacing:.12em;text-transform:uppercase;padding:4px 7px}
@@ -1910,7 +1911,7 @@ dialog::backdrop{background:rgba(18,33,43,.5);backdrop-filter:blur(2px)}
 #ask .col button.go{background:var(--mk);color:var(--onmk)}
 #ask .col button.soft{background:var(--soft);color:var(--text)}
 #ask .col button.ghost{background:none;color:var(--muted);min-height:40px}
-#ask .col button.bad{background:#d1344f;color:#fff}
+#ask .col button.bad,#dlg button.primary.danger{background:#d1344f;color:#fff}
 @keyframes askin{from{opacity:0;transform:scale(.94)}}
 /* The strip under the clock and battery. Whatever scrolls up under it is frosted, so the
    time never sits on top of a photo or a line of text. Over the page, under every sheet. */
@@ -2415,7 +2416,7 @@ if (typeof supabase === 'undefined') {
 // Kept in step with VERSION in sw.js, and checked by test/static.test.mjs. It is what
 // answers "which build is this phone actually running", which is the first thing worth
 // knowing about a fault that only happens on somebody's own device.
-const BUILD = 'quota-v214';
+const BUILD = 'quota-v215';
 const SUPABASE_URL = 'https://txvjakpeyfnzigtsvmja.supabase.co';
 const SUPABASE_KEY = 'eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBhYmFzZSIsInJlZiI6InR4dmpha3BleWZuemlndHN2bWphIiwicm9sZSI6ImFub24iLCJpYXQiOjE3ODgyOTgzMDgsImV4cCI6MjEwMzg3NDMwOH0.W5YleWkxqjWFN-V9THtpO7Jcwy6LalqIYyAblXjkb9c';
 // Max video size. 50 MB is the hard cap on Supabase's free plan (verified: 50 MB uploads, 51 MB rejected).
@@ -5679,7 +5680,7 @@ function groupCard(g) {
     ${g.quotas.map(qq => { const d = doneIn(g, m.id, qq.metric), ok = d >= qq.target; return `<div class="q"><div class="t">${esc(qq.metric)}${isTotal(g) ? ` ${esc(thisUnit(g))}` : ''}<span>${d} / ${qq.target}</span></div><div class="tr"><i class="${ok ? 'done' : ''}" style="--w:${Math.min(100, d / qq.target * 100)}%"></i></div></div>`; }).join('')}
     <div class="ppl">${g.members.map(id => av(user(id), isIn(id) ? '' : 'todo')).join('')}<span class="muted">${
       !onDay(g) ? `rest day · ${esc(restText(g))}`
-      : doneIds.length ? `${names(doneIds)} ${doneIds.length === 1 && doneIds[0] !== m.id ? 'is' : 'are'} done${when}` : `nobody is done${when || ' yet'}`}</span></div></div>`;
+      : doneIds.length ? doneIds.length === 1 && doneIds[0] === m.id ? `you're done${when}` : `${names(doneIds)} ${doneIds.length === 1 && doneIds[0] !== m.id ? 'is' : 'are'} done${when}` : `nobody is done${when || ' yet'}`}</span></div></div>`;
 }
 function groupsView() {
   const mine = myGroups(), invites = S.invites.filter(i => i.type === 'group' && i.to === me().id && S.groups.some(g => g.id === i.groupId));
@@ -6117,13 +6118,12 @@ function statsView() {
     <div class="big"><b class="num">${cur}</b><div>${headLabel(gs)}<small>${cur ? 'keep it going' : 'nothing going right now'}</small></div></div></div>
   <div class="twoup">
     <div class="card"><b class="num big2">${bst}</b><span>longest ever</span></div>
-    <div class="card"><b class="num big2">${mine.size}</b><span>days this month</span></div>
+    <div class="card"><b class="num big2">${mine.size}</b><span>${mine.size === 1 ? 'day' : 'days'} this month</span></div>
   </div>
   <h3>The last thirty days</h3>
   <div class="heat">${cells.join('')}</div>
   <div class="hlegend">${FILL_WORD.map((w, i) => `<span><i class="s${i}"></i>${w}</span>`).join('')}</div>
-  <p class="muted hline">${full} full ${full === 1 ? 'day' : 'days'} of the last 30</p>
-  <div class="card soft"><b>This screen is yours alone</b><p class="muted">No ranking and nobody else's numbers. The leaderboard lives on the group screen; this is only about how you are doing.</p></div>`;
+  <p class="muted hline">${full} full ${full === 1 ? 'day' : 'days'} of the last 30</p>`;
 }
 
 // How much of a day's goal got done, 0 to 1, across every group that needed something from
@@ -7647,7 +7647,7 @@ function chatsView() {
     ${people.length ? `<h3>People</h3>${people.map(row).join('')}` : ''}
     ${!groups.length && !people.length ? `<div class="card empty"><b>No chats yet</b>
       <p class="muted">Every group you are in has one. Friends gets you a private one.</p></div>` : ''}
-    ${people.length ? '' : `<p class="muted pad">To start a private one, open somebody from Friends.</p>`}`;
+    ${people.length ? '' : `<p class="muted pad" style="padding-inline:18px">To start a private one, open somebody from Friends.</p>`}`;
 }
 
 // One conversation. Days are marked because a chat read a day later is otherwise a wall of
@@ -8269,8 +8269,7 @@ function flagDlg(postId) {
         <button class="teal grow primary">Submit flag</button>
       </div>
     </form>
-    <p class="muted fine">${esc(name(u))} is told straight away and does not get a vote. It closes three hours
-      before their own midnight, wherever they are, so there is still time to redo it.</p>`);
+    <p class="muted fine">${esc(name(u))} is told now and can't vote. Voting closes three hours before their midnight.</p>`);
 }
 // How much to take off: the whole post to start with, down to 1. A post of 0 or 1 has
 // nothing to split, so it is flagged whole and gets no stepper.
@@ -8576,8 +8575,7 @@ function friendsView() {
   <form class="row" style="margin-top:10px" onsubmit="event.preventDefault()"><input id="fq" name="q" value="${esc(S.fq || '')}"
     placeholder="Search by name or @username" autocapitalize="none" autocomplete="off" spellcheck="false"
     oninput="findPeople(this.value)"></form>
-  <div id="fsr">${peopleList()}</div>
-  <p class="muted" style="margin-top:8px">They'll see your request under Friends and can accept it.</p></div>
+  <div id="fsr">${peopleList()}</div></div>
   ${incoming.length ? `<h3>Requests</h3><div class="card list">` + incoming.map(i => person(i.from, `<button class="small primary" onclick="accept(${i.id})">Accept</button><button class="small" onclick="decline(${i.id})">Decline</button>`)).join('') + `</div>` : ''}
   <h3>Your friends</h3>${S.friends.length ? `<div class="card list">` + S.friends.map(id => person(id,
     (S.noChat ? '' : `<button class="ghost small msg" onclick="openChat('${uKey(id)}')" aria-label="Message ${esc(name(user(id)))}">
@@ -8716,9 +8714,7 @@ function settingsView() {
         : cardRefused === 'off' ? 'Turned off for Quota on this phone. Settings \u2192 Quota \u2192 Live Activities puts it back.'
         : "On. Counts down to midnight on your lock screen until you've posted.", sw(countdownOn()), 'toggleCountdown()') : ''}
     </div>
-    ${pushable ? `<div class="pushabout"><p class="muted">Notifications cover:</p>
-      <ul class="about">${PUSHABOUT.map(x => `<li>${esc(x)}</li>`).join('')}</ul>
-      <p class="muted">And anything left on your stories.</p></div>` : ''}
+    ${pushable ? `<div class="pushabout"><p class="muted">Posts, comments, likes, stories, friend requests and new groups.</p></div>` : ''}
     <p class="sec">Help and safety</p>
     <div class="list">
       ${srow('help', 'Support', 'Help and FAQ', '<span class="go">\u203a</span>', 'supportDlg()')}
@@ -8746,7 +8742,7 @@ function settingsView() {
 // get into the app to ask.
 function supportDlg() {
   dlg(`<h2>Support</h2>
-    <p class="muted">Write to <a href="mailto:${CONTACT}">${CONTACT}</a> about anything: something broken, a question, an idea, or your data. One of the two people who make Quota answers, usually within a day.</p>
+    <p class="muted sup">Write to <a href="mailto:${CONTACT}">${CONTACT}</a> about anything: something broken, a question, an idea, or your data. One of the two people who make Quota answers, usually within a day.</p>
     <div class="menu">
       <button type="button" onclick="location.href='mailto:${CONTACT}?subject=Quota%20support'">Email support</button>
       <button type="button" onclick="openOut('${SITE}/faq')">FAQ</button>
@@ -9066,7 +9062,7 @@ function deleteAccountDlg() {
       <label>Type <b>delete</b> to confirm</label>
       <input name="sure" type="text" data-raw required autocomplete="off" autocapitalize="none" spellcheck="false"
         pattern="\\s*[Dd][Ee][Ll][Ee][Tt][Ee]\\s*" title="Type the word delete">
-      <div class="row" style="margin-top:18px"><button type="button" onclick="dlg()">Cancel</button><button class="primary grow">Delete everything</button></div></form>`);
+      <div class="row" style="margin-top:18px"><button type="button" onclick="dlg()">Cancel</button><button class="primary danger grow">Delete everything</button></div></form>`);
 }
 async function deleteAccount(f) {
   const uid = me().id;
@@ -9287,7 +9283,7 @@ function welcomeView() {
       <p>Post proof before midnight, ${inv.forfeit ? 'or owe the crew the forfeit' : 'every day'}. Make an account and you're in the crew${inv.inviter ? ` and friends with ${esc(inv.inviter)}` : ''}, nothing to accept.</p>`
     : `<h1>Pick a daily goal with your crew.</h1><p>Post proof before midnight, or owe them the forfeit.</p>`}</div>
     <div class="ways">${storeHandoff() ? `<button class="primary" onclick="toAppStore()">Get the Quota app</button>` : ''}${oauthButtons()}
-    <button class="${storeHandoff() ? 'alt' : 'primary'}" onclick="S.auth='signup';render();scrollTo(0,0)">${storeHandoff() ? 'Continue on the web' : 'Continue with email'}</button></div>
+    <button class="${storeHandoff() ? 'alt' : 'primary'}" onclick="S.auth='signup';render();scrollTo(0,0)">${storeHandoff() ? 'Continue on the web' : 'Create an account'}</button></div>
     <div class="switch">Have an account? <button onclick="S.auth='login';render();scrollTo(0,0)">Log in</button></div>
     ${inv && !isStandalone() && !storeHandoff() ? `<p class="invnext">${appStoreNext() ? 'Then download the app. Your group will be waiting.' : 'Then add Quota to your home screen.'}</p>` : ''}
     ${finePrint()}</div>`;
@@ -9878,7 +9874,24 @@ function authView(mode) {
 // screen would be confirmed in a browser they were not using and still stuck in the app.
 // The email box is here too, for arriving from a log in with a username, when the address
 // behind it is not something this page gets to know.
-const CODE = `<label>Code</label><input name="code" type="text" data-raw required inputmode="numeric" autocomplete="one-time-code" pattern="[0-9]{6,10}" title="The number in the email" placeholder="123456">`;
+const CODE = `<label>Code</label><input name="code" type="text" data-raw required inputmode="numeric" autocomplete="one-time-code" pattern="[0-9]{6,10}" title="The number in the email" placeholder="123456" oninput="codeTyped(this)">`;
+// Supabase sends six (Email OTP length, supabase/email/README.md). The moment all six are in,
+// typed, pasted or filled in by the phone, the form goes by itself. Once: a phone filling a
+// box in says so more than one time, so the button being off already, or the same six digits
+// having been tried, means leave it alone. A box with more to fill in after the code (a new
+// password) is taken to the next of them instead.
+const CODE_LEN = 6;
+function codeTyped(i) {
+  const digits = i.value.replace(/\D/g, '');
+  if (digits !== i.value) i.value = digits;
+  const f = i.form, go = f && f.querySelector('button.primary');
+  if (digits.length !== CODE_LEN) { if (digits.length < CODE_LEN) i.dataset.tried = ''; return; }
+  if (!go || go.disabled || i.dataset.tried === digits) return;
+  const next = [...f.elements].find(x => x !== i && x.willValidate && !x.checkValidity());
+  if (next) return next.focus();
+  i.dataset.tried = digits;
+  f.requestSubmit ? f.requestSubmit(go) : go.click();
+}
 function verifyView() {
   return `<div class="auth">${authTop(`S.auth='login';render()`)}
     <h2>Check your email</h2>
@@ -15256,6 +15269,13 @@ async function addComment(f, postId) {
   render();
   throw no;
 }
+// The keyboard to a comment's box. In the iPhone app clearKeys() moves it, by what the keyboard
+// covers and no more; anywhere else the browser does its own moving and this only helps it.
+function toComment(box) {
+  const ours = document.documentElement.classList.contains('nkb');
+  box.focus({preventScroll: ours});
+  if (!ours) box.closest('.cmts').scrollIntoView({block: 'nearest', behavior: 'smooth'});
+}
 // Starts a reply: the box under that post says who it is to, and has the keyboard.
 function replyComment(postId, id) {
   closeTrays();
@@ -15263,7 +15283,7 @@ function replyComment(postId, id) {
   render();
   const box = document.querySelector(`#onewrap .post[data-post="${postId}"] .cin [name=body]`)
     || document.querySelector(`#app .post[data-post="${postId}"] .cin [name=body]`);
-  if (box) { box.focus(); box.closest('.cmts').scrollIntoView({block: 'nearest', behavior: 'smooth'}); }
+  if (box) { toComment(box); }
 }
 // Held: what can be done with a comment. Yours can be deleted from here; there is no X.
 function commentMenu(el) {
@@ -15313,9 +15333,8 @@ function startEdit(what, id) {
     ? (document.querySelector(`#onewrap .post[data-post="${x.postId}"] .cin [name=body]`) || document.querySelector(`#app .post[data-post="${x.postId}"] .cin [name=body]`))
     : $('#app .csend [name=body]');
   if (!box) return;
-  box.value = x.body; box.focus();
+  box.value = x.body; what === 'comment' ? toComment(box) : box.focus();
   try { box.setSelectionRange(x.body.length, x.body.length); } catch (e) {}
-  if (what === 'comment') box.closest('.cmts').scrollIntoView({block: 'nearest', behavior: 'smooth'});
 }
 function stopEdit() {
   const box = S.cedit ? document.querySelector('.cmts .cin [name=body]') : S.medit ? $('#app .csend [name=body]') : null;
@@ -15831,6 +15850,23 @@ const typing = () => {
 // that is all the page needs: the chat column ends above it, sheets climb over it, and a
 // field it would cover is brought up into view. The browser keeps the visualViewport way.
 let NKB = 0;
+// Moves whatever the box being typed into scrolls in by exactly what the keyboard covers of
+// it, and nothing if it covers none. A comment is the box and its Send button together.
+function clearKeys() {
+  const el = document.activeElement;
+  if (!NKB || !typing() || !el.getBoundingClientRect) return;
+  const r = (el.closest('.cin') || el).getBoundingClientRect(), over = Math.ceil(r.bottom - (innerHeight - NKB - 8));
+  let by = over > 0 ? over : r.bottom < 0 ? Math.floor(r.top) - 80 : 0;      // or it is off the top altogether
+  if (!by) return;
+  for (let box = el.parentElement; box && box !== document.body; box = box.parentElement) {
+    if (box.scrollHeight <= box.clientHeight || !/auto|scroll/.test(getComputedStyle(box).overflowY)) continue;
+    const was = box.scrollTop;
+    box.scrollTop += by; by -= box.scrollTop - was;
+    if (Math.abs(by) < 1) return;
+    if (getComputedStyle(box).position === 'fixed') return;       // the page is behind this, not under it
+  }
+  scrollBy(0, by);
+}
 function fitBar() {
   const vv = self.visualViewport, root = document.documentElement;
   const keys = typing() || NKB > 0;
@@ -15862,13 +15898,10 @@ if (NATIVE && Capacitor.getPlatform() === 'ios' && plug('Keyboard')) {
   document.documentElement.classList.add('nkb');
   addEventListener('keyboardWillShow', e => { NKB = Math.round(e.keyboardHeight || 0); fitBar(); });
   addEventListener('keyboardWillHide', () => { NKB = 0; fitBar(); });
-  // A field the keyboard has landed on is moved up to just above it, inside whatever scrolls.
-  addEventListener('keyboardDidShow', () => {
-    const el = document.activeElement;
-    if (!typing() || !el.getBoundingClientRect) return;
-    const r = el.getBoundingClientRect();
-    if (r.bottom > innerHeight - NKB - 12 || r.top < 0) el.scrollIntoView({block: 'center'});
-  });
+  // A field the keyboard has landed on is moved up until it clears it, and no further.
+  addEventListener('keyboardDidShow', clearKeys);
+  // From one field to the next the keyboard stays up and says nothing.
+  addEventListener('focusin', () => { if (NKB) requestAnimationFrame(clearKeys); });
 }
 
 // A notification is worth tapping only if it arrives somewhere. The service worker sends

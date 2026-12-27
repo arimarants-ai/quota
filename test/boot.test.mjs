@@ -2760,14 +2760,22 @@ await withPage({ session: null }, async page => {
   // A wrong code is refused and leaves them where they are.
   await page.evaluate(() => { self.__MODE.otpError = 'Token has expired or is invalid'; self.__alerts = []; });
   await page.locator('#app input[name=code]').fill('000000');
-  await page.locator('#app form button.primary').click();
   await page.waitForTimeout(400);
   check('  a wrong code says so and stays on the screen', await page.evaluate(() => S.auth) === 'verify'
     && /wrong or has expired/i.test((await page.evaluate(() => self.__alerts)).join(' ')));
 
+  // The same wrong code is not sent again on its own, however often the box says it changed.
+  await page.evaluate(() => { self.__otps = []; const i = document.querySelector('#app input[name=code]'); i.dispatchEvent(new Event('input', {bubbles: true})); });
+  await page.waitForTimeout(200);
+  check('    and is not tried a second time by itself', await page.evaluate(() => self.__otps.length) === 0);
   await page.evaluate(() => { self.__MODE.otpError = null; self.__otps = []; });
-  await page.locator('#app input[name=code]').fill('123456');
-  await page.locator('#app form button.primary').click();
+  // Typed: nothing goes until the sixth digit, and then it goes with no button pressed, once,
+  // even though a phone filling a box in can say so twice.
+  await page.locator('#app input[name=code]').fill('');
+  await page.locator('#app input[name=code]').pressSequentially('12345');
+  check('  five digits wait for the sixth', await page.evaluate(() => self.__otps.length) === 0);
+  await page.evaluate(() => { const i = document.querySelector('#app input[name=code]'); i.value = '123 456';
+    for (let n = 0; n < 3; n++) i.dispatchEvent(new Event('input', {bubbles: true})); });
   await page.waitForTimeout(700);
   const otp = await page.evaluate(() => self.__otps);
   check('  the right code is checked against the address', otp.length === 1 && otp[0].email === 'new@example.com'
@@ -3228,12 +3236,12 @@ for (const [label, ua, want] of [['an iPhone', IPHONE_UA, ''], ['a Samsung', SAM
 await withPage({ session: null }, async page => {
   await settle(page);
   check('nothing switched on in Supabase means no Apple or Google buttons',
-    await page.locator('#app .oauth').count() === 0 && /continue with email/i.test(await page.innerText('#app')));
+    await page.locator('#app .oauth').count() === 0 && /create an account/i.test(await page.innerText('#app')));
 });
 await withPage({ session: null, providers: { google: true } }, async page => {
   await settle(page);
   check('Google on in Supabase is still no Google button in a browser', await page.locator('#app .oauth').count() === 0);
-  check('  and email is the way in', await page.locator('#app button.primary:has-text("Continue with email")').count() === 1);
+  check('  and email is the way in', await page.locator('#app button.primary:has-text("Create an account")').count() === 1);
   // oauth() itself still works, for when WEB_OAUTH is turned back on.
   await page.evaluate(() => oauth('google'));
   await page.waitForTimeout(200);
@@ -3330,7 +3338,7 @@ await withNative({ session: null, providers: { apple: true, google: true } }, as
   const shown = await page.evaluate(() => [...document.querySelectorAll('#app .oauth')].map(b => b.classList[1]).join());
   check(`inside the Android app: ${WEB_ID_SET ? 'Google alone, never Apple' : 'no Apple or Google while GOOGLE_WEB_CLIENT_ID is a placeholder'}`,
     shown === (WEB_ID_SET ? 'google' : ''), shown);
-  check('  and email is still the way in', await page.locator('#app button:has-text("Continue with email")').count() === 1);
+  check('  and email is still the way in', await page.locator('#app button:has-text("Create an account")').count() === 1);
 }, 'android');
 await withNative({ session: null, providers: { google: true } }, async page => {
   await page.evaluate(() => setPending('abc123XYZ789'));
@@ -3371,8 +3379,8 @@ await withPage({ session: null }, async page => {
     sent.length === 1 && sent[0].email === 'ari@example.com' && sent[0].options.shouldCreateUser === false, JSON.stringify(sent));
   check('  then asks for the code', await page.locator('#app input[name=code]').count() === 1);
   await page.locator('#app input[name=code]').fill('123456');
-  await page.locator('#app form button.primary').click();
   await page.waitForTimeout(700);
+  check('  which goes as soon as it is all in, once', (await page.evaluate(() => self.__otps)).length === 1);
   const otp = (await page.evaluate(() => self.__otps)).at(-1);
   check('  which logs in', otp && otp.type === 'email' && otp.email === 'ari@example.com' && otp.token === '123456'
     && await page.evaluate(() => !!S.me), JSON.stringify(otp));
@@ -3508,7 +3516,6 @@ await withPage({ session: { user: { id: 'u1' } }, email: 'ari@users.quota.local'
   check('    and the screen takes it', await page.locator('#app input[name=code]').count() === 1
     && /ari@example\.com/.test(await page.innerText('#app')));
   await page.locator('#app input[name=code]').fill('111222');
-  await page.locator('#app form button.primary').click();
   await page.waitForTimeout(500);
   const otp = await page.evaluate(() => self.__otps);
   check('  the code is checked as a change of address', otp.length === 1 && otp[0].type === 'email_change'
@@ -4173,7 +4180,7 @@ await withPage(NO_WHEEL, async page => {
   check('    and says the group decides', /group decides/i.test(await page.locator('#dlg').innerText()),
     await page.locator('#dlg').innerText());
   check('    and that the person it is about does not get a vote',
-    /does not get a vote/i.test(await page.locator('#dlg').innerText()));
+    /can't vote/i.test(await page.locator('#dlg').innerText()));
 
   // Cancel has to actually cancel. A half-written flag that goes up anyway is the worst
   // possible failure for a feature whose whole job is being fair.
@@ -6457,7 +6464,7 @@ await withPage(SIGNED_IN, async page => {
     await row.locator('.sw.on').count() === 1 && /disablePush/.test(await row.getAttribute('onclick') || ''));
   const txt = await page.locator('#app .pushabout').innerText();
   check('  saying what it covers rather than just "on"',
-    /friend request/i.test(txt) && /comment on your proof/i.test(txt) && /like on your proof/i.test(txt), txt);
+    /friend request/i.test(txt) && /comments, likes/i.test(txt) && !/\n/.test(txt.trim()), txt);
 
   await page.evaluate(() => { S.push = 'off'; render(); });
   await page.waitForTimeout(200);
@@ -6693,7 +6700,7 @@ await withPage({ wheel: false, initScript: IPHONE }, async page => {
   const html = await page.innerHTML('#app');
   check('with APP_STORE_URL empty an invite in Safari on an iPhone looks as it always did',
     await page.evaluate(() => APP_STORE_URL === '' && isIOS() && !storeHandoff())
-    && /Sam invited you to Mornings/.test(html) && /Continue with email/.test(html) && !/Get the Quota app|Continue on the web|App Store/.test(html), html.slice(0, 400));
+    && /Sam invited you to Mornings/.test(html) && /Create an account/.test(html) && !/Get the Quota app|Continue on the web|App Store/.test(html), html.slice(0, 400));
   check('  and after joining it is the home screen steps, not the App Store',
     await page.evaluate(() => !/App Store/.test(installView({gid: 'x', inviter: 'Sam'})) && /Add to Home Screen/.test(installView({gid: 'x', inviter: 'Sam'}))));
 });
@@ -6709,7 +6716,7 @@ await withPage({ wheel: false, initScript: IPHONE + `navigator.clipboard.writeTe
   const html = await page.innerHTML('#app');
   check('APP_STORE_URL is the real listing', await page.evaluate(() => APP_STORE_URL) === 'https://apps.apple.com/app/id6845657208');
   check('with CLIP_HANDOFF off the invite has one way in, by email, and no App Store button yet',
-    await page.evaluate(() => !CLIP_HANDOFF && !storeHandoff()) && /class="primary"[^>]*>Continue with email/.test(html)
+    await page.evaluate(() => !CLIP_HANDOFF && !storeHandoff()) && /class="primary"[^>]*>Create an account/.test(html)
     && (html.match(/class="primary"/g) || []).length === 1
     && !/Get the Quota app|Continue on the web|class="oauth/.test(html), html.slice(0, 600));
   check('  and says the app comes next, without repeating a button', /Then download the app\. Your group will be waiting\./.test(html)
@@ -7219,7 +7226,7 @@ await withPage({ wheel: false }, async page => {
   await page.evaluate(() => { demoOpen(demoPosts(0)[0].id); DV.mode = 'done'; demoShow(); });
   await page.locator('#dview button:has-text("Save it and start your crew")').click();
   await page.waitForTimeout(300);
-  check('  and Save it goes to the ways to sign up', /Continue with email/.test(await page.innerText('#app')));
+  check('  and Save it goes to the ways to sign up', /Create an account/.test(await page.innerText('#app')));
   await page.locator('#app .welcome .aback').click();
   await page.waitForTimeout(300);
   check('nothing in the example or the practice asked Supabase for anything', asked.length === 0 && (await page.evaluate(() => self.__sbCalls)).length === 0,
@@ -7227,7 +7234,7 @@ await withPage({ wheel: false }, async page => {
   await page.locator('#app .demo .dfoot button:has-text("Start your crew")').click();
   await page.waitForTimeout(300);
   const ways = await page.innerText('#app');
-  check('Start your crew reaches the ways to sign up', /Continue with email/.test(ways) && /By continuing you agree/.test(ways) && await page.locator('#dview').isHidden(), ways.slice(0, 200));
+  check('Start your crew reaches the ways to sign up', /Create an account/.test(ways) && /By continuing you agree/.test(ways) && await page.locator('#dview').isHidden(), ways.slice(0, 200));
   await page.locator('#app .welcome .aback').click();
   await page.waitForTimeout(300);
   check('  with a way back to the example', await page.locator('#app .demo').count() === 1);
@@ -8069,6 +8076,53 @@ await withPage({ ...SIGNED_IN, deleteFails: true }, async (page, alerts) => {
     await page.evaluate(() => !!S.me) && alerts.some(a => /connection/i.test(a)) && !alerts.some(a => /network is down/.test(a)), alerts.join(' | '));
 });
 
+// ---- small fixes and wording (v215)
+await withPage(NO_WHEEL, async page => {
+  await page.setViewportSize({ width: 390, height: 844 });
+  await settle(page);
+  // A new password after the code: the code does not send a form that is not finished.
+  const reset = await page.evaluate(() => { const f = document.createElement('form'); let sent = 0; f.onsubmit = e => { e.preventDefault(); sent++; };
+    f.innerHTML = CODE + '<input name="password" required><button class="primary">Save</button>'; document.body.append(f);
+    f.code.value = '654321'; f.code.dispatchEvent(new Event('input', {bubbles: true}));
+    const on = document.activeElement === f.password; f.password.value = 'x'; const n = sent; f.remove(); return {on, n}; });
+  check('a code with a password still to choose goes to the password, not off', reset.on && reset.n === 0, JSON.stringify(reset));
+  await page.evaluate(() => go('friends')); await page.waitForTimeout(300);
+  check('Friends no longer explains what a request is', !/They'll see your request/.test(await page.innerText('#app')));
+  await page.evaluate(() => { S.msgs = []; openChats(); }); await page.waitForTimeout(400);
+  check('the hint under Chats has the page\'s margin', await page.evaluate(() => { const p = [...document.querySelectorAll('#app p')].find(x => /To start a private one/.test(x.textContent));
+    return getComputedStyle(p).paddingLeft === '18px' && getComputedStyle(p).paddingRight === '18px'; }));
+  await page.evaluate(() => { closeChat(); supportDlg(); }); await page.waitForTimeout(200);
+  check('the address in Support is the app\'s green', await page.evaluate(() => { const i = document.createElement('i'); i.style.color = 'var(--mkt)'; document.body.append(i);
+    const want = getComputedStyle(i).color; i.remove(); return getComputedStyle(document.querySelector('#dlg p a')).color === want; }));
+  await page.evaluate(() => { dlg(); }); await page.waitForTimeout(350);
+  await page.evaluate(() => deleteAccountDlg()); await page.waitForTimeout(150);
+  check('Delete everything is red, and still says everything that goes', await page.evaluate(() => getComputedStyle(document.querySelector('#dlg button.primary')).backgroundColor === 'rgb(209, 52, 79)'
+    && /every post and clip, your stories, comments, messages, likes and friends, and your place in every group/.test($('#dlg').textContent) && /cannot be undone/.test($('#dlg').textContent)));
+  const said = await page.evaluate(() => { dlg(); const m = me(); S.totals = [{g: 1, u: m.id, d: today(), m: 'pushups', n: 50}]; return [statsView(), groupsView ? groupsView() : '']; });
+  check('one day this month is a day, and the note about whose screen it is has gone', /<span>day this month<\/span>/.test(said[0]) && !/yours alone/.test(said[0]), said[0].slice(0, 300));
+  check('only you done is "you\'re done"', !/you are done/.test(said[1]) && /you're done/.test(said[1]), said[1].replace(/<[^>]+>/g, ' ').slice(0, 300));
+});
+
+// The iPhone's keyboard: it goes over the screen, and a comment box moves by what it covers.
+await withNative(NO_WHEEL, async page => {
+  await page.setViewportSize({ width: 390, height: 844 });
+  await settle(page);
+  const at = await page.evaluate(async () => {
+    const wait = n => new Promise(r => setTimeout(r, n)), H = 336, out = {}, kb = up => { const e = new Event(up ? 'keyboardWillShow' : 'keyboardWillHide'); e.keyboardHeight = H; dispatchEvent(e); if (up) dispatchEvent(new Event('keyboardDidShow')); };
+    const p = S.posts.find(x => !locked(x, me().id)); openPost(p.id); await wait(500);
+    const one = $('#one'), box = one.querySelector('.cin'), low = () => Math.round(box.getBoundingClientRect().bottom);
+    // Low on the screen: under where the keyboard will be.
+    one.scrollTop = 0; out.start = low();
+    box.querySelector('[name=body]').focus({preventScroll: true}); kb(true); await wait(60);
+    out.low = low(); out.edge = innerHeight - H; kb(false); await wait(60);
+    // High enough already: nothing moves at all.
+    one.style.paddingBottom = '900px'; one.scrollTop = 0; one.scrollTop = low() - 300; await wait(30);
+    const was = one.scrollTop; out.high = low(); kb(true); await wait(60); out.moved = one.scrollTop - was; kb(false);
+    return out; });
+  check('a comment box under the keyboard comes up to just clear it', at.start > at.edge && at.low <= at.edge - 6 && at.low >= at.edge - 12, JSON.stringify(at));
+  check('  and one already clear of it does not move', at.high < at.edge && at.moved === 0, JSON.stringify(at));
+});
+
 // A new version of the terms asks everyone to agree again; the one they agreed to does not.
 await withPage(SIGNED_IN, async page => {
   await settle(page);
@@ -8105,6 +8159,7 @@ async function withNative(mode, body, platform = 'ios', perm = {}) {
           ...(self.__MODE && 'ageStatus' in self.__MODE ? { checkAge: () => { N.quota.push({ fn: 'checkAge' });
             const a = self.__ages && self.__ages.length ? self.__ages.shift() : self.__MODE.ageStatus;
             return a === 'throw' ? Promise.reject(new Error('UNIMPLEMENTED')) : Promise.resolve({ status: a }); } } : {}) },
+        ...(pf === 'ios' ? { Keyboard: { setStyle: call('Keyboard', 'setStyle'), addListener: listen('Keyboard') } } : {}),
         Camera: { checkPermissions: call('Camera', 'checkPermissions', () => ({ camera: perm.camera || 'granted', photos: 'granted' })),
           getPhoto: call('Camera', 'getPhoto', () => { throw new Error('User denied access to photos'); }) },
         Clipboard: { read: call('Clipboard', 'read', () => { if (!self.__clip) throw new Error('There is no data on the clipboard'); return { value: self.__clip, type: 'text/plain' }; }),
