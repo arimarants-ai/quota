@@ -190,6 +190,16 @@ final class DualCamViewController: UIViewController, AVCaptureVideoDataOutputSam
         frontPreview.frame = CGRect(x: pw + 3, y: y, width: pw, height: ph)
         CATransaction.commit()
         divider.frame = CGRect(x: pw, y: y, width: 3, height: ph)
+        turn()
+    }
+    // Which way up the picture is. A phone held upright is all there was until screens as wide
+    // as an iPhone Duo's inside, which can be on its side whatever this screen asks for.
+    private func turn() {
+        guard let o = view.window?.windowScene?.interfaceOrientation, let v = AVCaptureVideoOrientation(rawValue: o.rawValue) else { return }
+        sessionQueue.async { [weak self] in
+            guard let self else { return }
+            for c in self.session.connections where c.isVideoOrientationSupported && c.videoOrientation != v { c.videoOrientation = v }
+        }
     }
     private let divider = UIView()
 
@@ -212,6 +222,7 @@ final class DualCamViewController: UIViewController, AVCaptureVideoDataOutputSam
             return fail("Both cameras couldn't be started.")
         }
         session.commitConfiguration()
+        DispatchQueue.main.async { [weak self] in self?.view.setNeedsLayout() }
         // Two cameras at once is something the phone can only just manage: if what was asked
         // for is more than it can carry, the answer is to say so and fall back, not to run
         // a session the system will cut off a few seconds in.

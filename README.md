@@ -30,7 +30,7 @@ Then open the Vercel URL on your phone, *Share → Add to Home Screen*, and it b
 
 ## Updating the database
 
-`schema.sql` is the base schema followed by numbered blocks, `v2` through `v76`, each
+`schema.sql` is the base schema followed by numbered blocks, `v2` through `v77`, each
 appended when the change that needed it landed. Running the whole file is step 2 above,
 and that is only for a project with nothing in it yet. On a project that already has
 data, run the blocks it has not seen, oldest first; every block is written to be safe
@@ -82,7 +82,9 @@ own asset catalog (`QuotaWidget/Assets.xcassets`) and in `res/drawable-nodpi` an
   left and one line at the bottom. Morning, nothing posted yet (`posted: false`): the line of
   the day. Partway, posted but not done: "50 pushups left today". From 8pm with today still
   owed: the time left, counting down. Done, and a rest day. Lock screen ones stay words only,
-  and the Live Activity and the last-call notification stay at 10:15pm.
+  and the Live Activity and the last-call notification stay at 10:15pm. On iOS 17.2 and later
+  the server starts the Live Activity itself (v77, `liveactivity`), so it comes up with Quota
+  shut; an older iPhone still has to have the app open after 10:15.
 - **Motivation**: one of fourteen pictures and its line a day, all fourteen in turn, with the
   streak under it. The day picks it the same way on the page (`lineOfDay`), on the iPhone and
   on Android: the local date's day number since 1 January 1970, mod 14.

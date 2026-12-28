@@ -7341,3 +7341,205 @@ drop trigger if exists messages_edited_notify on public.messages;
 create trigger messages_edited_notify after update of body on public.messages
   for each row when (new.group_id is not null and new.body is distinct from old.body and new.body like '%@%')
   execute function public.notify_hook('message_edited');
+
+-- ============================================================
+-- v77 (the night countdown without opening the app): safe to run on an existing project, and
+-- safe to run twice. Run it before the app that goes with it, and redeploy `liveactivity`
+-- BEFORE running it: an older one would send a 'start' row to Apple as an update.
+--
+-- From iOS 17.2 an app can be given a token that starts a card, not only one that changes a
+-- card already up. The app saves it here, one row a phone, and at 22:15 where the person is
+-- the server starts the card itself, under the rules the app has always gone by: something
+-- due today, nothing finished today, and the countdown switched on (off, there is no row).
+--
+-- Never two cards: a row is good for one start a day, and a card the app started itself uses
+-- up that day too (live_activity_mark). If both happen in the same second, the phone keeps
+-- one and ends the other (QuotaCountdown.swift).
+--
+-- The card this starts has a token of its own, which the phone hands back so the card can be
+-- made louder and taken away. The app may not be open then, so it cannot be signed in: it
+-- answers with a key this gave it, which can do that one thing for that one phone.
+-- An app from before this has no row, and nothing changes for it.
+-- ============================================================
+
+create table if not exists public.live_activity_starts (
+  phone text primary key check (length(phone) between 8 and 64),     -- made up by the app, on the phone
+  user_id uuid not null references public.profiles on delete cascade,
+  token text not null check (length(token) between 16 and 400),
+  tz text not null check (length(tz) <= 64),
+  key uuid not null default gen_random_uuid(),
+  endpoint text check (length(endpoint) <= 1000),
+  started_day date,                -- the last day a card went up on this phone, whoever put it there
+  state jsonb not null default '{}'::jsonb,                          -- what that card said
+  created_at timestamptz not null default now(),
+  updated_at timestamptz not null default now()
+);
+create index if not exists live_activity_starts_user on public.live_activity_starts (user_id);
+create unique index if not exists live_activity_starts_key on public.live_activity_starts (key);
+-- Nobody reads or writes it but the functions below.
+alter table public.live_activity_starts enable row level security;
+revoke all on table public.live_activity_starts from public, anon, authenticated;
+grant all on table public.live_activity_starts to service_role;
+
+-- Which phone a card is on. Empty for one from an older app.
+alter table public.live_activity_tokens add column if not exists phone text;
+
+-- The app's own: this phone may be sent a card. A phone is one person's at a time, so
+-- whoever had it before, or had this token, does not any more.
+create or replace function public.save_countdown_start(p_phone text, p_token text, p_tz text, p_endpoint text default null)
+returns uuid language plpgsql security definer set search_path = public as $$
+declare me uuid := auth.uid(); k uuid;
+begin
+  if me is null then raise exception 'not signed in' using errcode = '42501'; end if;
+  begin perform now() at time zone p_tz; exception when others then raise exception 'not a time zone' using errcode = '22023'; end;
+  delete from public.live_activity_starts s where s.token = p_token and s.phone <> p_phone;
+  if (select count(*) from public.live_activity_starts s where s.user_id = me and s.phone <> p_phone) >= 10 then
+    delete from public.live_activity_starts s where s.phone =
+      (select x.phone from public.live_activity_starts x where x.user_id = me and x.phone <> p_phone order by x.updated_at limit 1);
+  end if;
+  insert into public.live_activity_starts as s (phone, user_id, token, tz, endpoint) values (p_phone, me, p_token, p_tz, p_endpoint)
+  on conflict (phone) do update set token = excluded.token, tz = excluded.tz, endpoint = excluded.endpoint, updated_at = now(),
+    key = case when s.user_id = excluded.user_id then s.key else gen_random_uuid() end,
+    started_day = case when s.user_id = excluded.user_id then s.started_day end,
+    user_id = excluded.user_id
+  returning s.key into k;
+  return k;
+end $$;
+
+-- Switched off, or signed out. Whoever's it was: the phone says it, and only it knows its name.
+create or replace function public.drop_countdown_start(p_phone text) returns void
+language sql security definer set search_path = public as $$
+  delete from public.live_activity_starts where phone = p_phone and auth.uid() is not null;
+$$;
+
+-- The phone's own, with nobody signed in: the token of the card that was started on it, or
+-- its new start token. The key is the only thing asked for, and a wrong one says nothing.
+create or replace function public.countdown_card(p_key uuid, p_id text, p_token text, p_deadline double precision)
+returns boolean language plpgsql security definer set search_path = public as $$
+declare s public.live_activity_starts; mid timestamptz;
+begin
+  select * into s from public.live_activity_starts where key = p_key;
+  if s.phone is null or s.started_day is null then return false; end if;
+  mid := (s.started_day + 1)::timestamp at time zone s.tz;
+  -- Only the card this evening is for.
+  if p_deadline is null or abs(extract(epoch from mid) - p_deadline) > 1 or mid < now() then return false; end if;
+  insert into public.live_activity_tokens as t (activity_id, user_id, token, deadline, day, tz, state, endpoint, phone)
+    values (p_id, s.user_id, p_token, mid, s.started_day, s.tz, s.state, s.endpoint, s.phone)
+  on conflict (activity_id) do update set token = excluded.token, updated_at = now() where t.user_id = excluded.user_id;
+  return true;
+end $$;
+create or replace function public.countdown_start_token(p_key uuid, p_token text) returns boolean
+language plpgsql security definer set search_path = public as $$
+begin
+  update public.live_activity_starts set token = p_token, updated_at = now() where key = p_key;
+  return found;
+end $$;
+
+-- A card is up on this phone today, so none is started from here.
+create or replace function public.live_activity_mark() returns trigger
+language plpgsql security definer set search_path = public as $$
+begin
+  if new.phone is not null then
+    update public.live_activity_starts set started_day = new.day
+     where phone = new.phone and user_id = new.user_id and started_day is distinct from new.day;
+  end if;
+  return new;
+end $$;
+drop trigger if exists live_activity_mark on public.live_activity_tokens;
+create trigger live_activity_mark after insert or update of phone, day on public.live_activity_tokens
+  for each row execute function public.live_activity_mark();
+
+-- Whether today needs anything from somebody in a group: dueToday in index.html. A month or
+-- a year does on its last day, unless it was already made before it.
+create or replace function public.goal_due_today(p_group bigint, p_user uuid, p_day date) returns boolean
+language sql stable set search_path = public as $$
+  select case when g.schedule in ('monthly', 'yearly') then
+      p_day = public.period_end(g.schedule, p_day)
+      and exists (select 1 from jsonb_array_elements(coalesce(g.quotas, '[]'::jsonb)) q
+                   where public.done_between(g.id, p_user, q->>'metric', public.period_start(g.schedule, p_day), p_day - 1) < public.quota_target(q))
+    else public.goal_due(g.id, p_user, p_day) end
+    from public.groups g where g.id = p_group;
+$$;
+
+-- What the card says for somebody, or null if there is not to be one: todayForPhone.
+create or replace function public.countdown_says(p_user uuid, p_day date) returns jsonb
+language plpgsql stable set search_path = public as $$
+declare owing bigint[]; words text; who text[]; s date;
+begin
+  if public.goal_done(p_user, p_day) then return null; end if;
+  select array_agg(gm.group_id order by gm.group_id) into owing from public.group_members gm join public.groups g on g.id = gm.group_id
+   where gm.user_id = p_user and jsonb_array_length(coalesce(g.quotas, '[]'::jsonb)) > 0 and public.goal_due_today(gm.group_id, p_user, p_day);
+  if owing is null then return null; end if;
+  select case when g.schedule in ('monthly', 'yearly') then public.period_start(g.schedule, p_day) else p_day end into s
+    from public.groups g where g.id = owing[1];
+  select string_agg(x.owed || ' ' || x.metric, ' and ' order by x.n) into words
+    from (select q.n, q.v->>'metric' as metric,
+                 trim_scale(public.quota_target(q.v) - public.done_between(owing[1], p_user, q.v->>'metric', s, p_day)) as owed
+            from public.groups g cross join lateral jsonb_array_elements(g.quotas) with ordinality q(v, n) where g.id = owing[1]) x
+   where x.owed > 0;
+  if cardinality(owing) > 1 then words := words || ' and ' || (cardinality(owing) - 1) || ' more'; end if;
+  select array_agg(coalesce(nullif(p.display_name, ''), p.username) order by gm.user_id) into who
+    from public.groups g join public.group_members gm on gm.group_id = g.id join public.profiles p on p.id = gm.user_id
+   where g.id = owing[1] and gm.user_id <> p_user and not public.blocked_between(p_user, gm.user_id)
+     and not exists (select 1 from jsonb_array_elements(g.quotas) q
+                      where public.done_between(g.id, gm.user_id, q->>'metric', s, p_day) < public.quota_target(q));
+  return jsonb_build_object('streak', public.day_streak(p_user, p_day), 'unit', 'day', 'left', coalesce(left(words, 120), ''),
+    'crew', case cardinality(who) when 1 then who[1] || ' is done' when 2 then who[1] || ' and ' || who[2] || ' are done'
+                 else coalesce(left(array_to_string(who[1:cardinality(who) - 1], ', ') || ' and ' || who[cardinality(who)] || ' are done', 120), '') end);
+end $$;
+
+-- The phones it is time to start a card on, claimed as they are handed out: 22:15 to 23:55
+-- where each is, so a run that was missed is made up and nobody gets a card with nothing left.
+create or replace function public.countdown_starts_due(at timestamptz default now())
+returns table (phone text, token text, state jsonb, deadline timestamptz, day date)
+language plpgsql security definer set search_path = public as $$
+declare r record; says jsonb;
+begin
+  for r in
+    select s.phone as ph, s.user_id as uid, (at at time zone s.tz)::date as d, s.tz as z
+      from public.live_activity_starts s join public.profiles p on p.id = s.user_id and p.suspended_at is null
+     where (at at time zone s.tz)::time >= '22:15' and (at at time zone s.tz)::time < '23:55'
+       and s.started_day is distinct from (at at time zone s.tz)::date
+     for update of s skip locked
+  loop
+    says := public.countdown_says(r.uid, r.d);
+    continue when says is null;
+    return query
+      update public.live_activity_starts s set started_day = r.d, state = says
+       where s.phone = r.ph
+      returning s.phone, s.token, says, (r.d + 1)::timestamp at time zone r.z, r.d;
+  end loop;
+end $$;
+
+-- The same question as the cron job asks before it calls anything.
+create or replace function public.countdown_waiting(at timestamptz default now()) returns boolean
+language sql stable security definer set search_path = public as $$
+  select exists (select 1 from public.live_activity_tokens)
+      or exists (select 1 from public.live_activity_starts s
+                  where (at at time zone s.tz)::time >= '22:15' and (at at time zone s.tz)::time < '23:55'
+                    and s.started_day is distinct from (at at time zone s.tz)::date);
+$$;
+
+do $$
+declare f record;
+begin
+  for f in select p.oid::regprocedure as sig, p.proname from pg_proc p where p.pronamespace = 'public'::regnamespace
+            and p.proname in ('save_countdown_start', 'drop_countdown_start', 'countdown_card', 'countdown_start_token', 'live_activity_mark',
+                              'goal_due_today', 'countdown_says', 'countdown_starts_due', 'countdown_waiting') loop
+    execute format('revoke execute on function %s from public, anon, authenticated', f.sig);
+    execute format('grant execute on function %s to service_role', f.sig);
+    if f.proname in ('save_countdown_start', 'drop_countdown_start') then execute format('grant execute on function %s to authenticated', f.sig); end if;
+    if f.proname in ('countdown_card', 'countdown_start_token') then execute format('grant execute on function %s to anon, authenticated', f.sig); end if;
+  end loop;
+end $$;
+
+select cron.unschedule('live-activity-stages') where exists (select 1 from cron.job where jobname = 'live-activity-stages');
+select cron.schedule('live-activity-stages', '* * * * *', $cron$
+  select net.http_post(
+    url     := 'https://txvjakpeyfnzigtsvmja.supabase.co/functions/v1/liveactivity',
+    headers := jsonb_build_object('Content-Type', 'application/json',
+                                  'x-hook-secret', (select value from private.config where key = 'hook_secret')),
+    body    := '{}'::jsonb
+  ) where exists (select 1 from private.config where key = 'hook_secret' and value <> '')
+      and public.countdown_waiting();
+$cron$);

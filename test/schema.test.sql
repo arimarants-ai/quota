@@ -2858,3 +2858,89 @@ delete from private.config where key = 'hook_secret';
 delete from public.groups where id = 76001;
 delete from auth.users where id::text like '76000000-%';
 \echo PASS: who a line names is worked out here, once each, never past a block, and no more than three times for everyone
+
+-- ---- v77: the night countdown, started from here
+insert into auth.users (id, email) select ('77000000-0000-0000-0000-00000000000' || n)::uuid, 'v77-' || n || '@example.test' from generate_series(1, 4) n;
+insert into public.profiles (id, username, display_name, tz, created_at) select ('77000000-0000-0000-0000-00000000000' || n)::uuid, 'night' || n, 'Night ' || n, 'America/New_York', now() - interval '90 days' from generate_series(1, 4) n
+  on conflict (id) do update set username = excluded.username, display_name = excluded.display_name, tz = excluded.tz, created_at = excluded.created_at;
+select set_config('test.uid', '', false);
+insert into public.groups (id, name, quotas, schedule, created_by, created_at) overriding system value values
+  (77001, 'Every day', '[{"metric":"pushups","target":50},{"metric":"miles","target":4,"exact":3.25}]', 'daily', '77000000-0000-0000-0000-000000000001', now() - interval '80 days'),
+  (77002, 'Also daily', '[{"metric":"pages","target":10}]', 'daily', '77000000-0000-0000-0000-000000000001', now() - interval '80 days'),
+  (77003, 'Month', '[{"metric":"lb","target":10}]', 'monthly', '77000000-0000-0000-0000-000000000003', now() - interval '80 days');
+insert into public.group_members (group_id, user_id, joined_at) values
+  (77001, '77000000-0000-0000-0000-000000000001', now() - interval '80 days'), (77001, '77000000-0000-0000-0000-000000000002', now() - interval '80 days'),
+  (77002, '77000000-0000-0000-0000-000000000001', now() - interval '80 days'),
+  (77003, '77000000-0000-0000-0000-000000000003', now() - interval '80 days');
+do $$
+declare
+  one uuid := '77000000-0000-0000-0000-000000000001'; two uuid := '77000000-0000-0000-0000-000000000002'; three uuid := '77000000-0000-0000-0000-000000000003';
+  ny text := 'America/New_York'; d date := (now() at time zone 'America/New_York')::date;
+  t timestamptz := (d + time '22:15') at time zone 'America/New_York'; mid timestamptz := (d + 1)::timestamp at time zone 'America/New_York';
+  k uuid; k2 uuid; r record; n int; tok text := repeat('a', 64);
+begin
+  perform set_config('test.uid', one::text, true);
+  k := public.save_countdown_start('phone-one-1', tok, ny);
+  if public.save_countdown_start('phone-one-1', tok, ny) <> k then raise exception 'saving again changed the key'; end if;
+  begin perform public.save_countdown_start('phone-one-1', tok, 'Mars/Base'); raise exception 'a made-up time zone went in'; exception when invalid_parameter_value then null; end;
+
+  -- Not a minute early, and not with five minutes left.
+  if public.countdown_waiting(t - interval '1 minute') and not exists (select 1 from public.live_activity_tokens) then raise exception 'waiting before 22:15'; end if;
+  if exists (select 1 from public.countdown_starts_due(t - interval '1 minute')) or exists (select 1 from public.countdown_starts_due(mid - interval '4 minutes')) then raise exception 'started outside the hours'; end if;
+
+  -- At 22:15, with what is owed and who is done.
+  insert into public.posts (group_id, user_id, metric, amount, video_path, day) values
+    (77001, one, 'pushups', 20, 'x', d), (77001, two, 'pushups', 50, 'x', d), (77001, two, 'miles', 3.25, 'x', d);
+  if not public.countdown_waiting(t) then raise exception 'nothing waiting at 22:15'; end if;
+  select * into r from public.countdown_starts_due(t);
+  if r.phone is distinct from 'phone-one-1' or r.token <> tok or r.deadline <> mid or r.day <> d then raise exception 'started %', r; end if;
+  if r.state <> jsonb_build_object('streak', public.day_streak(one, d), 'unit', 'day', 'left', '30 pushups and 3.25 miles and 1 more', 'crew', 'Night 2 is done') then raise exception 'the card says %', r.state; end if;
+  -- Once.
+  if exists (select 1 from public.countdown_starts_due(t + interval '1 minute')) then raise exception 'two cards'; end if;
+
+  -- The phone hands the card's own token back, with nobody signed in.
+  perform set_config('test.uid', '', true);
+  if public.countdown_card(gen_random_uuid(), 'card-77-x', repeat('b', 64), extract(epoch from mid)) then raise exception 'any key will do'; end if;
+  if public.countdown_card(k, 'card-77-x', repeat('b', 64), extract(epoch from mid) + 86400) then raise exception 'a card for another day'; end if;
+  if mid > now() and not public.countdown_card(k, 'card-77-1', repeat('b', 64), extract(epoch from mid)) then raise exception 'the card was not taken'; end if;
+  select * into r from public.live_activity_tokens where activity_id = 'card-77-1';
+  if r.user_id <> one or r.day <> d or r.state->>'crew' <> 'Night 2 is done' or r.stage_sent <> 2 or r.phone <> 'phone-one-1' then raise exception 'the card was saved as %', r; end if;
+  if not public.countdown_start_token(k, repeat('c', 64)) then raise exception 'a new start token was refused'; end if;
+  if (select token from public.live_activity_starts where phone = 'phone-one-1') <> repeat('c', 64) then raise exception 'a new start token was lost'; end if;
+  delete from public.live_activity_tokens where user_id = one;
+
+  -- A card the app started itself uses the day up: swiped away, it does not come back.
+  update public.live_activity_starts set started_day = null where phone = 'phone-one-1';
+  insert into public.live_activity_tokens (activity_id, user_id, token, deadline, day, tz, phone) values ('card-77-2', one, repeat('d', 64), mid, d, ny, 'phone-one-1');
+  delete from public.live_activity_tokens where activity_id = 'card-77-2';
+  if exists (select 1 from public.countdown_starts_due(t)) then raise exception 'a card swiped away came back'; end if;
+
+  -- Something finished in any group, and there is no card at all.
+  update public.live_activity_starts set started_day = null where phone = 'phone-one-1';
+  insert into public.posts (group_id, user_id, metric, amount, video_path, day) values (77002, one, 'pages', 10, 'x', d);
+  if exists (select 1 from public.countdown_starts_due(t)) then raise exception 'a card for a day already done'; end if;
+
+  -- A month asks on its last day only.
+  if public.countdown_says(three, date '2026-11-29') is not null or public.countdown_says(three, date '2026-11-30')->>'left' <> '10 lb' then raise exception 'a month asks on the wrong day'; end if;
+  if public.countdown_says('77000000-0000-0000-0000-000000000004', d) is not null then raise exception 'a card for somebody with no group'; end if;
+
+  -- The next person to sign in on the phone has it, with a key of their own.
+  perform set_config('test.uid', two::text, true);
+  k2 := public.save_countdown_start('phone-one-1', repeat('c', 64), ny);
+  if k2 = k or (select user_id from public.live_activity_starts where phone = 'phone-one-1') <> two or public.countdown_start_token(k, repeat('e', 64)) then raise exception 'the phone still answers to whoever had it'; end if;
+  -- The app installed again: the same token under another name is the same phone.
+  perform public.save_countdown_start('phone-one-2', repeat('c', 64), ny);
+  if (select count(*) from public.live_activity_starts where token = repeat('c', 64)) <> 1 then raise exception 'one phone, two rows, two cards'; end if;
+  -- Switched off.
+  perform public.drop_countdown_start('phone-one-2');
+  if exists (select 1 from public.live_activity_starts where user_id = two) then raise exception 'switched off and still there'; end if;
+end $$;
+do $$ declare f text; begin
+  foreach f in array array['countdown_starts_due(timestamptz)', 'countdown_says(uuid,date)', 'goal_due_today(bigint,uuid,date)', 'countdown_waiting(timestamptz)'] loop
+    if has_function_privilege('authenticated', 'public.' || f, 'execute') or has_function_privilege('anon', 'public.' || f, 'execute') then raise exception '% is open', f; end if;
+  end loop;
+  if has_function_privilege('anon', 'public.save_countdown_start(text,text,text,text)', 'execute') or has_table_privilege('authenticated', 'public.live_activity_starts', 'select') then raise exception 'start tokens can be reached'; end if;
+end $$;
+delete from public.groups where id in (77001, 77002, 77003);
+delete from auth.users where id::text like '77000000-%';
+\echo PASS: the night card is started once a day per phone, at 22:15 where it is, and only when it would have been from the app
