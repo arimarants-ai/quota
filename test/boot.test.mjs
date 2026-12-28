@@ -3450,12 +3450,15 @@ await withPage(SIGNED_IN, async page => {
   const r = await page.evaluate(async () => {
     self.__realAsk = true;
     const d = document.getElementById('ask');
+    // Waited for by name: the second opens only once the first is quite gone, however long
+    // a busy machine takes over it.
+    const up = async t => { for (let i = 0; i < 200 && !(d.open && d.querySelector('p')?.textContent === t); i++) await new Promise(r => setTimeout(r, 25)); };
     const yes = ask('Delete this?', 'Delete');
-    await new Promise(r => setTimeout(r, 50));
+    await up('Delete this?');
     const shown = { open: d.open, text: d.querySelector('p').textContent, btns: [...d.querySelectorAll('button')].map(b => b.textContent) };
     d.querySelector('button.bad').click();
     const no = ask('Leave?', 'Leave');
-    await new Promise(r => setTimeout(r, 50));
+    await up('Leave?');
     d.querySelector('button:not(.bad)').click();
     return { shown, yes: await yes, no: await no };
   });
@@ -5331,8 +5334,9 @@ await withPage(SIGNED_IN, async page => {
     const arts = [...document.querySelectorAll('.bshelf .bdg')].map(el => el.innerHTML);
     return new Set(arts).size === arts.length;
   }));
+  // Your own open the Badges screen, where every one of them says what it is (v218).
   check('  and openable from there too', await page.evaluate(() =>
-    document.querySelector('.bshelf button').getAttribute('onclick').includes('badgeDlg')));
+    document.querySelector('.bshelf button').getAttribute('onclick').includes("openSub('badges')")));
   const grounds = async () => page.evaluate(() => [...document.querySelectorAll('.bshelf button, .pf .bchip')].map(b => getComputedStyle(b).backgroundColor));
   const pl = await grounds();
   await page.evaluate(() => { setTheme('dark'); render(); }); await page.waitForTimeout(200);
@@ -8109,8 +8113,8 @@ await withPage(NO_WHEEL, async page => {
   await page.evaluate(() => deleteAccountDlg()); await page.waitForTimeout(150);
   check('Delete everything is red, and still says everything that goes', await page.evaluate(() => getComputedStyle(document.querySelector('#dlg button.primary')).backgroundColor === 'rgb(209, 52, 79)'
     && /every post and clip, your stories, comments, messages, likes and friends, and your place in every group/.test($('#dlg').textContent) && /cannot be undone/.test($('#dlg').textContent)));
-  const said = await page.evaluate(() => { dlg(); const m = me(); S.totals = [{g: 1, u: m.id, d: today(), m: 'pushups', n: 50}]; return [statsView(), groupsView ? groupsView() : '']; });
-  check('one day this month is a day, and the note about whose screen it is has gone', /<span>day this month<\/span>/.test(said[0]) && !/yours alone/.test(said[0]), said[0].slice(0, 300));
+  const said = await page.evaluate(() => { dlg(); const m = me(); S.totals = [{g: 1, u: m.id, d: today(), m: 'pushups', n: 50}]; S.hist = [{id: 1, groupId: 1, userId: m.id, metric: 'pushups', amount: 50, day: today(), ts: 1}]; S.posts = []; return [statsView(), groupsView ? groupsView() : '']; });
+  check('one day posted is a day, and the note about whose screen it is has gone', /<span>day posted<\/span>/.test(said[0]) && !/yours alone/.test(said[0]), said[0].slice(0, 300));
   check('only you done is "you\'re done"', !/you are done/.test(said[1]) && /you're done/.test(said[1]), said[1].replace(/<[^>]+>/g, ' ').slice(0, 300));
 });
 
@@ -9364,6 +9368,83 @@ await withPage(NO_WHEEL, async (page, alerts) => {
   check('  a post built without the box is refused the same way, empty, negative or with a third decimal', n === 0
     && alerts.filter(a => /Say how many first/.test(a)).length === 1 && alerts.filter(a => /a number, 0 or more, like 3 or 3\.25/.test(a)).length === 3,
     alerts.join(' | '));
+});
+// ---- progress and rewards: Your numbers, Badges, and the goal-done screen
+const track = page => page.evaluate(() => {
+  try { localStorage.milestone = '100000'; } catch (e) {}
+  const g = S.groups[0]; g.created_at = '2025-01-01T00:00:00Z'; S.joined = {};
+  g.quotas = [{metric: 'pushups', target: 50}, {metric: 'miles', target: 3.25}];
+  S.totals = S.totals.filter(t => t.u !== 'u1'); S.hist = S.hist.filter(h => h.userId !== 'u1'); S.flags = [];
+  const start = weekStart(today()), back = n => { const d = new Date(start + 'T12:00'); d.setDate(d.getDate() - n); return ymd(d); };
+  const put = (id, day, amount, more = {}) => S.hist.push({id, groupId: 1, userId: 'u1', day, metric: 'pushups', amount, ts: 1, ...more});
+  self.put = put; self.back = back;
+  put(1, today(), 60); put(2, today(), 56);              // this week: 58
+  put(3, back(7), 40);                                   // last week
+  put(4, back(49), 38); put(5, back(48), 38);            // the first of the eight
+  put(6, back(20), 900, {removed: true});                // taken down: counts for nothing
+  put(7, back(21), 800); S.flags.push({id: 1, post: 7, outcome: 'upheld', amount: null, by: 'u2'});
+  S.hist.push({id: 8, groupId: 1, userId: 'u2', day: today(), metric: 'pushups', amount: 999, ts: 1});
+  for (let i = 0; i < 15; i++) for (const [m, n] of [['pushups', 50], ['miles', 3.25]]) S.totals.push({g: 1, u: 'u1', d: daysAgo(i), m, n});
+  S.badges = [{u: 'u1', n: 10, ts: Date.now()}];
+});
+await withPage(NO_WHEEL, async page => {
+  await settle(page);
+  await page.evaluate(() => go('profile')); await page.waitForTimeout(700);
+  await track(page); await page.evaluate(() => openSub('stats')); await page.waitForTimeout(400);
+  const see = () => page.evaluate(() => ({chips: [...document.querySelectorAll('.nchips .chip')].map(b => b.textContent + (b.classList.contains('on') ? '*' : '')),
+    avg: $('.navg').innerText.replace(/\s+/g, ' ').trim(), bars: [...document.querySelectorAll('.nbars span')].map(b => b.innerText.trim()),
+    none: document.querySelectorAll('.nbars .none').length, tiles: [...document.querySelectorAll('.nums4 .card')].map(c => c.innerText.replace(/\s+/g, ' ').trim()), heat: document.querySelectorAll('.heat button').length}));
+  let v = await see();
+  check('Your numbers has a chip for each thing you track', v.chips.join() === 'Pushups*,Miles', JSON.stringify(v));
+  check('  what a post is on average this week, and how that changed over 8 weeks', v.avg === '58 per post, on average Up 20 in 8 weeks', v.avg);
+  check('  a bar a week, and a week with no posts is empty rather than 0', v.bars.join('|') === '38||||||40|58' && v.none === 5, JSON.stringify(v.bars));
+  check('  nobody else\'s posts, nor one voted out or taken down', v.tiles[0] === '60 best post', JSON.stringify(v.tiles));
+  check('  with the day streak and the days posted, and the thirty days still below', v.tiles[2] === '15 day streak' && v.tiles[3] === '4 days posted' && v.heat === 30, JSON.stringify(v.tiles));
+  await page.locator('.nchips .chip:has-text("Miles")').click(); await page.waitForTimeout(150); v = await see();
+  check('  another chip is that thing\'s numbers, and nothing posted says so', v.chips.join() === 'Pushups,Miles*' && /No miles posted yet this week/.test(v.avg) && v.none === 8, JSON.stringify(v));
+  const short = await page.evaluate(() => { S.nmetric = 'pushups'; S.hist = []; put(1, today(), 60); put(2, daysAgo(8), 30); render(); return $('.navg').innerText; });
+  check('  under two weeks of posts there is nothing to compare', !/ in \d+ weeks/.test(short), short);
+
+  await track(page); await page.evaluate(() => { S.sub = null; render(); }); await page.waitForTimeout(200);
+  await page.locator('.bshelf button').first().click(); await page.waitForTimeout(500);
+  const rows = await page.evaluate(() => [...document.querySelectorAll('.brow')].map(r => r.innerText.replace(/\s+/g, ' ').trim()));
+  check('a shield on your profile opens Badges, a row for each', rows.length === 9 && /^10-day streak You got this one .*Earned$/.test(rows[0]), JSON.stringify(rows));
+  check('  the next one says how far off it is', rows[1] === '25-day streak 15 days done, 10 to go'
+    && await page.locator('.brow.next .bbar').evaluate(b => b.style.getPropertyValue('--w')) === '60%', rows[1]);
+  check('  and the rest are locked', rows[2] === '50-day streak Unlocks after 25' && rows[8] === '1000-day streak Unlocks after 500', JSON.stringify(rows));
+  await page.locator('.brow').first().click(); await page.waitForTimeout(300);
+  check('  an earned one still opens to when you got it', /earned/i.test(await page.locator('#dlg .bwin').innerText()));
+});
+// The post that finishes the goal: its own screen, once per group per day.
+await withPage({ ...NO_WHEEL, samToday: true }, async page => {
+  await settle(page);
+  const was = await page.evaluate(() => { if (!bestPost('pushups')) S.hist.push({id: 1, groupId: 1, userId: 'u1', day: daysAgo(3), metric: 'pushups', amount: 15, ts: 1}); return bestPost('pushups'); });
+  const need = Math.max(50, was + 12);
+  await page.locator('.bar .add').click();
+  await page.waitForFunction(() => $('#cam').open, null, { timeout: 4000 }).catch(() => {});
+  const chooser = page.waitForEvent('filechooser');
+  await page.evaluate(() => camToPhone());
+  await (await chooser).setFiles({ name: 'clip.mp4', mimeType: 'video/mp4', buffer: Buffer.alloc(2048, 7) });
+  await page.waitForFunction(() => $('#dlg').open && !!document.querySelector('#dlg input[name=amount]'), null, { timeout: 4000 }).catch(() => {});
+  await page.locator('#dlg input[name=amount]').fill(String(need));
+  await page.locator('#dlg button.primary').click();
+  await page.waitForFunction(() => !$('#party').hidden, null, { timeout: 8000 }).catch(() => {});
+  const t = await page.locator('#party').innerText();
+  check('finishing the goal puts up the done screen', /Mornings is done for today\./.test(t) && /DAYS?/i.test(t), t);
+  check('  with how long until the next badge', /days until your \d+-day badge/.test(t), t);
+  check('  and a new best, because it is one', t.includes(`New best: ${need} pushups in one post`) && t.includes(`${need - was} more than your last best`), t);
+  check('  not the share card on top of it', await page.locator('#make').isHidden());
+  await page.locator('#party button:has-text("Share it")').click(); await page.waitForFunction(() => !$('#make').hidden, null, { timeout: 5000 }).catch(() => {});
+  check('  Share it is the share screen there was before', await page.locator('#party').isHidden() && await page.locator('#make').isVisible());
+  await page.evaluate(() => { $('#make').hidden = true; });
+  const again = await page.evaluate(() => [goalDoneNew([1]).length, goalDoneNew([3]).length, goalDoneNew([3]).length].join());
+  check('  once per group per day', again === '0,1,0', again);
+  const calm = await page.evaluate(() => { goalDone([S.groups[0]], 'pushups', 10, 15); const one = $('#party').innerText; goalDone([S.groups[0]], 'pushups', 10, 0); return [one, $('#party').innerText].some(x => /New best/.test(x)); });
+  check('  no new best for a smaller one, nor for a first ever post', calm === false);
+  await page.emulateMedia({ reducedMotion: 'reduce' });
+  check('  and it holds still for somebody who asked for less motion', await page.locator('#party .ring path').evaluate(p => parseFloat(getComputedStyle(p).animationDuration)) === 0);
+  await page.locator('#party button:has-text("Back to feed")').click(); await page.waitForTimeout(200);
+  check('  Back to feed is the feed', await page.locator('#party').isHidden() && await page.evaluate(() => S.tab === 'feed'));
 });
 // ---- decimals (v75)
 await withPage(NO_WHEEL, async page => {
