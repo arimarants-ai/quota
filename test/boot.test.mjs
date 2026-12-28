@@ -9649,6 +9649,12 @@ await withPage({ ...NO_WHEEL, noGroup: true, found: FOUND, theirs: [LOCKIN] }, a
   await page.locator('#app .backx').click(); await page.waitForTimeout(500);
   check('  and back again is Find your crew', /Find your crew/i.test(await page.innerText('#app')) && await page.evaluate(() => !S.find));
 });
+await withPage({ ...NO_WHEEL, noGroup: true, found: { groups: [], people: [] } }, async page => {
+  await settle(page);
+  await page.locator('#app .way:has-text("Find a group")').click(); await page.waitForTimeout(300);
+  await page.locator('#findq').fill('zzzz'); await page.waitForTimeout(700);
+  check('a search that finds nothing says so', await page.innerText('#fgr') === 'No groups or people found.', await page.innerText('#fgr'));
+});
 await withPage({ ...NO_WHEEL, found: FOUND, crewRefuse: { ask_to_join: { code: 'P0001', message: "That's a lot of requests for one day. Try again tomorrow.", hint: 'write_limit' } } }, async (page, alerts) => {
   await settle(page);
   await page.evaluate(() => go('groups')); await page.waitForTimeout(300);
