@@ -2793,3 +2793,68 @@ end $$;
 delete from public.groups where id in (75001, 75002);
 delete from auth.users where id::text like '75000000-%';
 \echo PASS: decimals go in, add up and come out exactly, and an older phone only ever reads whole goals
+
+-- ---- v76: @mentions
+insert into auth.users (id, email) select ('76000000-0000-0000-0000-00000000000' || n)::uuid, 'v76-' || n || '@example.test' from generate_series(1, 6) n;
+insert into public.profiles (id, username, tz) select ('76000000-0000-0000-0000-00000000000' || n)::uuid, 'ment_' || n, 'Pacific/Kiritimati' from generate_series(1, 6) n
+  on conflict (id) do update set username = excluded.username, tz = excluded.tz;
+insert into public.groups (id, name, quotas, created_by) overriding system value values (76001, 'Talkers', '[{"metric":"pushups","target":50}]', '76000000-0000-0000-0000-000000000001');
+-- 4 has it muted, 5 has blocked 1, and 6 is not in it.
+insert into public.group_members (group_id, user_id, muted) select 76001, ('76000000-0000-0000-0000-00000000000' || n)::uuid, n = 4 from generate_series(1, 5) n;
+insert into public.blocks (by_user, user_id) values ('76000000-0000-0000-0000-000000000005', '76000000-0000-0000-0000-000000000001');
+do $$
+declare one uuid := '76000000-0000-0000-0000-000000000001'; pid bigint; c bigint; m bigint; got text; i int;
+begin
+  if public.names_in('hey @Ment_2, and @ment_3! not me@ment_4.com or x@ment_4 or tiktok.com/@ment_4 or @ment_4.com')
+     is distinct from array['ment_2', 'ment_3'] then raise exception 'names: %', public.names_in('hey @Ment_2, and @ment_3! not me@ment_4.com or x@ment_4 or tiktok.com/@ment_4 or @ment_4.com'); end if;
+  if public.names_in('(@ment_2) @ment_3. @ab @ment_44444444444444444444') is distinct from array['ment_2', 'ment_3'] then raise exception 'names at the edges'; end if;
+  insert into public.posts (group_id, user_id, metric, amount, video_path, day) values (76001, one, 'pushups', 5, '76001/a/a.mp4', current_date) returning id into pid;
+
+  insert into public.comments (post_id, user_id, body) values (pid, one, '@ment_1 @ment_2 @ment_4 @ment_5 @ment_6 look') returning id into c;
+  select string_agg(p.username || t.fresh, ',' order by p.username) into got from public.take_mentions('comment', c) t join public.profiles p on p.id = t.user_id;
+  if got is distinct from 'ment_2true,ment_4true' then raise exception 'yourself, a stranger or somebody blocked was named, or a muted group kept a name out: %', got; end if;
+  -- Edited: only whoever is new.
+  update public.comments set body = '@ment_2 @ment_3 look' where id = c;
+  select string_agg(p.username || t.fresh, ',' order by p.username) into got from public.take_mentions('comment', c) t join public.profiles p on p.id = t.user_id;
+  if got is distinct from 'ment_2false,ment_3true' then raise exception 'an edit should only be news to the new one: %', got; end if;
+
+  -- Everyone: not through a mute, not past a block, and three a day.
+  for i in 1..4 loop
+    insert into public.messages (group_id, user_id, body) values (76001, one, '@everyone round ' || i) returning id into m;
+    select string_agg(p.username || t.fresh, ',' order by p.username) into got from public.take_mentions('message', m) t join public.profiles p on p.id = t.user_id;
+    if got is distinct from (case when i < 4 then 'ment_2true,ment_3true' end) then raise exception 'everyone, round %: %', i, got; end if;
+  end loop;
+  -- By name still works after that, and somebody else has three of their own.
+  insert into public.messages (group_id, user_id, body) values (76001, one, '@everyone and @ment_4') returning id into m;
+  select string_agg(p.username, ',') into got from public.take_mentions('message', m) t join public.profiles p on p.id = t.user_id;
+  if got is distinct from 'ment_4' then raise exception 'a name after the limit: %', got; end if;
+  insert into public.messages (group_id, user_id, body) values (76001, '76000000-0000-0000-0000-000000000002', '@everyone') returning id into m;
+  if (select count(*) from public.take_mentions('message', m)) <> 3 then raise exception 'one person used up everybody else''s'; end if;
+  -- Tomorrow, on their clock, it works again.
+  update public.mentions set created_at = created_at - interval '1 day' where by_user = one;
+  insert into public.messages (group_id, user_id, body) values (76001, one, '@everyone') returning id into m;
+  if (select count(*) from public.take_mentions('message', m)) <> 2 then raise exception 'the next day should start again'; end if;
+
+  -- Nothing hidden, removed or private names anybody.
+  update public.comments set removed_at = now() where id = c;
+  if exists (select 1 from public.take_mentions('comment', c)) and public.moderating() then raise exception 'a removed comment names people'; end if;
+  insert into public.messages (a, b, user_id, body) values (one, '76000000-0000-0000-0000-000000000002', one, '@ment_2') returning id into m;
+  if exists (select 1 from public.take_mentions('message', m)) then raise exception 'a private chat has no mentions'; end if;
+  if has_function_privilege('authenticated', 'public.take_mentions(text, bigint)', 'execute') or has_table_privilege('authenticated', 'public.mentions', 'select') then raise exception 'a phone can reach mentions'; end if;
+end $$;
+-- An edit calls out only when the words changed and there is a name in them.
+insert into private.config (key, value) values ('hook_secret', 's76') on conflict (key) do update set value = 's76';
+truncate public.sent74;
+do $$
+declare m bigint;
+begin
+  insert into public.messages (group_id, user_id, body) values (76001, '76000000-0000-0000-0000-000000000001', 'plain') returning id into m;
+  update public.messages set body = 'still plain' where id = m;
+  update public.messages set body = 'now @ment_2' where id = m;
+  update public.messages set body = 'now @ment_2' where id = m;
+  if (select string_agg(kind, ',' order by n) from public.sent74) <> 'message,message_edited' then raise exception 'edits sent %', (select string_agg(kind, ',' order by n) from public.sent74); end if;
+end $$;
+delete from private.config where key = 'hook_secret';
+delete from public.groups where id = 76001;
+delete from auth.users where id::text like '76000000-%';
+\echo PASS: who a line names is worked out here, once each, never past a block, and no more than three times for everyone

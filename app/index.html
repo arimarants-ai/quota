@@ -257,6 +257,19 @@ label{display:block;font-size:13px;font-weight:700;color:var(--muted);margin:12p
 .brow em{flex:none;font-style:normal;font-size:12.5px;font-weight:800;color:var(--mkt)}
 .bbar{display:block;height:6px;margin-top:9px;border-radius:3px;background:var(--bg);overflow:hidden}
 .bbar i{display:block;height:100%;width:var(--w);border-radius:3px;background:var(--mk)}
+/* A name in a comment or a chat, and the list that comes up as one is typed. */
+.mt{display:inline;font-weight:800;color:var(--mkt);cursor:pointer}
+.clist .c b.mt{display:inline;font-size:inherit}
+.m.me .say .mt{color:inherit;text-decoration:underline;text-underline-offset:2px}
+.mlist{max-height:228px;overflow-y:auto;padding:6px;border-radius:18px;background:var(--card);box-shadow:inset 0 0 0 1px var(--line)}
+.mlist[hidden]{display:none}
+.csend ~ .mlist,.msgs ~ .mlist{flex:none;margin:8px 12px 0}
+.cmts .mlist{margin-top:8px}
+.mlist button{display:flex;align-items:center;gap:10px;width:100%;padding:8px 9px;border-radius:12px;background:none;color:var(--text);text-align:left;font-size:14.5px;font-weight:600}
+.mlist button.on{background:var(--soft)}
+.mlist .av{width:30px;height:30px;font-size:13px;flex:none}
+.mlist b{font-weight:800;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.mlist span{color:var(--muted);white-space:nowrap}
 /* The last thirty days on Your numbers: a square a day, shaded by how much of it got done.
    Four steps rather than a smooth ramp, so a glance can tell them apart. */
 .heat{display:grid;grid-template-columns:repeat(10,minmax(0,1fr));gap:6px;margin:0 18px}
@@ -2502,7 +2515,7 @@ if (typeof supabase === 'undefined') {
 // Kept in step with VERSION in sw.js, and checked by test/static.test.mjs. It is what
 // answers "which build is this phone actually running", which is the first thing worth
 // knowing about a fault that only happens on somebody's own device.
-const BUILD = 'quota-v218';
+const BUILD = 'quota-v219';
 const SUPABASE_URL = 'https://txvjakpeyfnzigtsvmja.supabase.co';
 const SUPABASE_KEY = 'eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBhYmFzZSIsInJlZiI6InR4dmpha3BleWZuemlndHN2bWphIiwicm9sZSI6ImFub24iLCJpYXQiOjE3ODgyOTgzMDgsImV4cCI6MjEwMzg3NDMwOH0.W5YleWkxqjWFN-V9THtpO7Jcwy6LalqIYyAblXjkb9c';
 // Max video size. 50 MB is the hard cap on Supabase's free plan (verified: 50 MB uploads, 51 MB rejected).
@@ -7905,6 +7918,78 @@ function chatsView() {
     ${people.length ? '' : `<p class="muted pad" style="padding-inline:18px">To start a private one, open somebody from Friends.</p>`}`;
 }
 
+// ---- @mentions (v76)
+// A name in a line, the same rule names_in() has in the database: an address is not one, nor
+// is a link to somebody's page. Who gets told is decided there; this only draws and types.
+const NAMED = /(^|[^\p{L}\p{N}_@/+])@([a-z0-9_]{3,20})(?![\p{L}\p{N}_@]|\.[\p{L}\p{N}])/giu;
+const groupOfPost = p => p && S.groups.find(g => g.id === p.groupId);
+const groupOfKey = key => String(key).startsWith('g:') ? S.groups.find(g => g.id === +String(key).slice(2)) : null;
+// A line with the names in it bold and green, each a way to that profile. Only people in the
+// group, and Everyone; any other @word is just a word.
+function named(text, g) {
+  text = String(text || '');
+  if (!g || !text.includes('@')) return esc(text);
+  const by = new Map(g.members.map(id => [user(id).username, id]));
+  let out = '', at = 0;
+  for (const m of text.matchAll(NAMED)) {
+    const id = by.get(m[2].toLowerCase()), i = m.index + m[1].length, end = i + 1 + m[2].length;
+    if (!id && m[2].toLowerCase() !== 'everyone') continue;
+    out += esc(text.slice(at, i)) + (id ? `<b class="mt" role="link" onclick="event.stopPropagation();openWho(${jsq(id)})">` : '<b class="mt">') + `${esc(text.slice(i, end))}</b>`;
+    at = end;
+  }
+  return out + esc(text.slice(at));
+}
+// Whether a line names you, by name or as everyone.
+const namesMe = text => [...String(text || '').matchAll(NAMED)].some(m => [me().username, 'everyone'].includes(m[2].toLowerCase()));
+// Who to offer for what has been typed after the @: people whose username or any part of
+// their name starts with it, then Everyone.
+function nameChoices(g, typed) {
+  const t = typed.toLowerCase(), m = me();
+  const people = g.members.filter(id => id !== m.id && !S.blocked.has(id)).map(user).filter(u => u.username
+    && (u.username.startsWith(t) || name(u).toLowerCase().split(/\s+/).some(w => w.startsWith(t)))).sort((a, b) => name(a).localeCompare(name(b)));
+  return g.members.length > 1 && (people.length || 'everyone'.startsWith(t)) ? [...people, null] : [];
+}
+let nameBox = null;                                 // the box being typed in, its group, and where the @ is
+function shutNames() { if (nameBox) { nameBox.list.hidden = true; nameBox = null; } }
+function offerNames(t) {
+  const g = S.groups.find(x => x.id === +t.dataset.names);
+  const m = g && t.selectionStart === t.selectionEnd && /(?:^|[^\p{L}\p{N}_@/+])@([\p{L}\p{N}_]{0,20})$/u.exec(t.value.slice(0, t.selectionStart));
+  const all = m ? nameChoices(g, m[1]) : [];
+  if (!all.length) return shutNames();
+  let list = t.form.previousElementSibling;
+  if (!list || !list.classList.contains('mlist')) { list = document.createElement('div'); list.className = 'mlist'; list.setAttribute('role', 'listbox'); list.setAttribute('aria-label', 'People to mention'); t.form.before(list); }
+  nameBox = {t, list, from: t.selectionStart - m[1].length - 1, at: 0, moved: false};
+  list.innerHTML = all.map((u, i) => `<button type="button" role="option" class="${i ? '' : 'on'}" aria-selected="${!i}" data-name="${u ? esc(u.username) : 'everyone'}">${
+    u ? av(u) : gav(g)}<b>${u ? esc(name(u)) : 'Everyone'}</b><span>@${u ? esc(u.username) : 'everyone'}</span></button>`).join('');
+  list.hidden = false;
+}
+function putName(n) {
+  const {t, from} = nameBox; shutNames();
+  t.setRangeText(`@${n} `, from, t.selectionStart, 'end');
+  t.focus();
+  t.dispatchEvent(new Event('input', {bubbles: true}));
+}
+document.addEventListener('input', e => { if (e.target.dataset && e.target.dataset.names) offerNames(e.target); });
+document.addEventListener('focusout', e => { if (nameBox && e.target === nameBox.t) shutNames(); });
+// Held on the way down so the box never loses its keyboard, taken on the way up.
+document.addEventListener('pointerdown', e => { if (e.target.closest && e.target.closest('.mlist')) e.preventDefault(); });
+document.addEventListener('mousedown', e => { if (e.target.closest && e.target.closest('.mlist')) e.preventDefault(); });
+document.addEventListener('click', e => { const b = e.target.closest && e.target.closest('.mlist button'); if (b && nameBox) { e.stopPropagation(); putName(b.dataset.name); } }, true);
+// With a keyboard: arrows move, Tab takes the one lit, and Enter does too once they moved.
+// Before that Enter is still Send, so finishing a name by hand sends as it always has.
+document.addEventListener('keydown', e => {
+  if (!nameBox || e.target !== nameBox.t) return;
+  const bs = [...nameBox.list.children], step = e.key === 'ArrowDown' ? 1 : e.key === 'ArrowUp' ? -1 : 0;
+  if (step) {
+    nameBox.at = (nameBox.at + step + bs.length) % bs.length; nameBox.moved = true;
+    bs.forEach((b, i) => { b.classList.toggle('on', i === nameBox.at); b.setAttribute('aria-selected', i === nameBox.at); });
+    bs[nameBox.at].scrollIntoView({block: 'nearest'});
+  } else if (e.key === 'Tab' || (e.key === 'Enter' && nameBox.moved)) putName(bs[nameBox.at].dataset.name);
+  else if (e.key === 'Escape') shutNames();
+  else return;
+  e.preventDefault(); e.stopPropagation();
+}, true);
+
 // One conversation. Days are marked because a chat read a day later is otherwise a wall of
 // lines with no time in it anywhere.
 // Just the lines, so the poll can swap them without touching the box being typed into.
@@ -7940,7 +8025,7 @@ function chatBody(key) {
     const quote = to ? `<button type="button" class="cquote ${mine ? 'me' : 'them'}" onclick="jumpToMsg(${to.id})"><b>${
       mine ? 'You' : esc(name(user(msg.userId)))} replied to ${whoTo}</b><span>${esc(clip(to.body, 90))}</span></button>` : '';
     return head + nameLine + quote + `<div class="m ${mine ? 'me' : 'them'}${msg.failed ? ' failed' : ''}${msg.pending ? ' pending' : ''}" data-msg="${msg.id}">
-      <button type="button" class="say"${msg.failed ? ` onclick="retryUnsent(${jsq(msg.cid)})"` : msg.pending ? '' : ` onclick="pickMsgReact(event,${msg.id})"`}>${esc(msg.body)}${msg.edited ? '<em class="ed">Edited</em>' : ''}${msg.review ? '<em class="ed">Under review</em>' : ''}</button>
+      <button type="button" class="say"${msg.failed ? ` onclick="retryUnsent(${jsq(msg.cid)})"` : msg.pending ? '' : ` onclick="pickMsgReact(event,${msg.id})"`}>${named(msg.body, isGroup && groupOfKey(key))}${msg.edited ? '<em class="ed">Edited</em>' : ''}${msg.review ? '<em class="ed">Under review</em>' : ''}</button>
       ${grouped.length ? `<div class="mrx">${grouped.map(r => `<button type="button" class="${r.mine ? 'mine' : ''}"
         onclick="pickMsgReact(event,${msg.id})">${r.e}${r.n > 1 ? `<b>${r.n}</b>` : ''}</button>`).join('')}</div>` : ''}
 </div>` + (msg.failed ? notSent(msg.cid) : '') + (seen && seen.id === msg.id ? seen.html : '');
@@ -8026,7 +8111,7 @@ function chatView(key) {
     ${replyBar(key)}
     <form class="csend" onsubmit="event.preventDefault();sendMessage(this,${jsq(key)})">
       <button type="button" class="emo" onclick="toggleChatEmoji(this)" aria-label="Emoji">${SMILEY}</button>
-      <textarea class="autogrow" rows="1" name="body" placeholder="${S.medit && S.medit.key === key ? 'Edit your message' : 'Message'}" maxlength="2000" required autocomplete="off" enterkeyhint="send"></textarea>
+      <textarea class="autogrow" rows="1" name="body" placeholder="${S.medit && S.medit.key === key ? 'Edit your message' : 'Message'}"${isGroup ? ` data-names="${g.id}"` : ''} maxlength="2000" required autocomplete="off" enterkeyhint="send"></textarea>
       <button class="primary">${S.medit && S.medit.key === key ? 'Save' : 'Send'}</button>
     </form>`;
 }
@@ -8482,7 +8567,7 @@ function commentsFor(p, cs) {
       // does not need to, because that is the one right above it.
       const at = to && to.replyTo ? `<em class="at">@${esc(user(to.userId).username || '')}</em> ` : '';
       return `<div class="c${c.failed ? ' failed' : ''}${c.pending ? ' pending' : ''}${to ? ' reply' : ''}" data-cmt="${c.id}" data-cpost="${p.id}">${av(user(c.userId), 'sm')}<div class="grow"><b>${esc(name(user(c.userId)))}</b>
-      <span>${at}${esc(c.body)}${c.edited ? ' <em class="ed">Edited</em>' : ''}${c.review ? ' <em class="review">Under review</em>' : ''}</span>${c.failed ? notSent(c.cid) : c.pending ? '' : `<button type="button" class="creply" onclick="replyComment(${p.id},${c.id})">Reply</button>`}</div>${
+      <span>${at}${named(c.body, groupOfPost(p))}${c.edited ? ' <em class="ed">Edited</em>' : ''}${c.review ? ' <em class="review">Under review</em>' : ''}</span>${c.failed ? notSent(c.cid) : c.pending ? '' : `<button type="button" class="creply" onclick="replyComment(${p.id},${c.id})">Reply</button>`}</div>${
         c.pending ? '' : `<button type="button" class="clk${iLikeComment(c.id) ? ' on' : ''}" onclick="toggleCommentLike(${c.id})" aria-label="${iLikeComment(c.id) ? 'Unlike' : 'Like'} this comment">${HEART}${
         commentLikes(c.id).length ? `<i>${num(commentLikes(c.id).length)}</i>` : ''}</button>`}</div>`;
     }).join('')}</div>` : ''}
@@ -8492,7 +8577,7 @@ function commentsFor(p, cs) {
       <button type="button" onclick="S.creply=null;render()" aria-label="Stop replying">✕</button></div>` : ''}
     <form class="cin" onsubmit="event.preventDefault();addComment(this,${p.id})">
       <button type="button" class="emo" onclick="toggleEmoji(this)" aria-label="Emoji">${SMILEY}</button>
-      <textarea class="autogrow" rows="1" name="body" placeholder="${editing ? 'Edit your comment' : replying ? 'Write a reply' : 'Write a comment'}" maxlength="500" required autocomplete="off" enterkeyhint="send"></textarea>
+      <textarea class="autogrow" rows="1" name="body" placeholder="${editing ? 'Edit your comment' : replying ? 'Write a reply' : 'Write a comment'}" data-names="${p.groupId}" maxlength="500" required autocomplete="off" enterkeyhint="send"></textarea>
       <button class="primary">${editing ? 'Save' : 'Send'}</button>
     </form>
     <div class="emoji" hidden>${EMOJI.map(e => `<button type="button" onpointerdown="event.preventDefault()" onclick="putEmoji(this,'${e}')">${e}</button>`).join('')}</div>
@@ -15923,7 +16008,7 @@ if (NATIVE) {
   // hashchange listener takes it from there.
   plug('PushNotifications')?.addListener('pushNotificationActionPerformed', a => {
     const u = a && a.notification && a.notification.data && a.notification.data.url;
-    if (u) try { location.hash = new URL(u).hash; } catch (e) {}
+    if (u) try { const x = new URL(u); toMsg = +x.searchParams.get('m') || 0; location.hash = x.hash; } catch (e) {}
   });
   // Android's back button goes back the way the swipe does, and only leaves from the top.
   plug('App')?.addListener('backButton', () => {
@@ -16021,7 +16106,8 @@ function bannerFor({table, ev, row}) {
   if (table === 'posts') return null;      // the feed fills in underneath you
 
   if (table === 'comments') {
-    const p = post(row.post_id);
+    const p = post(row.post_id), g = groupOfPost(p);
+    if (g && namesMe(row.body)) return {...by(actor), text: `mentioned you: ${esc(row.body || '')}`, go: `#comment-${row.id}`};
     if (!mine(p)) return null;
     return {...by(actor), text: `commented on your proof: ${esc(row.body || '')}`, go: `#comment-${row.id}`};
   }
@@ -16049,7 +16135,8 @@ function bannerFor({table, ev, row}) {
     const key = keyOf(msg);
     if (S.chat === key) return null;       // you are reading it
     const where = key.startsWith('g:') ? S.groups.find(g => g.id === +key.slice(2)) : null;
-    return {...by(actor), text: `${where ? `in ${where.name}: ` : ''}${esc(row.body || '')}`, go: `#chat-${key}`};
+    if (where && namesMe(row.body)) return {...by(actor), text: `mentioned you in ${esc(where.name)}: ${esc(row.body || '')}`, go: `#chat-${key}`, msg: row.id};
+    return {...by(actor), text: `${where ? `in ${esc(where.name)}: ` : ''}${esc(row.body || '')}`, go: `#chat-${key}`};
   }
   if (table === 'message_reactions') {
     const msg = S.msgs.find(x => x.id === row.message_id);
@@ -16123,13 +16210,14 @@ function nextDrop() {
   const box = $('#drop'), card = drops.shift();
   clearTimeout(dropTimer); dropTimer = null;
   if (!card) { box.hidden = true; box.innerHTML = ''; return; }
-  box.innerHTML = `<button type="button" class="dropcard" onclick="takeDrop(${jsq(card.go)})">
+  box.innerHTML = `<button type="button" class="dropcard" onclick="takeDrop(${jsq(card.go)}, ${+card.msg || 0})">
     ${av(card.who, '')}<span class="gr"><b>${esc(card.name)}</b><span>${card.text}</span></span></button>
     <button type="button" class="x" onclick="nextDrop()" aria-label="Dismiss">✕</button>`;
   box.hidden = false;
   dropTimer = setTimeout(nextDrop, DROP_MS);
 }
-function takeDrop(go) {
+function takeDrop(go, msg = 0) {
+  toMsg = msg;
   drops = [];
   clearTimeout(dropTimer); dropTimer = null;
   $('#drop').hidden = true; $('#drop').innerHTML = '';
@@ -16271,15 +16359,34 @@ if (NATIVE && Capacitor.getPlatform() === 'ios' && plug('Keyboard')) {
 // the app to /#post-<id> and the like; this is the other half, run once the feed has
 // something in it. A banner from the top asks for the same journeys, so the dispatch is a
 // function of a target rather than of the address bar, and both go through it.
+// Which message a notification is about. It rides beside the hash rather than in it, because
+// the app on phones that have not updated only knows the hash as it was.
+let toMsg = 0;
 function goToHash() {
   const h = location.hash;
   if (!h) return;
+  toMsg = +new URLSearchParams(location.search).get('m') || toMsg;
   history.replaceState(null, '', location.pathname);
   // Back from Apple or Google. A session in the address is the library's and already
   // read by now; a refusal is ours to say, in words.
   if (/error_description=/.test(h)) return tell(/access_denied/.test(h) ? 'Sign-in was cancelled.' : "Couldn't sign you in. Try again.");
   if (/access_token=/.test(h)) return;
   goTarget(h);
+}
+// A comment on a post the feed has not reached yet, or one newer than the last load: asked
+// for with its post, then gone to. One that is not there, or not yours to see, is nowhere.
+async function fetchComment(cid) {
+  try {
+    const [c] = await must(sb.from('comments').select('post_id').eq('id', cid)) || [];
+    if (!c) return;
+    let p = S.posts.find(x => x.id === c.post_id);
+    if (!p) [p] = (await must(sb.from('posts').select('*').eq('id', c.post_id)) || []).map(asPost);
+    if (!p || !S.groups.some(g => g.id === p.groupId)) return;
+    const [got] = await bringIn([p]);
+    if (!got) return;
+    if (!S.posts.some(x => x.id === got.id)) S.posts = [...S.posts, got].sort((a, b) => b.ts - a.ts);
+    if (S.comments.some(x => x.id === cid)) goTarget(`#comment-${cid}`);
+  } catch (e) {}
 }
 // Out of whatever is open first, then in, so the way back out lands where it should.
 function clearTo(tab = 'feed') {
@@ -16318,9 +16425,11 @@ function goTarget(hash) {
   const cm = /^#comment-(\d+)$/.exec(hash || '');
   if (cm) {
     const cid = +cm[1], c = S.comments.find(x => x.id === cid);
-    if (!c || !S.posts.some(p => p.id === c.postId)) return;
+    if (!c || !S.posts.some(p => p.id === c.postId)) return fetchComment(cid);
     clearTo();
-    const el = document.querySelector(`[data-cmt="${cid}"]`);
+    // On a post further back than the feed has got to, the post is opened by itself.
+    let el = document.querySelector(`[data-cmt="${cid}"]`);
+    if (!el) { openPost(c.postId); el = document.querySelector(`#onewrap [data-cmt="${cid}"]`); }
     if (el) {
       el.scrollIntoView({block: 'center'});
       el.classList.add('found');
@@ -16353,9 +16462,12 @@ function goTarget(hash) {
       ? myGroups().some(g => g.id === +key.slice(2))
       : key.slice(2) !== me().id
         && (S.friends.includes(key.slice(2)) || S.msgs.some(x => keyOf(x) === key));
+    const mid = toMsg; toMsg = 0;
     if (!real) return;
     clearTo();
     openChat(key);
+    // Once the screen has been drawn and scrolled to its end, back up to the line itself.
+    if (mid) setTimeout(() => { if (S.chat === key) jumpToMsg(mid); }, 350);
     return;
   }
   // A flag lands on the flag, which is the only place its clock, its reason and its vote

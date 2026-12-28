@@ -491,7 +491,7 @@ export const who = (p: Who) => p.display_name || p.username;
  * beside what a post says, and tested without Deno or a database. Who, never the words
  * of a comment: those are read in the app, under the post they belong to.
  */
-export function socialFor(kind: 'friend' | 'group' | 'comment' | 'reply' | 'like' | 'reaction' | 'story_like' | 'story_reaction' | 'comment_like' | 'message_reaction' | 'accepted_friend' | 'joined_group', name: string, extra?: string | null): Lines {
+export function socialFor(kind: 'friend' | 'group' | 'comment' | 'reply' | 'like' | 'reaction' | 'story_like' | 'story_reaction' | 'comment_like' | 'message_reaction' | 'accepted_friend' | 'joined_group' | 'mention', name: string, extra?: string | null): Lines {
   const reacted = (on: string) => ({
     title: `${extra ? `${extra} ` : ''}${name} reacted`,
     body: `${name} reacted ${extra ?? ''} to your ${on}`.replace(/ {2,}/g, ' '),
@@ -507,6 +507,7 @@ export function socialFor(kind: 'friend' | 'group' | 'comment' | 'reply' | 'like
     case 'story_reaction': return reacted('story');
     case 'message_reaction': return reacted('message');
     case 'comment_like': return { title: `👍 ${name} liked your comment`, body: "Looks like you're funny 😄" };
+    case 'mention': return { title: `${name} mentioned you`, body: extra ? `In ${extra}. Tap to see it` : 'Tap to see it' };
     case 'reply': return { title: `↩️ ${name} replied`, body: `${name} replied to your comment. Keep the convo going!` };
     default: return { title: `💬 ${name} commented`, body: `${name} commented on your proof. Tap to see what they said 👀` };
   }
@@ -634,6 +635,39 @@ Deno.serve(async (req) => {
   // for something about a post, and the comment itself for something about a comment.
   const atPost = (id: number) => `${SITE_URL}/#post-${id}`;
   const atComment = (id: number) => `${SITE_URL}/#comment-${id}`;
+  // A line in a chat. Which one goes beside the hash: an app from before mentions reads only
+  // the hash, exactly as it always was, and still opens the chat.
+  const atMessage = (gid: number, id: number) => `${SITE_URL}/?m=${id}#chat-g:${gid}`;
+
+  // Everybody a comment or a message names. The database works it out from the words and the
+  // group (v76), so nothing the phone claims is taken for it. Whoever is new is told here;
+  // everybody named is handed back, so the ordinary notification can leave them out.
+  const mention = async (what: 'comment' | 'message', id: number, actor: string, url: string, group: string | null) => {
+    if (!id) return new Set<string>();
+    const rows = await rest('rpc/take_mentions', { method: 'POST', body: JSON.stringify({ p_what: what, p_id: id }) })
+      .catch(e => { console.error('notify: take_mentions failed', String(e)); return []; }) as { user_id: string; fresh: boolean }[];
+    const fresh = rows.filter(r => r.fresh).map(r => r.user_id);
+    if (fresh.length) {
+      const [from] = await rest(`profiles?id=eq.${actor}&select=username,display_name`);
+      if (from) await blast(fresh, JSON.stringify({ ...socialFor('mention', who(from), group), url, tag: `mention-${what}-${id}` }));
+    }
+    return new Set(rows.map(r => r.user_id));
+  };
+  // Somebody who blocked whoever wrote this does not hear about it.
+  const blockers = async (actor: string) => new Set<string>((await rest(`blocks?user_id=eq.${actor}&select=by_user`)
+    .catch(() => []) as { by_user: string }[]).map(b => b.by_user));
+
+  // Words that were changed: only somebody named now who was not before.
+  if (kind === 'comment_edited' || kind === 'message_edited') {
+    const { id, post_id, group_id: gid, user_id: actor } = record ?? {};
+    if (!id || !actor) return new Response('ignored', { status: 200 });
+    const [post] = post_id ? await rest(`posts?id=eq.${post_id}&removed_at=is.null&select=group_id`) : [];
+    const where = post_id ? post?.group_id : gid;
+    if (!where) return new Response('ignored', { status: 200 });
+    const [group] = await rest(`groups?id=eq.${where}&select=name`);
+    await mention(post_id ? 'comment' : 'message', id, actor, post_id ? atComment(id) : atMessage(where, id), group?.name ?? null);
+    return new Response('ok', { status: 200 });
+  }
 
   // A report. Only the people in `moderators` hear about it: whose it is, what it is, where,
   // and why, in words — never who reported it. The tap opens that report in the app.
@@ -792,7 +826,7 @@ Deno.serve(async (req) => {
   // other half of the pair. The link is the chat as the person reading it names it, which
   // for a private one is the sender rather than themselves.
   if (kind === 'message') {
-    const { group_id: gid, a, b, user_id: actor, reply_to } = record ?? {};
+    const { id, group_id: gid, a, b, user_id: actor, reply_to } = record ?? {};
     if (!actor) return new Response('ignored', { status: 200 });
     const [[from], [answered]] = await Promise.all([
       rest(`profiles?id=eq.${actor}&select=username,display_name`),
@@ -807,7 +841,8 @@ Deno.serve(async (req) => {
         rest(`group_members?group_id=eq.${gid}&user_id=neq.${actor}&muted=is.false&select=user_id`),
       ]);
       if (!group) return new Response('ignored', { status: 200 });
-      const everyone = members.map((m: { user_id: string }) => m.user_id);
+      const [told, no] = await Promise.all([mention('message', id, actor, atMessage(gid, id), group.name), blockers(actor)]);
+      const everyone = members.map((m: { user_id: string }) => m.user_id).filter((u: string) => !told.has(u) && !no.has(u));
       const url = `${SITE_URL}/#chat-g:${gid}`, tag = `chat-g-${gid}`;
       // A muted group is muted for replies too: `members` already leaves them out.
       if (to && everyone.includes(to)) {
@@ -907,10 +942,12 @@ Deno.serve(async (req) => {
     if (!post || !from) return new Response('ignored', { status: 200 });
     const url = id ? atComment(id) : atPost(post_id);
     const to = answered && answered.user_id !== actor ? answered.user_id : null;
-    if (to && await hears(to, post.group_id)) {
+    const [group] = await rest(`groups?id=eq.${post.group_id}&select=name`).catch(() => []);
+    const [told, no] = await Promise.all([mention('comment', id, actor, url, group?.name ?? null), blockers(actor)]);
+    if (to && !told.has(to) && !no.has(to) && await hears(to, post.group_id)) {
       await blast([to], JSON.stringify({ ...socialFor('reply', who(from)), url, tag: `reply-${reply_to}` }));
     }
-    if (post.user_id === actor || post.user_id === to || !(await hears(post.user_id, post.group_id))) {
+    if (post.user_id === actor || post.user_id === to || told.has(post.user_id) || no.has(post.user_id) || !(await hears(post.user_id, post.group_id))) {
       return new Response(to ? 'replied' : 'ignored', { status: 200 });
     }
     return blast([post.user_id], JSON.stringify({
