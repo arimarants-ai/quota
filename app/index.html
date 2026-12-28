@@ -2574,7 +2574,7 @@ if (typeof supabase === 'undefined') {
 // Kept in step with VERSION in sw.js, and checked by test/static.test.mjs. It is what
 // answers "which build is this phone actually running", which is the first thing worth
 // knowing about a fault that only happens on somebody's own device.
-const BUILD = 'quota-v220';
+const BUILD = 'quota-v221';
 const SUPABASE_URL = 'https://txvjakpeyfnzigtsvmja.supabase.co';
 const SUPABASE_KEY = 'eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBhYmFzZSIsInJlZiI6InR4dmpha3BleWZuemlndHN2bWphIiwicm9sZSI6ImFub24iLCJpYXQiOjE3ODgyOTgzMDgsImV4cCI6MjEwMzg3NDMwOH0.W5YleWkxqjWFN-V9THtpO7Jcwy6LalqIYyAblXjkb9c';
 // Max video size. 50 MB is the hard cap on Supabase's free plan (verified: 50 MB uploads, 51 MB rejected).
@@ -6156,7 +6156,7 @@ function findList() {
   if (f.err) return `<p class="warn" style="margin-top:16px">${esc(f.err)}</p>`;
   const none = !f.groups.length && !f.people.length;
   if (none && f.busy) return `<p class="muted" style="margin-top:16px">Searching…</p>`;
-  if (none && f.done && f.q.trim()) return `<p class="muted" style="margin-top:16px">Nothing goes by that.</p>`;
+  if (none && f.done && f.q.trim()) return `<p class="muted" style="margin-top:16px">No groups or people found.</p>`;
   if (none) return `<div class="ways" style="margin-top:14px"><button type="button" class="way" onclick="joinDlg()">${ICO.link}<span class="grow"><b>I have an invite link</b><em>Paste it and you're in</em></span>${ICO.go}</button></div>`;
   return (f.groups.length ? `<p class="sec">Groups</p>${f.groups.map(findCard).join('')}` : '')
     + (f.people.length ? `<p class="sec">People</p>${f.people.map(p => `<button type="button" class="fcard" onclick="openFinder(${jsq(p.id)})">${av(p, 'lg')}<span class="grow"><b>${esc(name(p))}</b><span>@${esc(p.username || '')} · ${plural(+p.groups || 0, 'group')}</span></span>${ICO.go}</button>`).join('')}` : '');
