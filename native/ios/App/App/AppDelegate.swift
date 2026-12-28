@@ -7,7 +7,9 @@ class AppDelegate: UIResponder, UIApplicationDelegate {
     var window: UIWindow?
 
     func application(_ application: UIApplication, didFinishLaunchingWithOptions launchOptions: [UIApplication.LaunchOptionsKey: Any]?) -> Bool {
-        // Override point for customization after application launch.
+        // Before there is a page, or without one: iOS wakes the app in the background when the
+        // server starts the night card, and its token has to go back then.
+        if #available(iOS 16.2, *) { QuotaCountdown.shared.begin() }
         return true
     }
 
@@ -40,6 +42,12 @@ class AppDelegate: UIResponder, UIApplicationDelegate {
 
     func application(_ application: UIApplication, didFailToRegisterForRemoteNotificationsWithError error: Error) {
         NotificationCenter.default.post(name: .capacitorDidFailToRegisterForRemoteNotifications, object: error)
+    }
+
+    // Info.plist says upright for every iPhone. One with a screen as wide as an iPhone Duo's
+    // inside may be held either way (QuotaViewController decides, by width).
+    func application(_ application: UIApplication, supportedInterfaceOrientationsFor window: UIWindow?) -> UIInterfaceOrientationMask {
+        QuotaViewController.turns(window) ? .all : .portrait
     }
 
     func application(_ application: UIApplication,

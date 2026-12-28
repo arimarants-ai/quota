@@ -215,8 +215,22 @@ begin
   select array_agg(p.oid::regprocedure::text order by 1) into open_to_anon
     from pg_proc p join pg_namespace n on n.oid = p.pronamespace
    where n.nspname = 'public' and has_function_privilege('anon', p.oid, 'EXECUTE');
-  if cardinality(open_to_anon) <> 2 or not open_to_anon @> array['code_group(text)', 'quota_numbers(timestamp with time zone)'] then
-    raise exception 'the anon key can call more (or less) than the two signed-out functions: %', open_to_anon;
+  -- The last two are a phone's own (v77): iOS wakes the app with nobody signed in when the
+  -- server starts its countdown card, and all it can do with them is hand a token back, with
+  -- the key that phone was given. Without the right key they do nothing (checked just below).
+  if cardinality(open_to_anon) <> 4 or not open_to_anon @> array['code_group(text)', 'quota_numbers(timestamp with time zone)',
+      'countdown_card(uuid,text,text,double precision)', 'countdown_start_token(uuid,text)'] then
+    raise exception 'the anon key can call more (or less) than the four signed-out functions: %', open_to_anon;
+  end if;
+  set local role anon;
+  if public.countdown_card(gen_random_uuid(), 'card-anon', repeat('b', 64), extract(epoch from now()))
+     or public.countdown_start_token(gen_random_uuid(), repeat('b', 64)) then
+    raise exception 'the countdown functions did something for a signed-out caller without a key';
+  end if;
+  reset role;
+  if exists (select 1 from public.live_activity_tokens where activity_id = 'card-anon')
+     or exists (select 1 from public.live_activity_starts where token = repeat('b', 64)) then
+    raise exception 'a signed-out caller without a key left something behind';
   end if;
   if has_function_privilege('authenticated', 'public.unspun(bigint, uuid, date)', 'EXECUTE')
      or has_function_privilege('authenticated', 'public.rate_ok(text, int, interval, int, interval)', 'EXECUTE')

@@ -186,7 +186,10 @@ const SHARD = /^(\d+)\/(\d+)$/.exec(process.env.SHARD || '');
 let caseNo = 0;
 async function withPage(mode, body, using = browser) {
   if (SHARD && caseNo++ % +SHARD[2] !== +SHARD[1] - 1) return;
-  const ctx = await using.newContext({ permissions: ['camera', 'microphone'] });
+  // One column, as on a phone: from 640 wide the feed is laid out in two, and the bar stands
+  // at the side ("a foldable, open" below sets its own sizes). VIEW=1280x720 runs the lot wide.
+  const [vw, vh] = (process.env.VIEW || '620x720').split('x').map(Number);
+  const ctx = await using.newContext({ permissions: ['camera', 'microphone'], viewport: { width: vw, height: vh } });
   const page = await ctx.newPage();
   const alerts = [];
   page.on('dialog', d => { alerts.push(d.message()); d.dismiss(); });
@@ -1423,6 +1426,10 @@ await withPage({ ...SIGNED_IN, pick: 0, noDayWheel: true }, async page => {
     /\/50\b/.test(head) && need > 1 && new RegExp(`1/${need} challenge days`).test(head), head);
   check('  naming the challenge, not just calling it one',
     head.includes(await page.evaluate(() => effChallenge(S.spins.find(x => x.user_id === 'u1')))), head);
+  await page.setViewportSize({ width: 951, height: 669 });
+  await page.waitForTimeout(200);
+  const wide = await page.innerText('main .col1');
+  check('  and on an open foldable the challenge days are still there, the quota on its card', new RegExp(`1/${need} challenge days`).test(wide) && /\/ ?50\b/.test(wide), wide);
 });
 
 // Sitting the cycle out leaves nothing to count, so nothing is claimed on the feed either.
@@ -8168,6 +8175,7 @@ async function withNative(mode, body, platform = 'ios', perm = {}) {
         StatusBar: { setStyle: call('StatusBar', 'setStyle'), setBackgroundColor: call('StatusBar', 'setBackgroundColor') },
         App: { addListener: listen('App'), minimizeApp: call('App', 'minimizeApp') },
         Quota: { setWidget: quota('setWidget'), startCountdown: quota('startCountdown'), endCountdown: quota('endCountdown'),
+          startToken: () => { N.quota.push({ fn: 'startToken' }); return Promise.resolve(N.startToken ? { token: N.startToken } : {}); }, allowStart: quota('allowStart'), forbidStart: quota('forbidStart'),
           addListener: listen('Quota'),
           // Apple's age range, only in a case that says what it answers: every other case is an
           // app built before checkAge, which the page has to treat as notRequired.
@@ -8277,7 +8285,7 @@ await withNative({ ...SIGNED_IN, wheel: false }, async page => {
     && !order.finished.some(x => x.startsWith('A:')), JSON.stringify(order.finished));
   // The card's push token and its end come back as plugin events, which go to the server.
   check('the countdown card\'s token and its end are listened for', await page.evaluate(() =>
-    ['countdownToken', 'countdownEnded'].every(e => (__native.listeners[`Quota.${e}`] || []).length === 1)));
+    ['countdownToken', 'countdownEnded', 'countdownStartToken'].every(e => (__native.listeners[`Quota.${e}`] || []).length === 1)));
   check('the line of the day is one of the fourteen, in turn, the same for a date wherever it is asked',
     await page.evaluate(() => lineOfDay('1970-01-01').n === 1 && lineOfDay('1970-01-14').n === 14 && lineOfDay('1970-01-15').n === 1
       && lineOfDay('2026-11-10').line === MOTIVATION[(dayNo('2026-11-10') % 14)] && MOTIVATION.length === 14));
@@ -8427,6 +8435,30 @@ await withNative({ ...SIGNED_IN, wheel: false, keepDeletes: ['live_activity_toke
   const on = await page.evaluate(() => ({ saved: localStorage.getItem('quota.countdown'), synced: self.__synced, quota: __native.quota }));
   check('  turning it on saves it, moves the switch and syncs at once', on.saved === 'on' && on.synced >= 1 && await row.locator('.sw.on').count() === 1, JSON.stringify(on));
   check('    which starts the card when it is already late and something is owed', on.quota.some(x => x.fn === 'startCountdown'), JSON.stringify(on.quota));
+});
+
+// ---- the card started from the server (schema v77)
+await withNative({ ...SIGNED_IN, wheel: false }, async page => {
+  await page.waitForTimeout(1600);
+  check('a phone with no start token saves nothing, and asks once', (await page.evaluate(() => __native.quota)).filter(x => x.fn === 'startToken').length === 1
+    && !(await page.evaluate(() => self.__rpcs)).includes('save_countdown_start'));
+  await page.evaluate(() => { self.__starts = []; const real = sb.rpc.bind(sb); sb.rpc = (fn, a) => { if (!/countdown_start/.test(fn)) return real(fn, a);
+    self.__starts.push({fn, a}); return Promise.resolve(self.__noStart ? {error: {code: 'PGRST202'}} : {data: fn === 'save_countdown_start' ? 'key-1' : null, error: null}); }; __native.quota = []; });
+  await page.evaluate(() => __native.fire('Quota.countdownStartToken', { token: 'aa11' })); await page.waitForTimeout(200);
+  const got = await page.evaluate(() => ({ s: self.__starts, q: __native.quota.filter(x => x.fn === 'allowStart'), phone: localStorage['quota.phone'] }));
+  check('  one that comes later is saved for this phone, with its time zone', got.s.length === 1 && got.s[0].a.p_token === 'aa11' && got.s[0].a.p_phone === got.phone && got.phone.length >= 8 && /\w/.test(got.s[0].a.p_tz), JSON.stringify(got));
+  check('  and the phone is given the key to answer with', got.q.length === 1 && got.q[0].a.key === 'key-1' && /^https?:/.test(got.q[0].a.url) && got.q[0].a.anon.length > 20, JSON.stringify(got.q));
+  await page.evaluate(() => { syncPhone(); syncPhone(); }); await page.waitForTimeout(100);
+  check('  and not again the same day', await page.evaluate(() => self.__starts.length === 1));
+  await page.evaluate(() => { __native.quota = []; toggleCountdown(); }); await page.waitForTimeout(150);
+  check('switching the countdown off takes it back from the server and the phone', await page.evaluate(() => self.__starts.at(-1).fn === 'drop_countdown_start' && self.__starts.at(-1).a.p_phone === localStorage['quota.phone']
+    && __native.quota.some(x => x.fn === 'forbidStart')), JSON.stringify(await page.evaluate(() => self.__starts)));
+  await page.evaluate(() => { __native.fire('Quota.countdownStartToken', { token: 'bb22' }); syncPhone(); }); await page.waitForTimeout(150);
+  check('  and nothing is saved while it is off', await page.evaluate(() => self.__starts.length === 2));
+  await page.evaluate(() => { __native.startToken = 'bb22'; toggleCountdown(); }); await page.waitForTimeout(150);
+  check('  on again saves it again', await page.evaluate(() => self.__starts.at(-1).fn === 'save_countdown_start' && self.__starts.at(-1).a.p_token === 'bb22'));
+  await page.evaluate(() => { __native.quota = []; self.__starts = []; return logout(); }); await page.waitForTimeout(300);
+  check('signing out takes it back too', await page.evaluate(() => self.__starts.some(x => x.fn === 'drop_countdown_start') && __native.quota.some(x => x.fn === 'forbidStart')));
 });
 
 await withNative(SIGNED_IN, async page => {
@@ -10319,6 +10351,87 @@ await withPage(null, async page => {
   await page.waitForTimeout(1500);
   check('the #test self-check passes', logs.some(l => l.includes('self-check ok')) && !logs.some(l => /assert/i.test(l)),
     logs.join(' | '));
+});
+
+// ---- a foldable, open (v220)
+// Told apart by width alone. Nothing is redrawn as the screen changes size, so what was typed
+// or filmed is where it was left.
+const across = page => page.evaluate(() => {
+  const box = s => { const e = document.querySelector(s); if (!e) return null; const r = e.getBoundingClientRect(); return r.width && r.height ? { x: Math.round(r.left), r: Math.round(r.right), y: Math.round(r.top), w: Math.round(r.width), h: Math.round(r.height) } : null; };
+  return { one: box('main .col1 > *'), two: box('main .col2 > *'), todo: box('main .todo'), bar: box('nav') || box('.tabs') || box('.bar'), wide: document.documentElement.scrollWidth <= innerWidth };
+});
+await withPage(NO_WHEEL, async page => {
+  await page.setViewportSize({ width: 382, height: 618 });
+  await settle(page);
+  await page.evaluate(() => { const m = document.querySelector('main'); m.__same = true; m.firstElementChild.__same = true; });
+  const shut = await across(page);
+  check('a foldable shut is the phone it was: one column, nothing beside it', !shut.todo && shut.wide, JSON.stringify(shut));
+  await page.setViewportSize({ width: 951, height: 669 });
+  await page.waitForTimeout(300);
+  const open = await across(page);
+  check('  open, what is left to do is on the left and the feed on the right', open.todo && open.two && open.one.r <= open.two.x && open.wide, JSON.stringify(open));
+  await page.setViewportSize({ width: 669, height: 951 });
+  await page.waitForTimeout(300);
+  const tall = await across(page);
+  check('  and turned round, the same', tall.todo && tall.two && tall.one.r <= tall.two.x && tall.wide, JSON.stringify(tall));
+  await page.setViewportSize({ width: 951, height: 669 });
+  await page.evaluate(() => quotaFold(465, 0, 20, 669));
+  await page.waitForTimeout(150);
+  const bent = await across(page);
+  check('  half open, neither column is under the hinge', bent.one.r <= 465 && bent.two.x >= 485 && bent.wide, JSON.stringify(bent));
+  await page.evaluate(() => groupDlg());
+  await page.waitForTimeout(300);
+  const d = await page.evaluate(() => { const r = $('#dlg').getBoundingClientRect(); return { open: $('#dlg').open, x: Math.round(r.left), r: Math.round(r.right) }; });
+  check('  nor is a sheet', d.open && d.x >= 485 && d.r <= 951, JSON.stringify(d));
+  await page.evaluate(() => { dlg(); quotaFold(); });
+  await page.waitForTimeout(150);
+  check('  flat again there is no hinge to keep clear of', await page.evaluate(() => !document.documentElement.classList.contains('folded')));
+  await page.setViewportSize({ width: 382, height: 618 });
+  await page.waitForTimeout(300);
+  check('  and none of it was drawn again', await page.evaluate(() => { const m = document.querySelector('main'); return m.__same && m.firstElementChild.__same; }));
+});
+await withPage(NO_WHEEL, async (page, alerts) => {
+  await page.setViewportSize({ width: 382, height: 618 });
+  await settle(page);
+  await camSpy(page);
+  await openForm(page);
+  await page.waitForTimeout(300);
+  await page.locator('#dlg input[name=amount]').fill('37');
+  const typed = () => page.evaluate(() => ({ v: document.querySelector('#dlg input[name=amount]')?.value, open: $('#dlg').open }));
+  await page.setViewportSize({ width: 951, height: 669 });
+  await page.waitForTimeout(300);
+  const a = await typed();
+  await page.setViewportSize({ width: 382, height: 618 });
+  await page.waitForTimeout(300);
+  const b = await typed();
+  check('opening and shutting mid-post keeps the number that was typed', a.v === '37' && a.open && b.v === '37' && b.open, JSON.stringify([a, b]));
+  await page.evaluate(() => { openCam(); });
+  await camReady(page);
+  await page.setViewportSize({ width: 951, height: 669 });
+  await page.waitForTimeout(400);
+  const cam = await page.evaluate(() => { const r = s => document.querySelector(s).getBoundingClientRect(), go = r('#camgo'), v = r('#camview');
+    return { step: CAM.step, in: go.width > 0 && go.bottom <= innerHeight && go.right <= innerWidth, view: v.width > 0 && v.right <= innerWidth + 1 }; });
+  check('  the camera is still running, all of it on the screen', cam.in && cam.view && cam.step !== 'error' && cam.step !== 'starting', JSON.stringify(cam));
+  // The phone changing over to its other camera stops the one in hand.
+  await page.evaluate(() => { dispatchEvent(new Event('resize')); CAM.stream.getVideoTracks()[0].stop(); camLost(CAM.token); });
+  await camReady(page);
+  check('  a camera that stops as the phone opens is asked for again, saying nothing', !alerts.length && await page.evaluate(() => $('#camwhy').hidden && CAM.stream?.getVideoTracks()[0].readyState === 'live'));
+  await page.evaluate(() => camLost(CAM.token));
+  check('  one that stops by itself still says so', await page.evaluate(() => !$('#camwhy').hidden && /stopped/.test($('#camwhy').textContent)));
+});
+
+// ---- the Apple and Google buttons, when the first ask got no answer (v220)
+await withNative({ session: null, providers: { apple: true, google: true } }, async page => {
+  await settle(page);
+  const shown = () => page.evaluate(() => [...document.querySelectorAll('#app .oauth')].map(b => b.classList[1]).join());
+  check('the App Store app has both buttons', await shown() === 'apple,google', await shown());
+  await page.evaluate(() => { self.__f = self.fetch; self.fetch = () => Promise.reject(new TypeError('offline')); S.providers = null; delete localStorage['quota.providers']; return peekProviders(); });
+  const none = await shown();
+  await page.evaluate(() => { self.fetch = self.__f; });
+  await page.waitForTimeout(1600);
+  check('  with no signal on the first ask there are none, and they come by themselves after', none === '' && await shown() === 'apple,google', JSON.stringify([none, await shown()]));
+  await page.evaluate(() => { self.fetch = () => Promise.reject(new TypeError('offline')); S.providers = null; return peekProviders(); });
+  check('  and from then on the last answer is there at once', await shown() === 'apple,google');
 });
 
 // Reports arrive a moment after the violation, so give the last ones time to land.

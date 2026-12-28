@@ -1,5 +1,5 @@
 // Self-check for message.ts. Run: node --experimental-strip-types message.test.ts
-import { stageAt, cardPayload, alertFor, type CardRow } from './message.ts';
+import { startPayload, startAgain, stageAt, cardPayload, alertFor, type CardRow } from './message.ts';
 
 const ok = (cond: unknown, msg: string) => { if (!cond) throw new Error('FAIL: ' + msg); console.log('  ok  ' + msg); };
 const min = 60000;
@@ -64,5 +64,15 @@ const bad = JSON.parse(cardPayload({ ...row, state: { streak: '1e9', unit: '<scr
 ok(bad.streak === 100000 && bad.unit === 'day' && bad.left.length === 120 && bad.crew === '' && !('extra' in bad), 'a bad state is cut down to the four fields, sane');
 ok(JSON.parse(cardPayload({ ...row, state: null }, now)).aps['content-state'].streak === 0, '  and a missing one is all defaults');
 ok(cardPayload({ ...row, state: { left: 'é'.repeat(200), crew: '😀'.repeat(200) } }, now).length < 4096, '  and the whole push stays under Apple\'s 4 KB');
+
+// ---- a card started from the server (schema v77)
+const go = JSON.parse(startPayload({ phone: 'p', token: 't', day: '2026-12-10', state: { streak: 14, unit: 'day', left: '20 pushups', crew: 'Sam is done' }, deadline: '2026-12-11T00:00:00Z' }, Date.UTC(2026, 11, 10, 22, 15))).aps;
+ok(go.event === 'start' && go.timestamp === Date.UTC(2026, 11, 10, 22, 15) / 1000, 'a start, stamped now');
+ok(go['attributes-type'] === 'QuotaActivityAttributes' && JSON.stringify(go.attributes) === JSON.stringify({ deadline: Date.UTC(2026, 11, 11) / 1000 }), '  naming the app\'s own attributes, with midnight in seconds');
+ok(JSON.stringify(Object.keys(go['content-state']).sort()) === JSON.stringify(['crew', 'done', 'left', 'stage', 'streak', 'unit']) && go['content-state'].stage === 2 && go['content-state'].done === false, '  with exactly the ContentState keys, at stage 2');
+ok(go['stale-date'] === go.attributes.deadline && !('dismissal-date' in go), '  stale at midnight');
+ok(go.alert.title === "Today isn't done yet" && go.alert.body === '20 pushups to go before midnight.' && !('sound' in go.alert), '  with the alert Apple asks for, and no sound');
+ok(JSON.parse(startPayload({ phone: 'p', token: 't', day: '2026-12-10', state: null, deadline: '2026-12-11T00:00:00Z' }, Date.UTC(2026, 11, 10, 23, 31))).aps['content-state'].stage === 4, '  and one made up late starts at the stage it is');
+ok(startAgain(429) && startAgain(503) && !startAgain(0) && !startAgain(400) && !startAgain(200), 'asked for again only when Apple plainly did not take it');
 
 console.log('\nall liveactivity message checks passed');

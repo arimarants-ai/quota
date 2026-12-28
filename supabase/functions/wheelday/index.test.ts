@@ -126,6 +126,26 @@ try {
   r = await run();
   ok(r.body.updated === 1, 'the card asks again after a token from the future too', r);
 
+  // ---- a card started from here at 22:15 (schema v77)
+  const start = { phone: 'phone-one', token: 'start-secret', state: { streak: 14, unit: 'day', left: '20 pushups', crew: '' }, deadline: new Date(Date.now() + 63e5).toISOString(), day: '2026-12-10' };
+  const wrote = () => calls.filter(c => c.url.includes('live_activity_starts'));
+  db = (p, b) => p === 'rpc/countdown_starts_due' ? [200, [start]] : cards(p, b);
+  r = await run();
+  const sent = calls.filter(c => c.url.startsWith('https://api.push'));
+  ok(r.body.started === 1 && r.body.updated === 1 && sent[0].url.endsWith('/start-secret') && sent[0].body.aps.event === 'start', 'a card is started on a phone that is due one, beside the ones already up', r);
+  ok(!wrote().length, '  and it stays claimed for today');
+  apple = () => [410, { reason: 'Unregistered' }];
+  await run();
+  ok(wrote().length === 1 && /token=eq\.start-secret/.test(wrote()[0].url), '  a token Apple no longer knows is let go', wrote());
+  apple = () => [503, { reason: 'ServiceUnavailable' }];
+  await run();
+  ok(wrote().length === 1 && /started_day=eq\.2026-12-10/.test(wrote()[0].url) && wrote()[0].body.started_day === null, '  one Apple could not take is asked for again in a minute', wrote());
+  ok(!logged.some(l => l.includes('start-secret')), '  and no token is ever in the log', logged);
+  apple = () => [200, {}];
+  db = (p, b) => p === 'rpc/countdown_starts_due' ? [404, { code: 'PGRST202', message: 'no such function' }] : cards(p, b);
+  r = await run();
+  ok(r.status === 200 && r.body.updated === 1 && r.body.started === 0 && !logged.length, 'before v77 the cards already up go on as they were', logged);
+
   // ---- a post: the nudge is only for somebody who still owes something
   await load('notify');
   const people = [{ user_id: 'owes' }, { user_id: 'done' }];

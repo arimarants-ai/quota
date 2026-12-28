@@ -222,4 +222,15 @@ for (const [name, folder, targetId, groupId] of [['the app', 'App', '504EC3031FE
   const site = JSON.parse(read('app/.well-known/apple-app-site-association'));
   ok(site.webcredentials?.apps?.join() === 'MPM273PR2Q.app.hitquota.quota' && site.applinks.details[0].appIDs.join() === 'MPM273PR2Q.app.hitquota.quota', '  and the website names the app back, with its invite links as they were');
 }
+// Foldables: the screen turns only where it is wide, and nothing starts again when it changes.
+{
+  const view = read('native/ios/App/App/QuotaViewController.swift'), app = read('native/ios/App/App/AppDelegate.swift'), proj = read('native/ios/App/App.xcodeproj/project.pbxproj');
+  ok(/min\(b\.width, b\.height\) >= 600/.test(view) && /turns\(window\) \? \.all : \.portrait/.test(app), 'an iPhone turns only where its screen is as wide as a Duo is inside');
+  const flag = [...proj.matchAll(/"SWIFT_ACTIVE_COMPILATION_CONDITIONS\[sdk=(iphoneos|iphonesimulator)([\d.]+)\*\]" = "(DEBUG )?QUOTA_FOLD";/g)].map(m => +m[2]);
+  ok(view.includes('#if QUOTA_FOLD') && flag.length && flag.every(v => v >= 27.1), "  and the hinge is read only when built with an SDK that has it");
+  ok(view.includes('quotaFold(') && /function quotaFold\(x = 0, y = 0, w = 0, h = 0\)/.test(read('app/index.html')), '  the page takes what the phone tells it');
+  const man = read(`${A}/AndroidManifest.xml`), kept = [...man.matchAll(/android:configChanges="([^"]+)"/g)].map(m => m[1].split('|'));
+  ok(kept.length >= 2 && kept.every(k => ['orientation', 'screenSize', 'smallestScreenSize', 'screenLayout'].every(c => k.includes(c))), 'opening an Android foldable restarts neither the app nor its camera');
+  ok(/smallestScreenWidthDp >= 600/.test(java), '  and it turns only where it is wide');
+}
 console.log('PASS: the widgets hold together where no compiler looks');

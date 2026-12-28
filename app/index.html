@@ -1949,6 +1949,65 @@ main.chatting{padding:0;min-height:0;height:calc(100vh - var(--kb,0px));height:c
 /* A keyboard is up. No app puts its tab bar on top of one, and here it would sit over
    the box being typed into. */
 :root.keys .bar{display:none}
+/* ---- a wide screen: an iPhone Duo or any other foldable open, a tablet, a computer
+   By the width there is and never by what the device is called. Today on the left, the feed
+   on the right, and the tabs down the right-hand edge. It is all in here, with nothing in
+   the script asking how wide it is: opening, closing or turning a phone redraws nothing, so
+   whatever was being typed or filmed is still there. Narrow, .cols and the two inside it
+   are not boxes at all and the feed is exactly what it was.
+   --fold is where the hinge is (0 with none, or lying flat) and --foldw how much to keep
+   clear of; see quotaFold. The columns meet there instead of in the middle. */
+:root{--rail:0px;--wl:0px;--fold:0px;--foldw:0px}
+.cols,.col1,.col2{display:contents}
+.todo{display:none}
+@media(min-width:640px){
+  :root{--rail:calc(84px + env(safe-area-inset-right));--wl:env(safe-area-inset-left)}
+  .bar{left:auto;top:0;bottom:0;width:var(--rail);padding:env(safe-area-inset-top) env(safe-area-inset-right) env(safe-area-inset-bottom) 0;
+    grid-template-columns:1fr;grid-auto-rows:max-content;align-content:center;gap:2px;border-top:0;border-left:1px solid var(--line)}
+  .bar button{height:58px}
+  .bar .add{height:46px;margin:6px 0}
+  .bar .ind{display:none}
+  .bar.away{transform:translateX(28px)}
+  main{max-width:none;padding-left:max(var(--wl), calc((100vw - var(--rail) - 600px) / 2));padding-right:max(var(--rail), calc((100vw + var(--rail) - 600px) / 2))}
+  main.out{padding-left:max(var(--wl), calc((100vw - 600px) / 2));padding-right:max(env(safe-area-inset-right), calc((100vw - 600px) / 2))}
+  main.chatting{padding-left:max(var(--wl), calc((100vw - 600px) / 2));padding-right:max(env(safe-area-inset-right), calc((100vw - 600px) / 2))}
+  main.two{padding-left:max(var(--wl), calc((100vw - var(--rail) - 1080px) / 2));padding-right:max(var(--rail), calc((100vw + var(--rail) - 1080px) / 2))}
+  .cols{display:grid;grid-template-columns:minmax(0,2fr) minmax(0,3fr);align-items:start}
+  .col1,.col2{display:block;min-width:0}
+  .col1{position:sticky;top:0;max-height:100vh;max-height:100dvh;overflow-y:auto;overscroll-behavior:auto;scrollbar-width:none;padding-bottom:24px}
+  .col1::-webkit-scrollbar{display:none}
+  .col2{padding-top:calc(10px + env(safe-area-inset-top))}
+  .col1 .mini .goal{display:none}
+  .todo{display:block}
+  .todo .ppl{display:none}
+  .col2 .post .head .when{white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+  .todo .ghead h2,.todo .ghead h2 span{display:block;margin-left:0;white-space:normal}
+  .todo .ghead h2 span{margin-top:2px}
+  /* A screen sliding over another is as wide as the window, not the column. */
+  :root.moving #app,:root.grabbing #app{box-shadow:-10px 0 30px -12px rgba(0,0,0,.35)}
+  #ghost .inner{max-width:none;padding-left:max(var(--wl), calc((100vw - var(--rail) - 600px) / 2));padding-right:max(var(--rail), calc((100vw + var(--rail) - 600px) / 2))}
+  #ghost .inner.two{padding-left:max(var(--wl), calc((100vw - var(--rail) - 1080px) / 2));padding-right:max(var(--rail), calc((100vw + var(--rail) - 1080px) / 2))}
+}
+@media(min-width:800px){.cols{grid-template-columns:minmax(0,1fr) minmax(0,1fr)}}
+/* Half open, like a book: nothing sits across the hinge. The two columns part for it, and
+   everything that is one column wide keeps to the right of it. */
+:root.folded{--foldr:calc(var(--fold) + var(--foldw))}
+:root.folded main.two{padding-left:var(--wl);padding-right:var(--rail)}
+:root.folded .cols{grid-template-columns:calc(var(--fold) - var(--wl)) minmax(0,1fr);column-gap:var(--foldw)}
+:root.folded main:not(.two){padding-left:var(--foldr);padding-right:var(--rail)}
+:root.folded main:is(.out,.chatting){padding-right:env(safe-area-inset-right)}
+:root.folded .onewrap{margin-left:var(--foldr);margin-right:env(safe-area-inset-right);max-width:none}
+:root.folded dialog:not(#cam){margin-left:calc(var(--foldr) + 12px);margin-right:12px;width:auto;max-width:460px}
+:root.folded :is(#story,#make,#recap,#party){padding-left:var(--foldr)}
+:root.folded #cam .cambot{padding-left:calc(var(--foldr) + 26px)}
+:root.folded #cam .camtop{padding-left:calc(var(--foldr) + 14px)}
+:root.folded #cam .camwhy{left:calc(var(--foldr) + 24px)}
+:root.folded #cam :is(.camnote,.camzoom){left:calc((100% + var(--foldr)) / 2)}
+:root.folded :is(#sendbar,#err,#drop,#a2hs,.dfoot){left:calc(var(--foldr) + 12px);right:calc(var(--rail) + 12px)}
+:root.folded #toast{left:calc((100% + var(--foldr) - var(--rail)) / 2)}
+/* Half open the other way up, the hinge runs across: the tabs keep to the half below it. */
+:root.foldedx .bar{top:calc(var(--fold) + var(--foldw))}
+:root.foldedx dialog:not(#cam){margin-top:calc(var(--fold) + var(--foldw) + 8px);max-height:calc(100dvh - var(--fold) - var(--foldw) - 16px)}
 dialog{background:var(--sheet);color:var(--text);border:0;border-radius:24px 24px 0 0;width:100%;max-width:100%;
   margin:auto 0 var(--kb, 0px);max-height:calc(100dvh - var(--kb, 0px) - max(24px, env(safe-area-inset-top) + 12px));overflow:auto;
   overscroll-behavior:contain;
@@ -2515,7 +2574,7 @@ if (typeof supabase === 'undefined') {
 // Kept in step with VERSION in sw.js, and checked by test/static.test.mjs. It is what
 // answers "which build is this phone actually running", which is the first thing worth
 // knowing about a fault that only happens on somebody's own device.
-const BUILD = 'quota-v219';
+const BUILD = 'quota-v220';
 const SUPABASE_URL = 'https://txvjakpeyfnzigtsvmja.supabase.co';
 const SUPABASE_KEY = 'eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBhYmFzZSIsInJlZiI6InR4dmpha3BleWZuemlndHN2bWphIiwicm9sZSI6ImFub24iLCJpYXQiOjE3ODgyOTgzMDgsImV4cCI6MjEwMzg3NDMwOH0.W5YleWkxqjWFN-V9THtpO7Jcwy6LalqIYyAblXjkb9c';
 // Max video size. 50 MB is the hard cap on Supabase's free plan (verified: 50 MB uploads, 51 MB rejected).
@@ -4152,6 +4211,7 @@ function render() {
   // on screen — the splash, on a cold start — with a Retry that fails the same way.
   try {
     redraw('#app', screenHTML());
+    $('#app').classList.toggle('two', !!$('#app').querySelector(':scope > .cols'));
     // A post opened on its own sits in its own layer, so a redraw of the screen behind it
     // left it as it was: a reply written there did not appear until it was closed and
     // opened again, and a like counted up everywhere except in front of you.
@@ -4182,13 +4242,21 @@ function render() {
   const bar = $('#bar'), html = tab('feed', 'Feed') + tab('groups', 'Groups') + `<button class="add" onclick="startPost(${g ? g.id : 0})" title="Post proof" ${myGroups().length ? '' : 'disabled'}><svg viewBox="0 0 24 24"><path d="M12 5v14M5 12h14"/></svg></button>` + tab('friends', 'Friends') + tab('profile', 'Profile');
   if (bar.dataset.html !== html) { bar.innerHTML = html + '<i class="ind"></i>'; bar.dataset.html = html; }
   bar.querySelectorAll('button[data-tab]').forEach(b => b.classList.toggle('on', b.dataset.tab === S.tab));   // an inner screen keeps the tab it was opened from lit: openGroup sets groups, Settings and profiles leave S.tab as it was
-  const on = bar.querySelector('button.on'), ind = bar.querySelector('.ind');
-  ind.style.setProperty('--o', on ? 1 : 0);
-  if (on) ind.style.setProperty('--x', (on.offsetLeft + on.offsetWidth / 2 - 11) + 'px');
+  underTab();
   maybePractice();
   maybeTour();
   maybeWidgets();
 }
+
+// Where the underline goes, asked again when the screen changes size: a phone opened or turned
+// is not drawn again, and the tabs have moved.
+function underTab() {
+  const on = $('#bar button.on'), ind = $('#bar .ind');
+  if (!ind) return;
+  ind.style.setProperty('--o', on ? 1 : 0);
+  if (on) ind.style.setProperty('--x', (on.offsetLeft + on.offsetWidth / 2 - 11) + 'px');
+}
+addEventListener('resize', underTab);
 
 // ---- words that do not go on Quota
 // filter:start  (test/language.test.mjs lifts everything down to filter:end and runs it)
@@ -4468,15 +4536,17 @@ function feedView() {
     const w = S.wheels.find(x => x.id === sp.wheel_id);
     return {g, sp, w, need: requiredDays(w, sp), d: challengeDays(g, sp).length};
   })).filter(c => c.need);
-  return `<div class="hdr"><div class="top"><div class="logo">${LOGO(false)}Quota</div><span class="end">${helpBtn()}${chatIcon()}</span></div>
+  return `<div class="cols"><div class="col1"><div class="hdr"><div class="top"><div class="logo">${LOGO(false)}Quota</div><span class="end">${helpBtn()}${chatIcon()}</span></div>
     <div class="big"><b class="num">${cur}</b><div>${headLabel(gs)}<small>${bst ? `Best streak ${bst}` : 'no streak yet'}${lines.length ? ` · ${doneN} of ${lines.length} quota${lines.length === 1 ? '' : 's'} done` : ''}</small></div></div>
     ${chips.length ? `<div class="schips">${chips.map(c => `<button type="button" onclick="openGroup(${c.g.id})"><b>${plural(c.n, unitOf(c.g))}</b> \u00b7 ${esc(c.g.name)}</button>`).join('')}</div>` : ''}
-    ${lines.length || chals.length ? `<div class="mini">${lines.map(l => `<div><span>${esc(l.qq.metric)}${gs.length > 1 ? `<em>${esc(l.g.name)}</em>` : ''}</span><i class="${l.d >= l.qq.target ? 'done' : ''}" style="--w:${Math.min(100, l.d / l.qq.target * 100)}%"></i><b>${l.d}/${l.qq.target}${isTotal(l.g) ? ` ${esc(thisUnit(l.g))}` : ''}</b></div>`).join('')
+    ${lines.length || chals.length ? `<div class="mini">${lines.map(l => `<div class="goal"><span>${esc(l.qq.metric)}${gs.length > 1 ? `<em>${esc(l.g.name)}</em>` : ''}</span><i class="${l.d >= l.qq.target ? 'done' : ''}" style="--w:${Math.min(100, l.d / l.qq.target * 100)}%"></i><b>${l.d}/${l.qq.target}${isTotal(l.g) ? ` ${esc(thisUnit(l.g))}` : ''}</b></div>`).join('')
       }${chals.map(c => `<div><span>${esc(effChallenge(c.sp))}${gs.length > 1 ? `<em>${esc(c.g.name)}</em>` : ''}</span><i class="${c.d >= c.need ? 'done' : ''}" style="--w:${Math.min(100, c.d / c.need * 100)}%"></i><b>${c.d}/${c.need} challenge ${c.need === 1 ? 'day' : 'days'}</b></div>`).join('')}</div>` : ''}</div>`
+    + stillToDo(gs)
     + oweBanner()
     + practiceNote()
     + recapRow()
     + draftsRow()
+    + `</div><div class="col2">`
     + storyRow()
     + flagsBar()
     + (gs.length ? flagTip() : '')
@@ -4485,7 +4555,15 @@ function feedView() {
     + spinPrompt()
     + activityBox()
     + outboxCard()
-    + (gs.length ? feed(allFeed(), true, false, 'all') : `<div class="card empty"><b>No groups yet</b><p class="muted">Make one under Groups, or accept an invite. Proof from your groups shows up here.</p></div>`);
+    + (gs.length ? feed(allFeed(), true, false, 'all') : `<div class="card empty"><b>No groups yet</b><p class="muted">Make one under Groups, or accept an invite. Proof from your groups shows up here.</p></div>`)
+    + `</div></div>`;
+}
+// The left-hand column on a wide screen: the groups that still need something today, each as
+// it is on Groups. Always in the page and only shown when there is room, so that opening a
+// phone up is the stylesheet's doing and nothing is redrawn.
+function stillToDo(gs) {
+  const left = gs.filter(g => onDay(g) && stillOut(g).some(x => x.id === me().id));
+  return `<div class="todo"><h3>${left.length ? 'Still to do today' : 'All done for today'}</h3>${(left.length ? left : gs).map(groupCard).join('')}</div>`;
 }
 // The way to everything being questioned right now. It is in the feed rather than behind a
 // tab because it is a thing with a clock on it: something you have hours to answer, not a
@@ -9722,12 +9800,26 @@ async function nativeSignIn(provider) {
   // username, birthday and terms to go, and saveSetup() takes the invite when they are done.
   if (me()?.username) await takePendingJoin();
 }
-async function peekProviders() {
+// Asked until it is answered. One ask that failed, on a first open with no signal say, used
+// to leave the App Store app without its Apple and Google buttons until it was next started.
+// The last answer is kept and used meanwhile, so a second open does not wait at all.
+let peekT = 0;
+async function peekProviders(n = 0) {
+  clearTimeout(peekT);
+  const had = offers().join();
   try {
     const res = await fetch(`${SUPABASE_URL}/auth/v1/settings`, {headers: {apikey: SUPABASE_KEY}});
-    S.providers = (await res.json()).external || {};
-  } catch (e) { S.providers = {}; }        // no buttons is what not knowing looks like
-  render();
+    const on = res.ok && (await res.json()).external;
+    if (!on) throw new Error('no answer');
+    S.providers = on;
+    try { localStorage['quota.providers'] = JSON.stringify({apple: !!on.apple, google: !!on.google}); } catch (e) {}
+  } catch (e) {
+    if (!S.providers) try { S.providers = JSON.parse(localStorage['quota.providers'] || '{}'); } catch (e2) { S.providers = {}; }
+    if (n < 6) peekT = setTimeout(() => peekProviders(n + 1), 1000 * 2 ** n);
+  }
+  // Nobody typing has the box redrawn under them for a button they did not wait for.
+  const typing = n && /^(INPUT|TEXTAREA)$/.test(document.activeElement?.tagName || '');
+  if (!n || (!typing && offers().join() !== had)) render();
 }
 const OAUTH = {
   apple: ['Continue with Apple', '<svg viewBox="0 0 814 1000" aria-hidden="true"><path fill="currentColor" d="M788 341c-6 4-108 62-108 190 0 149 130 201 134 202 0 3-21 72-69 142-43 62-87 123-155 123s-86-40-164-40c-77 0-104 41-166 41S54 942 4 872C47 791 0 663 0 542c0-194 126-298 251-298 66 0 121 44 163 44 39 0 101-46 176-46 29 0 131 3 198 99zM554 159c31-37 53-88 53-139 0-7-1-14-2-20-51 2-111 34-147 76-29 32-55 84-55 136 0 8 1 15 2 18 3 1 8 1 14 1 45 0 102-30 135-72z"/></svg>'],
@@ -10443,7 +10535,7 @@ const LEGAL = {
 <li><b>Your sign-in.</b> A token that keeps you logged in, so the app does not ask for your password every time. Logging out removes it.</li>
 <li><b>A copy of what you last saw</b> — your groups, posts and messages — so the app opens straight away, even without a connection. Logging out removes it.</li>
 <li><b>Proof waiting to go up.</b> A clip or picture that could not be sent is kept until it can be, so a take you cannot film again is not lost. So is your last recording, for a few hours, in case you leave the post screen before posting it.</li>
-<li><b>What the widgets show.</b> If you use Quota's widgets or the countdown on your lock screen, the app leaves your streak, what is left today, and which of your crew are done where the phone can show them.</li>
+<li><b>What the widgets show.</b> If you use Quota's widgets or the countdown on your lock screen, the app leaves your streak, what is left today, and which of your crew are done where the phone can show them. For the countdown, an iPhone also gives us an address that only reaches that card, which is how we start it at 10:15 PM and keep it right with Quota shut. Turning the countdown off, or signing out, deletes it.</li>
 <li><b>Dark mode</b>, so the app opens the way you left it.</li>
 <li><b>Which camera you used last</b>, front or back.</li>
 <li><b>How fast your last upload went</b>, so the next progress bar can estimate itself.</li>
@@ -11681,12 +11773,13 @@ function ghostBox(y) {
 }
 function ghostTake(y) {
   const inner = ghostBox(y), app = $('#app');
+  inner.classList.toggle('two', app.classList.contains('two'));
   while (app.firstChild) inner.appendChild(app.firstChild);
   return $('#ghost');
 }
 // The one being dragged towards has nowhere to be taken from: it does not exist yet, so
 // this one really is markup.
-function ghostDraw(html, y) { ghostBox(y).innerHTML = html; return $('#ghost'); }
+function ghostDraw(html, y) { const i = ghostBox(y); i.innerHTML = html; i.classList.toggle('two', !!i.querySelector(':scope > .cols')); return $('#ghost'); }
 function layer(under, over) {
   document.documentElement.classList.add('moving');
   under.style.zIndex = '1'; $('#dim').style.zIndex = '2'; over.style.zIndex = '3';
@@ -13440,7 +13533,8 @@ if (NATIVE) { checkCam(); plug('App')?.addListener('resume', checkCam); }
 // every write reloads every Quota widget on the phone.
 //
 // The countdown starts at 10:15pm on the phone's clock, if a quota is expected today and
-// nothing is done yet. Only the app starts it, while it is open. From then on it gets louder
+// nothing is done yet. The app starts it while it is open, and on iOS 17.2 and later the
+// server does while it is shut (allowStart, below). From then on it gets louder
 // in stages to midnight (quotaStage), and ends the moment a goal is done in any group: from
 // here while the app is open, and from the server while it is shut, by a push to the card's
 // own token (supabase/functions/liveactivity), which this hands on to the server.
@@ -13476,14 +13570,52 @@ function saveCard() {
   // Which phone it is on (v72), so signing out or in on it can take the card with it.
   const said = pushSaid(), row = {activity_id: card.id, user_id: m.id, token: card.token,
     deadline: new Date(card.deadline * 1000).toISOString(), day: today(), tz, state: cardSays,
-    updated_at: new Date().toISOString(), endpoint: said.user === m.id && said.endpoint || null};
+    updated_at: new Date().toISOString(), endpoint: said.user === m.id && said.endpoint || null, phone: phoneName()};
   sb.from('live_activity_tokens').upsert(row)
     .then(r => {
-      // Before v72 there is no endpoint column: saved without it, as it always was.
-      if (r.error && (r.error.code === 'PGRST204' || r.error.code === '42703')) { delete row.endpoint; return sb.from('live_activity_tokens').upsert(row); }
+      // Before v77 there is no phone column: saved without it, as it always was.
+      if (r.error && (r.error.code === 'PGRST204' || r.error.code === '42703')) { delete row.phone; return sb.from('live_activity_tokens').upsert(row); }
       return r;
     })
     .then(({error}) => error && console.warn('Quota: could not save the countdown token', error));
+}
+// ---- the card started from the server (schema v77), so 10:15 does not need Quota open
+// From iOS 17.2 a phone has a token that lets a card be started on it. This saves it under a
+// name made up here for this phone, once a day and whenever it changes, and hands the phone
+// the key that comes back, which is what it answers with when a card turns up while the app
+// is shut. A phone without such a token (an older iPhone, or Live Activities off) has nothing
+// to save and goes on as it always did.
+function phoneName() {
+  try { return localStorage['quota.phone'] ||= crypto.randomUUID ? crypto.randomUUID() : hex(crypto.getRandomValues(new Uint8Array(16))); } catch (e) { return null; }
+}
+let startAsked = '';                          // whose, and for which day, it was last saved
+async function allowStart(given = '') {
+  const Q = plug('Quota'), m = me(), phone = phoneName();
+  if (!Q || !NATIVE || device() !== 'ios' || !m || !m.username || !phone || !countdownOn()) return;
+  const ask = `${m.id} ${today()}`;
+  if (ask === startAsked && !given) return;
+  startAsked = ask;
+  try {
+    const token = given || ((await Q.startToken?.()) || {}).token;
+    if (!token) return;                       // it comes later, as countdownStartToken, or never
+    const said = pushSaid(), {data: key, error} = await sb.rpc('save_countdown_start', {p_phone: phone, p_token: token,
+      p_tz: Intl.DateTimeFormat().resolvedOptions().timeZone || 'UTC', p_endpoint: said.user === m.id && said.endpoint || null});
+    if (noRpc(error)) return;                 // before v77
+    if (error) throw error;
+    // Switched off or signed out while that was on its way.
+    if (!countdownOn() || (me() || {}).id !== m.id) return forbidStart();
+    await Q.allowStart({url: SUPABASE_URL, anon: SUPABASE_KEY, key});
+  } catch (e) { startAsked = ''; console.warn('Quota: could not save the start token', e && e.message); }
+}
+// Off, or signed out: the server forgets this phone, and the phone takes down a card that
+// was already on its way.
+function forbidStart() {
+  const Q = plug('Quota');
+  startAsked = '';
+  if (!Q || !NATIVE || device() !== 'ios') return Promise.resolve();
+  Promise.resolve(Q.forbidStart?.()).catch(() => {});
+  return me() ? Promise.resolve(sb.rpc('drop_countdown_start', {p_phone: phoneName()})).then(({error}) => {
+    if (error && !noRpc(error)) console.warn('Quota: could not forget the start token', error.message); }) : Promise.resolve();
 }
 // Done, or not wanted any more: the server stops at once rather than on its next look.
 function dropCard(id) {
@@ -13590,6 +13722,7 @@ function syncPhone(now = new Date()) {
   if (!Q) return;
   const t = todayForPhone(), said = JSON.stringify(t);
   if (said !== phoneSaid) { phoneSaid = said; Q.setWidget(t).catch(e => console.error('Widget', e)); }
+  allowStart();
   const late = now.getHours() * 60 + now.getMinutes() >= LAST_CALL;
   // A goal done in any group today is the day done, for the card as for the widgets and the
   // streak: it never comes up after that, and goes the moment it happens.
@@ -13629,7 +13762,7 @@ function toggleCountdown() {
   else {
     if (Q) Q.endCountdown({done: false}).catch(e => console.error('Countdown', e));
     card = null; cardSays = null; countdownSaid = 'off';
-    dropCard();
+    dropCard(); forbidStart();
   }
   render();
 }
@@ -13649,6 +13782,7 @@ if (plug('Quota')) {
   // The card's push token, when the phone has one and whenever it changes; and the card
   // going, ended or swiped away, after which there is nothing for the server to push to.
   plug('Quota').addListener('countdownToken', t => { card = t; saveCard(); });
+  plug('Quota').addListener('countdownStartToken', ({token}) => { if (token) allowStart(token); });
   plug('Quota').addListener('countdownEnded', ({id}) => dropCard(id));
   plug('App')?.addListener('appUrlOpen', ({url}) => {
     if (/^hitquota:\/\/record/.test(url || '')) return recordFromPhone();
@@ -13913,6 +14047,7 @@ function camNote(msg, ms = 2400) {
   n.textContent = msg || ''; n.hidden = !msg;
   if (msg) CAM.noteT = setTimeout(() => { n.hidden = true; }, ms);
 }
+let camTurned = 0;                            // when the screen last changed size
 function camLost(my) {
   if (my !== CAM.token || !camOpen()) return;
   if (CAM.rec) return camStopRec();        // what was filmed up to here is kept
@@ -13920,6 +14055,10 @@ function camLost(my) {
   if (CAM.dualNow) { const f = CAM.dualNow; CAM.dualNow = null; f(); }
   if (CAM.dualWas) { CAM.facing = CAM.dualWas; CAM.dualWas = null; CAM.dualShot = null; }
   $('#cam').classList.remove('second');
+  // A phone opened or shut has other cameras to look through, and the one in hand can stop as
+  // it changes over. That is not something to be told about: the camera is asked for again.
+  // Once, so a camera that really has stopped still says so.
+  if (Date.now() - camTurned < 4000 && !document.hidden) { camTurned = 0; return void startCam(); }
   camStopTracks();
   CAM.step = 'error';
   camWhy('The camera stopped. Try again.');
@@ -14577,7 +14716,7 @@ addEventListener('pagehide', e => {
   if (CAM.rec) return e.persisted ? camPauseRec() : camStopRec();
   if (!e.persisted) camStopTracks();
 });
-addEventListener('resize', camFit);
+addEventListener('resize', () => { camTurned = Date.now(); camFit(); });
 
 function phoneCam(what = 'post', photo = false) {
   camFor = what;
@@ -15974,7 +16113,7 @@ async function disablePush() {
 // if it could not finish, claim_push at the next sign-in puts the row right.
 const RELEASE_MS = 3000;
 async function releasePhone() {
-  const m = me(), said = pushSaid(), id = card && card.id;
+  const m = me(), said = pushSaid(), id = card && card.id, forgot = forbidStart();
   forgetPhone();
   if (!m) return;
   const net = (async () => {
@@ -15986,6 +16125,7 @@ async function releasePhone() {
       else if (error) throw error;
     }
     if (id) await sb.from('live_activity_tokens').delete().eq('user_id', m.id).eq('activity_id', id);
+    await forgot;
   })().catch(e => console.warn('Quota: could not let go of this phone', e));
   await Promise.race([net, new Promise(r => setTimeout(r, RELEASE_MS))]);
 }
@@ -15997,6 +16137,8 @@ function forgetPhone() {
   card = null; cardSays = null; countdownSaid = 'off';
   if (!Q) return;
   Q.endCountdown({done: false}).catch(e => console.error('Countdown', e));
+  startAsked = '';
+  Promise.resolve(Q.forbidStart?.()).catch(() => {});
   const out = {signedIn: false, posted: false};
   phoneSaid = JSON.stringify(out);
   Q.setWidget(out).catch(e => console.error('Widget', e));
@@ -16332,6 +16474,28 @@ function fitBar() {
   root.style.setProperty('--kb', `${gap > 4 ? gap : 0}px`);
   root.classList.toggle('keys', keys || gap > KEYBOARD);
 }
+// The hinge of a phone that folds, while it is half open: where it is on the page and how
+// much room to leave it, in the page's own pixels. The iPhone app says so (QuotaViewController,
+// from UIKit's reserved regions), and a browser that has viewport segments is asked itself.
+// Lying flat or shut there is no hinge to keep clear of, and it is told nothing or zeros.
+function quotaFold(x = 0, y = 0, w = 0, h = 0) {
+  const root = document.documentElement, up = h > w, on = h > 0 || w > 0;
+  root.classList.toggle('folded', on && up && x > 200 && innerWidth - x - w > 280);
+  root.classList.toggle('foldedx', on && !up && y > 120 && innerHeight - y - h > 280 && innerWidth >= 640);
+  root.style.setProperty('--fold', `${on ? Math.round(up ? x : y) : 0}px`);
+  root.style.setProperty('--foldw', `${on ? Math.round(up ? w : h) : 0}px`);
+}
+let segged = false;                           // whether the hinge known of came from there
+function askFold() {
+  const s = self.viewport && self.viewport.segments;
+  if (!s) return;
+  if (s.length !== 2) { if (segged) quotaFold(); segged = false; return; }
+  segged = true;
+  const [a, b] = s;
+  b.left >= a.right ? quotaFold(a.right, 0, Math.max(1, b.left - a.right), innerHeight) : quotaFold(0, a.bottom, innerWidth, Math.max(1, b.top - a.bottom));
+}
+addEventListener('resize', askFold);
+askFold();
 if (self.visualViewport) {
   visualViewport.addEventListener('resize', fitBar);
   visualViewport.addEventListener('scroll', fitBar);

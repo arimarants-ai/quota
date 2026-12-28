@@ -371,6 +371,32 @@ export function cardPayload(row: CardRow, now = Date.now()): string {
   });
 }
 
+// ---- a card started from here (schema v77), on iOS 17.2 and later
+
+// One row of countdown_starts_due(): a phone to start a card on, and what it says.
+export type StartRow = { phone: string; token: string; state: Record<string, unknown> | null; deadline: string; day: string };
+
+/** The ActivityKit push that starts a card. `attributes` matches QuotaActivityAttributes. */
+export function startPayload(row: StartRow, now = Date.now()): string {
+  const s = clean(row.state);
+  const deadline = Math.floor(new Date(row.deadline).getTime() / 1000);
+  return JSON.stringify({
+    aps: {
+      timestamp: Math.floor(now / 1000),
+      event: 'start',
+      'attributes-type': 'QuotaActivityAttributes',
+      attributes: { deadline },
+      'content-state': { ...s, done: false, stage: Math.max(2, stageAt(now, deadline * 1000)) },
+      'stale-date': deadline,
+      // Apple will not start a card without an alert. No sound: the card the app starts has none.
+      alert: { title: "Today isn't done yet", body: s.left ? `${s.left} to go before midnight.` : 'Finish before midnight.' },
+    },
+  });
+}
+
+/** Whether a start Apple refused is worth asking for again: only when it plainly did not go out. */
+export const startAgain = (status: number) => status === 429 || status >= 500;
+
 // The lock screen card, while Quota is shut: louder at each stage to midnight, ended the
 // moment a goal is done, and taken away at midnight if it was not (schema.sql v71).
 //
@@ -378,6 +404,9 @@ export function cardPayload(row: CardRow, now = Date.now()): string {
 // public.live_activity_due() decides what each card gets and claims it as it returns it, so
 // an overlapping run or a retried call cannot push the same stage twice. This only sends,
 // and lets a card go when Apple says its token is gone. No token is ever logged or returned.
+//
+// It also starts the card at 22:15 where the person is, on phones that can be sent one
+// (schema.sql v77, countdown_starts_due), claimed the same way: one a phone a day.
 
 const SUPABASE_URL = Deno.env.get('SUPABASE_URL')!;
 const SERVICE_KEY = Deno.env.get('SUPABASE_SERVICE_ROLE_KEY')!;
@@ -391,6 +420,22 @@ shareApnsToken((token, kid) => rest('rpc/share_push_token', { method: 'POST', bo
 Deno.serve(async (req) => {
   // The cron job is the only caller.
   if (!sameSecret(req.headers.get('x-hook-secret'), HOOK_SECRET)) return new Response('forbidden', { status: 403 });
+
+  // Before v77 there is no such function, and the cards already up still have to be seen to.
+  const starts: StartRow[] = await rest('rpc/countdown_starts_due', { method: 'POST', body: '{}' }).catch((e) => {
+    if (!notThere(e)) console.error('liveactivity: no starts', String(e));
+    return [];
+  });
+  const started = await Promise.all(starts.map(async (s) => {
+    const row = `live_activity_starts?phone=eq.${encodeURIComponent(s.phone)}`;
+    let status = 0;
+    try { status = await sendLiveActivity(s.token, startPayload(s)); } catch (e) { console.error('liveactivity: a start did not go out', String(e)); }
+    // Not this phone's token any more, or the app is gone; or Apple could not take it now.
+    if (status === 410) await rest(`${row}&token=eq.${s.token}`, { method: 'DELETE' }).catch(() => {});
+    else if (startAgain(status)) await rest(`${row}&started_day=eq.${s.day}`, { method: 'PATCH', body: JSON.stringify({ started_day: null }) }).catch(() => {});
+    if (status !== 410 && (status < 200 || status >= 300)) console.error('liveactivity: a start was refused', status);
+    return status;
+  }));
 
   const cards: CardRow[] = await rest('rpc/live_activity_due', { method: 'POST', body: '{}' });
   const results = await Promise.all(cards.map(async (c) => {
@@ -409,6 +454,7 @@ Deno.serve(async (req) => {
   const failed = results.filter(r => r.status !== 410 && (r.status < 200 || r.status >= 300));
   if (failed.length) console.error('liveactivity: pushes refused', failed.map(r => ({ status: r.status, error: r.error })));
   return Response.json({
+    started: started.filter(s => s >= 200 && s < 300).length,
     cards: cards.length,
     updated: results.filter(r => r.event === 'update' && r.status >= 200 && r.status < 300).length,
     ended: results.filter(r => r.event === 'end' && r.status >= 200 && r.status < 300).length,
