@@ -6394,6 +6394,40 @@ await withPage(SIGNED_IN, async page => {
     && /Likes and reactions/.test(await page.innerText('#dlg')));
   await page.evaluate(() => { dlg(); location.hash = '#likes-' + S.posts[0].id; }); await page.waitForTimeout(600);
   check('  and so does a notification', await page.evaluate(() => $('#dlg').open && location.hash === ''));
+  await page.evaluate(() => dlg()); await page.waitForTimeout(350);
+  // The like the notification is about is newer than what the app has loaded.
+  await page.evaluate(() => {
+    const id = S.posts[0].id;
+    S.likes = []; S.reacts = []; render();
+    self.__likes = [{post_id: id, user_id: 'u2', created_at: new Date().toISOString()}];
+    location.hash = '#likes-' + id;
+  });
+  await page.waitForTimeout(1500);
+  check('    whose list catches up with the like it is about', /Sam/i.test(await page.innerText('#dlg'))
+    && !/No likes yet/.test(await page.innerText('#dlg')), await page.innerText('#dlg'));
+  await page.evaluate(() => dlg()); await page.waitForTimeout(350);
+  await page.evaluate(() => { goTarget('#likes-' + S.posts[0].id); dlg(); });
+  await page.waitForTimeout(1500);
+  check('    and one already closed stays closed', !await page.evaluate(() => $('#dlg').open));
+});
+
+// ---- your own like on your own comment
+await withPage(SIGNED_IN, async page => {
+  await page.setViewportSize({ width: 390, height: 844 });
+  await settle(page);
+  await page.evaluate(() => {
+    S.comments = [{id: 802, postId: S.posts[0].id, userId: 'u1', body: 'mine', ts: Date.now() - 6e5}];
+    S.clikes = []; render();
+  });
+  const heart = page.locator('.clist .c .clk').first();
+  await heart.click(); await page.waitForTimeout(300);
+  check('your own comment can be liked', await heart.evaluate(b => b.classList.contains('on')));
+  await heart.click(); await page.waitForTimeout(300);
+  check('  and a second tap takes it back', !await heart.evaluate(b => b.classList.contains('on'))
+    && !await page.evaluate(() => $('#dlg').open) && (await page.evaluate(() => self.__clikes)).length === 0);
+  await page.evaluate(() => { S.clikes = [{c: 802, u: 'u2'}]; render(); });
+  await heart.click(); await page.waitForTimeout(300);
+  check('  once somebody else likes it, the heart shows who', /Liked this comment[\s\S]*Sam/i.test(await page.innerText('#dlg')));
 });
 
 // ---- reactions

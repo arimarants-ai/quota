@@ -7931,8 +7931,8 @@ function likedBy(p) {
 }
 function commentHeart(c) {
   const n = commentLikes(c.id).length, mine = iLikeComment(c.id), on = mine ? ' on' : '';
-  // On your own comment, once somebody has liked it, the heart shows who.
-  const list = c.userId === me().id && n;
+  // On your own comment, once somebody else has liked it, the heart shows who.
+  const list = c.userId === me().id && commentLikers(c.id).some(u => u !== me().id);
   return `<div class="clks"><button type="button" class="clk${on}" onclick="${list ? 'whoLikedComment' : 'toggleCommentLike'}(${c.id})" aria-label="${list ? 'Who liked this comment' : mine ? 'Unlike this comment' : 'Like this comment'}">${HEART}</button>${
     n ? `<button type="button" class="clkn" onclick="whoLikedComment(${c.id})" aria-label="Who liked this comment, ${plural(n, 'like')}">${num(n)}</button>` : ''}</div>`;
 }
@@ -7945,15 +7945,18 @@ const likerRow = (uid, mark) => {
   return `<div class="row lkrow">${av(u, 'lg')}<div class="grow"><b>${esc(name(u))}${uid === me().id ? ' (you)' : ''}</b><div class="muted">@${esc(u.username)}</div></div><span class="mark">${mark}</span></div>`;
 };
 const likerClose = '<button type="button" class="dlgx" onclick="dlg()" aria-label="Close">✕</button>';
+// Draws the list that is open once more, on the tab it is on.
+let likersAgain = () => {};
 // Everybody who liked or reacted to a post; tab is 'all', 'like' or one emoji.
 function whoLiked(id, tab = 'all') {
   const p = postOf(id);
   if (!p) return;
+  likersAgain = () => whoLiked(id, tab);
   const likers = postLikers(id), rx = reactsOn(id).filter(r => notBlocked(r.u));
   const all = [...new Set([...likers, ...rx.map(r => r.u)])];
   const ids = tab === 'all' ? all : tab === 'like' ? likers : rx.filter(r => r.e === tab).map(r => r.u);
   const t = (k, label) => `<button type="button" class="${k === tab ? 'on' : ''}" onclick="whoLiked(${id},${jsq(k)})">${label}</button>`;
-  dlg(`${likerClose}<h2>Likes and reactions</h2>
+  dlg(`${likerClose}<h2 class="lkhead">Likes and reactions</h2>
     <p class="muted">${p.userId === me().id ? 'Your' : `${esc(name(user(p.userId)))}'s`} post · +${effort(p)} · ${dayLabel(p.day)}</p>
     <div class="lktabs">${t('all', `All ${all.length}`)}${t('like', `♥ ${likers.length}`)}${[...new Set(rx.map(r => r.e))].map(e => t(e, `${esc(e)} ${rx.filter(r => r.e === e).length}`)).join('')}</div>
     ${ids.length ? ids.map(u => likerRow(u, (likers.includes(u) ? `<i>${HEART}</i>` : '') + `<span>${esc(rx.filter(r => r.u === u).map(r => r.e).join(''))}</span>`)).join('')
@@ -7962,8 +7965,9 @@ function whoLiked(id, tab = 'all') {
 function whoLikedComment(id) {
   const c = cmtOf(id);
   if (!c) return;
+  likersAgain = () => whoLikedComment(id);
   const ids = commentLikers(id);
-  dlg(`${likerClose}<h2>Liked this comment</h2>
+  dlg(`${likerClose}<h2 class="lkhead">Liked this comment</h2>
     <p class="muted"><b>${esc(name(user(c.userId)))}</b> ${esc(c.body)}</p>
     ${ids.length ? ids.map(u => likerRow(u, `<i>${HEART}</i>`)).join('') : '<p class="muted">No likes yet.</p>'}`);
 }
@@ -8036,6 +8040,18 @@ async function showLikers(kind, id) {
   const el = document.querySelector(`#app [data-post="${p.id}"]`);
   if (el) el.scrollIntoView({block: 'start'}); else openPost(p.id);
   whoLiked(p.id);
+}
+// From a notification, which can be about a like newer than anything loaded here: the list
+// opens at once with what there is, and is drawn again when the load brings the rest.
+async function likersFromNotice(kind, id) {
+  const fresh = load();
+  if (!me()) await fresh;
+  if (!me()) return;
+  await showLikers(kind, id);
+  await fresh;
+  if (!me() || !$('#dlg').open || $('#dlg').classList.contains('out') || !$('#dlg .lkhead')) return;
+  // The load keeps only the feed's own posts, so an older one is fetched and put back.
+  if (kind === 'p' ? postById(id) : S.comments.some(c => c.id === id)) likersAgain(); else await showLikers(kind, id);
 }
 function likeNote(kind, id, by, text, sub, fresh) {
   const p = postOf(kind === 'c' ? cmtOf(id)?.postId : id);
@@ -16778,7 +16794,7 @@ function goTarget(hash) {
   // before the list still lands on the post. Here it goes on to the list itself.
   if (toWho) { toWho = false; hash = (hash || '').replace(/^#post-/, '#likes-').replace(/^#comment-/, '#clikes-'); }
   const lk = /^#(likes|clikes)-(\d+)$/.exec(hash || '');
-  if (lk) { showLikers(lk[1] === 'likes' ? 'p' : 'c', +lk[2]); return; }
+  if (lk) { likersFromNotice(lk[1] === 'likes' ? 'p' : 'c', +lk[2]); return; }
   // An invite opened in a tab that was already running. The page does not reload for a
   // change of hash, so the catch at boot never sees it, and a link tapped into an open tab
   // used to do nothing at all. Signed in, it is taken; signed out, the welcome screen
