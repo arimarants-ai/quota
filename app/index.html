@@ -2574,7 +2574,7 @@ if (typeof supabase === 'undefined') {
 // Kept in step with VERSION in sw.js, and checked by test/static.test.mjs. It is what
 // answers "which build is this phone actually running", which is the first thing worth
 // knowing about a fault that only happens on somebody's own device.
-const BUILD = 'quota-v221';
+const BUILD = 'quota-v222';
 const SUPABASE_URL = 'https://txvjakpeyfnzigtsvmja.supabase.co';
 const SUPABASE_KEY = 'eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBhYmFzZSIsInJlZiI6InR4dmpha3BleWZuemlndHN2bWphIiwicm9sZSI6ImFub24iLCJpYXQiOjE3ODgyOTgzMDgsImV4cCI6MjEwMzg3NDMwOH0.W5YleWkxqjWFN-V9THtpO7Jcwy6LalqIYyAblXjkb9c';
 // Max video size. 50 MB is the hard cap on Supabase's free plan (verified: 50 MB uploads, 51 MB rejected).
@@ -5007,7 +5007,7 @@ function openStory(uid) {
   paintStory();
   trimClips();                             // the feed is behind a cover now: give its decoders back
 }
-function closeStory() { clearTimeout(storyTimer); clearTimeout(holdTimer); holdTimer = null; held = false;
+function closeStory() { letGoIn($('#story')); clearTimeout(storyTimer); clearTimeout(holdTimer); holdTimer = null; held = false;
   S.story = null; $('#story').classList.remove('held', 'pull', 'letgo', 'opening'); $('#story').removeAttribute('style');
   $('#story').hidden = true; $('#story').innerHTML = '';
   render(); watchClips(); }
@@ -5266,6 +5266,7 @@ function paintStory() {
   if (!st) return closeStory();
   box.hidden = false;
   box.classList.remove('held');
+  letGoIn(box);
   box.innerHTML = `<div class="track" id="strack">${paneHTML(S.story.uid, all, S.story.i, true)}</div>`;
   markSeen(st.id);
   clearTimeout(storyTimer);
@@ -7650,7 +7651,7 @@ function playClip(v, postId) {
 // The reel wears the player's state. Playing hides the glyph after showing the pause bars
 // for a moment; paused brings the play triangle straight back; ended rewinds the line.
 function clipState(v, st) {
-  if (st === 'play') watchPlay(v);
+  if (st === 'play') { onlyClip(v); watchPlay(v); }
   const reel = reelOf(v); if (!reel) return;
   reel.classList.toggle('playing', st === 'play');
   clearTimeout(reel._flash);
@@ -7690,16 +7691,22 @@ function watchPlay(v) {
     rescueClip(v);
   }, PLAY_WAIT);
 }
+// One clip at a time. Every other one stops and gives back its decoder, or a phone that runs
+// short of them freezes the picture of the one being watched with the sound still running.
+function onlyClip(v) {
+  document.querySelectorAll(CLIPS).forEach(o => {
+    if (o === v || o.tagName !== 'VIDEO' || !o.getAttribute('src')) return;
+    try { o.pause(); } catch (e) {}
+    releaseClip(o);
+    clipState(o, 'end');                   // it starts from the top next time, and its line says so
+  });
+}
 async function rescueClip(v) {
   const post = v.closest('[data-post]'), postId = post ? +post.dataset.post : null;
   const tries = +(v.dataset.rescued || 0);
   if (tries >= 2) { try { v.pause(); } catch (e) {} return bustMsg(v, "This clip isn't playing. Tap Retry."); }
   v.dataset.rescued = String(tries + 1);
-  document.querySelectorAll(CLIPS).forEach(o => {
-    if (o === v || o.tagName !== 'VIDEO' || !o.getAttribute('src')) return;
-    try { o.pause(); } catch (e) {}
-    releaseClip(o);
-  });
+  onlyClip(v);
   const url = (postId != null && await freshUrl(postId, v.dataset.x)) || v.dataset.src || v.getAttribute('src');
   if (!url) return bustMsg(v, 'This clip could not be loaded.');
   v.dataset.src = url; delete v.dataset.retried;
@@ -9688,7 +9695,7 @@ function openPost(id, slide = 0) {
   if (t && t.children[slide]) t.scrollLeft = t.children[slide].offsetLeft;
   watchClips();
 }
-function closePost() { S.one = null; $('#one').hidden = true; $('#one').innerHTML = ''; watchClips(); }
+function closePost() { letGoIn($('#one')); S.one = null; $('#one').hidden = true; $('#one').innerHTML = ''; watchClips(); }
 
 function welcomeView() {
   // Arriving on somebody's link is a different arrival: the screen says which group, so
@@ -13070,6 +13077,10 @@ let takeUrl = null;
 // page gets round to collecting it, and a phone has only a few. Every clip in the feed
 // shares them, so the ones this app made for its own use were turning the feed black.
 function unloadVideo(v) { if (!v) return; try { v.pause(); v.removeAttribute('src'); v.load(); } catch (e) {} }
+// Before a box is emptied or drawn again: a video thrown away with its source still on it
+// can hold its decoder for a good while after, and a few of those freeze the next clip's
+// picture with the sound still running.
+const letGoIn = box => box.querySelectorAll('video').forEach(unloadVideo);
 function dropTake() {
   const had = !!document.querySelector('#takeprev video');
   document.querySelectorAll('#takeprev video').forEach(unloadVideo);
