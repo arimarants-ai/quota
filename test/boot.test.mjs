@@ -2185,6 +2185,32 @@ await withPage({ ...SIGNED_IN, manyPosts: 3 }, async page => {
     end.fresh === 2 && end.bust && /Retry/.test(end.msg), JSON.stringify(end));
 });
 
+// A phone short of decoders freezes a clip's picture and lets its sound run on. So one clip
+// plays at a time, the rest hold nothing, and a story or a post that is put away lets go.
+await withPage({ ...SIGNED_IN, manyPosts: 3 }, async page => {
+  await settle(page);
+  const clip = await realClip(page);
+  const r = await page.evaluate(async u => {
+    const wait = ms => new Promise(r => setTimeout(r, ms));
+    const [a, b] = [...document.querySelectorAll('#app .reel video.proof')];
+    for (const v of [a, b]) { v.removeAttribute('src'); v.dataset.src = u; v.muted = v.loop = true; v.closest('.reel').classList.remove('bust'); }
+    const tap = v => playClip(v, +v.closest('[data-post]').dataset.post);
+    tap(a); await wait(300);
+    const first = !a.paused;
+    tap(b); await wait(300);
+    const out = {first, second: !b.paused, held: !!a.getAttribute('src'), looks: a.closest('.reel').className};
+    tap(a); await wait(300);
+    out.again = !a.paused && !b.getAttribute('src');
+    const put = (box, shut) => { box.innerHTML = `<video src="${u}"></video>`; const v = box.firstChild; shut(); return !v.getAttribute('src'); };
+    out.story = put($('#story'), closeStory);
+    out.one = put($('#one'), closePost);
+    return out;
+  }, clip);
+  check('starting a second clip stops the first and frees what it held', r.first && r.second && !r.held && !/playing|started/.test(r.looks), JSON.stringify(r));
+  check('  and the first plays again when it is tapped', r.again, JSON.stringify(r));
+  check('  and a story or a post put away lets go of its clip', r.story && r.one, JSON.stringify(r));
+});
+
 // A phone keeps only a handful of <video> elements loaded at once. A feed that hands a
 // source to every post at once spends that budget on clips nobody is looking at, and the
 // ones further down come up black — "sometimes someone else's video doesn't work".
