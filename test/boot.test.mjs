@@ -2483,7 +2483,10 @@ await withPage({ ...SIGNED_IN, photos: true }, async page => {
 await withPage(SIGNED_IN, async (page, alerts) => {
   await page.setViewportSize({ width: 390, height: 844 });
   await settle(page);
+  // Somebody else's: on your own post the heart shows who liked it instead.
+  await page.evaluate(() => { S.posts[0].userId = 'u2'; render(); });
   const heart = page.locator('.post .acts .lk').first();
+  const count = page.locator('.post .acts .lkn').first();
   const bubble = page.locator('.post .acts .cc').first();
   check('a post can be liked', await heart.count() === 1);
   await page.evaluate(() => { self.__v0 = document.querySelector('.post video'); });
@@ -2499,7 +2502,7 @@ await withPage(SIGNED_IN, async (page, alerts) => {
   }));
   // A blank where a number goes reads as something still loading. Zero is a number.
   check('  a post nobody has liked says nought, rather than nothing',
-    (await heart.innerText()).trim() === '0', await heart.innerText());
+    (await count.innerText()).trim() === '0', await count.innerText());
   check('    and so does its comment count', /^0 comments$/.test((await bubble.innerText()).trim()),
     await bubble.innerText());
 
@@ -2509,7 +2512,7 @@ await withPage(SIGNED_IN, async (page, alerts) => {
     await page.locator('.post .reel').count() > 0 && await page.locator('.post .reel video[src]').count() === 0);
   await heart.click({ timeout: 8000 }).catch(() => {});
   await page.waitForTimeout(200);
-  check('  tapping it counts at once', (await heart.innerText()).trim() === '1');
+  check('  tapping it counts at once', (await count.innerText()).trim() === '1');
   check('    and the clip is the same element it was, not a fresh black one',
     await page.evaluate(() => document.querySelector('.post video') === self.__v0));
   check('    and says it was you', await heart.evaluate(b => b.classList.contains('on')));
@@ -2518,35 +2521,36 @@ await withPage(SIGNED_IN, async (page, alerts) => {
 
   await heart.click({ timeout: 8000 }).catch(() => {});
   await page.waitForTimeout(200);
-  check('  and again takes it back', (await heart.innerText()).trim() === '0'
+  check('  and again takes it back', (await count.innerText()).trim() === '0'
     && !await heart.evaluate(b => b.classList.contains('on'))
     && (await page.evaluate(() => self.__likes)).length === 0,
-    (await heart.innerText()).trim());
+    (await count.innerText()).trim());
 
   // Two quick taps on the clip itself are a like, and two more take it back. Clicked from
   // the page rather than by mouse, because this post's clip is showing its failure card,
   // and what is being checked is what the clip does with a pair of taps.
   const pair = () => page.evaluate(() => { const v = document.querySelector('.post video.proof'); v._tapAt = 0; v.click(); v.click(); });
   await pair(); await page.waitForTimeout(150);
-  check('  two quick taps on the clip like it', (await heart.innerText()).trim() === '1'
+  check('  two quick taps on the clip like it', (await count.innerText()).trim() === '1'
     && await heart.evaluate(b => b.classList.contains('on')) && (await page.evaluate(() => self.__likes)).length === 1,
-    (await heart.innerText()).trim());
+    (await count.innerText()).trim());
   check('    with a heart over the clip to say so', await page.locator('.post .reel .burst:not(.off)').count() === 1);
   await pair(); await page.waitForTimeout(150);
-  check('    and two more take it back', (await heart.innerText()).trim() === '0'
+  check('    and two more take it back', (await count.innerText()).trim() === '0'
     && (await page.evaluate(() => self.__likes)).length === 0);
   await page.evaluate(() => { const v = document.querySelector('.post video.proof'); v._tapAt = 0; v.click(); });
   await page.waitForTimeout(400);
   await page.evaluate(() => document.querySelector('.post video.proof').click());
   await page.waitForTimeout(150);
-  check('    but two slow taps are just two taps', (await heart.innerText()).trim() === '0');
+  check('    but two slow taps are just two taps', (await count.innerText()).trim() === '0');
 
   // A big count is shortened the way counts are shortened everywhere, so five digits do
   // not walk across the clip.
+  await page.evaluate(() => { S.posts[0].userId = 'u1'; render(); });
   const shown = await page.evaluate(() => {
     const id = S.posts[0].id;
     const put = n => { S.likes = Array.from({length: n}, (_, i) => ({p: id, u: 'x' + i})); render();
-      return document.querySelector('.post .acts .lk b').textContent; };
+      return document.querySelector('.post .acts .lkn b').textContent; };
     const out = {a: put(999), b: put(1000), c: put(1200), d: put(15400), e: put(2400000)};
     S.likes = []; render(); return out;
   });
@@ -3629,7 +3633,7 @@ await withPage(SIGNED_IN, async page => {
   await heart.click();
   await page.waitForTimeout(300);
   check('  tapping it counts at once', await heart.evaluate(b => b.classList.contains('on'))
-    && /1/.test(await heart.innerText()), await heart.innerText());
+    && (await page.locator('.clist .c .clkn').first().innerText()) === '1');
   check('    with the like really sent', (await page.evaluate(() => self.__clikes)).length === 1,
     JSON.stringify(await page.evaluate(() => self.__clikes)));
   await heart.click();
@@ -6364,6 +6368,68 @@ await withPage(SIGNED_IN, async page => {
     && !/tap went wrong/.test(await page.innerText('#err')), await page.innerText('#err'));
 });
 
+// ---- who liked it
+await withPage(SIGNED_IN, async page => {
+  await page.setViewportSize({ width: 390, height: 844 });
+  await settle(page);
+  await page.evaluate(() => {
+    const id = S.posts[0].id, ts = Date.now() + 1000;
+    localStorage['likesSeen:u1'] = 1;
+    S.likes = [{p: id, u: 'u2', ts}]; S.reacts = [{p: id, u: 'u2', e: '🔥', ts}]; render();
+  });
+  check('a post says who liked it', /Liked by Sam/i.test(await page.locator('.post .lkby').first().innerText()));
+  await page.locator('.post .acts .lk').first().click();
+  check('  your own heart opens the list', /Likes and reactions[\s\S]*Sam[\s\S]*🔥/i.test(await page.innerText('#dlg'))
+    && (await page.evaluate(() => self.__likes)).length === 0);
+  await page.evaluate(() => dlg()); await page.waitForTimeout(350);
+  check('  the feed counts what is new', (await page.locator('.hdr .likesbtn i').innerText()).trim() === '2');
+  await page.locator('.hdr .likesbtn').click(); await page.waitForTimeout(600);
+  check('  and lists it in one place', await page.locator('.lknote').count() === 2
+    && /liked your proof/.test(await page.innerText('#app')));
+  await page.locator('.htabs button').nth(1).click();
+  check('  with what you liked beside it', /Nothing liked yet/.test(await page.innerText('#app')));
+  await page.locator('.htabs button').nth(0).click();
+  await page.locator('.lknote').first().click(); await page.waitForTimeout(500);
+  check('  a row lands on the post with its list open', await page.locator('.post').count() > 0
+    && /Likes and reactions/.test(await page.innerText('#dlg')));
+  await page.evaluate(() => { dlg(); location.hash = '#likes-' + S.posts[0].id; }); await page.waitForTimeout(600);
+  check('  and so does a notification', await page.evaluate(() => $('#dlg').open && location.hash === ''));
+  await page.evaluate(() => dlg()); await page.waitForTimeout(350);
+  // The like the notification is about is newer than what the app has loaded.
+  await page.evaluate(() => {
+    const id = S.posts[0].id;
+    S.likes = []; S.reacts = []; render();
+    self.__likes = [{post_id: id, user_id: 'u2', created_at: new Date().toISOString()}];
+    location.hash = '#likes-' + id;
+  });
+  await page.waitForTimeout(1500);
+  check('    whose list catches up with the like it is about', /Sam/i.test(await page.innerText('#dlg'))
+    && !/No likes yet/.test(await page.innerText('#dlg')), await page.innerText('#dlg'));
+  await page.evaluate(() => dlg()); await page.waitForTimeout(350);
+  await page.evaluate(() => { goTarget('#likes-' + S.posts[0].id); dlg(); });
+  await page.waitForTimeout(1500);
+  check('    and one already closed stays closed', !await page.evaluate(() => $('#dlg').open));
+});
+
+// ---- your own like on your own comment
+await withPage(SIGNED_IN, async page => {
+  await page.setViewportSize({ width: 390, height: 844 });
+  await settle(page);
+  await page.evaluate(() => {
+    S.comments = [{id: 802, postId: S.posts[0].id, userId: 'u1', body: 'mine', ts: Date.now() - 6e5}];
+    S.clikes = []; render();
+  });
+  const heart = page.locator('.clist .c .clk').first();
+  await heart.click(); await page.waitForTimeout(300);
+  check('your own comment can be liked', await heart.evaluate(b => b.classList.contains('on')));
+  await heart.click(); await page.waitForTimeout(300);
+  check('  and a second tap takes it back', !await heart.evaluate(b => b.classList.contains('on'))
+    && !await page.evaluate(() => $('#dlg').open) && (await page.evaluate(() => self.__clikes)).length === 0);
+  await page.evaluate(() => { S.clikes = [{c: 802, u: 'u2'}]; render(); });
+  await heart.click(); await page.waitForTimeout(300);
+  check('  once somebody else likes it, the heart shows who', /Liked this comment[\s\S]*Sam/i.test(await page.innerText('#dlg')));
+});
+
 // ---- reactions
 // More than a like: several different ones on the same post, from several people, sitting
 // in the corner of it rather than in a list underneath.
@@ -6420,11 +6486,18 @@ await withPage(SIGNED_IN, async page => {
   // Three floating now: the two 🔥 and this one. Each reaction is its own thing.
   check('  a different one floats alongside them', await reel.locator('.reacts button').count() === 3);
 
-  // Tapping your own takes it back.
+  // Tapping your own shows who reacted; picking it again takes it back.
   // It is bobbing, and Playwright will not press a thing that is moving. A thumb will.
   await reel.locator('.reacts button.mine').first().click({ force: true });
   await page.waitForTimeout(300);
-  check('  tapping your own takes it back', (await page.evaluate(() => self.__reacts)).length === 1,
+  check('  tapping your own shows who reacted', /Likes and reactions/.test(await page.innerText('#dlg'))
+    && (await page.evaluate(() => self.__reacts)).length === 2);
+  await page.evaluate(() => dlg()); await page.waitForTimeout(350);
+  await page.locator('.post .acts .react').first().click();
+  await page.waitForTimeout(150);
+  await page.locator('.post .reactpick button').first().click();
+  await page.waitForTimeout(300);
+  check('  and picking it again takes it back', (await page.evaluate(() => self.__reacts)).length === 1,
     JSON.stringify(await page.evaluate(() => self.__reacts)));
 
   // Nothing around them. A clipped or filtered box over a playing video shows up on iOS as a

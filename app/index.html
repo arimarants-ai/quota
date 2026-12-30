@@ -95,7 +95,7 @@ button.teal{background:var(--teal);color:var(--onteal)}
 button.small{padding:7px 12px;font-size:13px}
 /* On a panel that is itself the soft fill, a plain button takes the card's instead, so the
    depth comes from the fill rather than from a line round it. */
-.card button:where(:not(.primary,.teal,.ghost,.bad,.rg,.who,.pgo,.more,.lk,.react,.flg,.emo,.creply,.clk,.gtag,.top,.d,.rcard,.rshare,.s,.own,.plus,.bchip)),
+.card button:where(:not(.primary,.teal,.ghost,.bad,.rg,.who,.pgo,.more,.lk,.react,.flg,.emo,.creply,.clk,.gtag,.top,.d,.rcard,.rshare,.s,.own,.plus,.bchip,.lkn,.lkby,.clby,.clkn,.lknote)),
 .act button:where(:not(.primary,.teal,.ghost)){background:var(--card)}
 /* A finger needs about 44 points, and these are drawn smaller than that on purpose. The part
    that answers a tap is made bigger than the part that is drawn, so nothing moves. */
@@ -1269,9 +1269,9 @@ button.rg{border:0;font:inherit}
 .onewrap{max-width:600px;margin:0 auto;padding-bottom:calc(30px + env(safe-area-inset-bottom))}
 /* ---- talking to each other ----
    The icon top right of the feed, where every app that has one puts it. */
-.hdr .top .chatbtn{position:relative;background:none;padding:4px;color:var(--text);line-height:0}
-.hdr .top .chatbtn svg{width:25px;height:25px;fill:none;stroke:currentColor;stroke-width:1.9;stroke-linejoin:round}
-.hdr .top .chatbtn i{position:absolute;right:-3px;top:-3px;min-width:17px;height:17px;padding:0 4px;border-radius:var(--r-pill);
+.hdr .top .chatbtn,.hdr .top .likesbtn{position:relative;background:none;padding:4px;color:var(--text);line-height:0}
+.hdr .top .chatbtn svg,.hdr .top .likesbtn svg{width:25px;height:25px;fill:none;stroke:currentColor;stroke-width:1.9;stroke-linejoin:round}
+.hdr .top .chatbtn i,.hdr .top .likesbtn i{position:absolute;right:-3px;top:-3px;min-width:17px;height:17px;padding:0 4px;border-radius:var(--r-pill);
   background:var(--mk);color:var(--onmk);font-style:normal;font-size:10.5px;line-height:17px;text-align:center}
 /* ---- the example crews ----
    The real group page, under a dark bar that says it is an example and over a footer that
@@ -1814,6 +1814,35 @@ main.chatting{padding:0;min-height:0;height:calc(100vh - var(--kb,0px));height:c
 .acts .lk.on{color:#ff3b5c}
 .acts .lk.on svg{fill:#ff3b5c;stroke:#ff3b5c;animation:heart .35s cubic-bezier(.2,.8,.2,1)}
 @keyframes heart{0%{transform:scale(.6)}60%{transform:scale(1.25)}100%{transform:scale(1)}}
+/* Who liked and who reacted: the count, the names under a post or a comment, the list
+   behind them, and the screen that gathers them. */
+.acts .likes{display:flex;align-items:center;gap:2px}
+.acts .likes .lkn{position:relative;justify-content:center;min-width:24px;min-height:28px;padding:0 4px}
+.lkby{display:flex;align-items:center;gap:8px;width:100%;padding:6px 14px 2px;border:0;border-radius:0;background:none;color:var(--text);text-align:left;font-size:13px;font-weight:600}
+.lkfaces{display:flex;flex:none}
+.lkby .lkfaces .av{width:22px;height:22px;flex:none;font-size:10px;box-shadow:0 0 0 2px var(--card)}
+.lkby .lkfaces .av+.av{margin-left:-6px}
+.lktext{flex:1;min-width:0;line-height:1.35;overflow-wrap:anywhere}
+.lktext b{font-weight:800}
+.lkemo{flex:none;font-size:14px;letter-spacing:1px}
+.clist .c .clby{display:inline;background:none;border:0;padding:3px 0 0;margin-left:12px;font-size:12px;font-weight:700;color:var(--muted);text-align:left}
+.clist .c .clby b{display:inline;font-size:12px;color:var(--text)}
+.clks{display:flex;align-items:center;align-self:flex-start;flex:none}
+.clkn{background:none;border:0;padding:2px 4px;color:var(--muted);font-size:11.5px;font-weight:800;font-variant-numeric:tabular-nums}
+.lktabs{display:flex;gap:6px;overflow-x:auto;margin:12px 0 4px;scrollbar-width:none}
+.lktabs button{flex:none;padding:8px 13px;font-size:13px;font-weight:800;background:var(--soft);color:var(--text)}
+.lktabs button.on{background:var(--text);color:var(--bg)}
+.lkrow{padding:9px 0}
+.lkrow .mark{display:flex;align-items:center;gap:8px;flex:none;font-size:18px}
+.lkrow .mark i{display:block}
+.lkrow .mark svg{width:18px;height:18px;fill:#ff3b5c;stroke:#ff3b5c;display:block}
+.acard{padding-top:4px;padding-bottom:4px}
+.lknote{display:flex;align-items:center;gap:11px;width:100%;padding:11px 0;border:0;border-radius:0;background:none;color:var(--text);text-align:left;white-space:normal;font-size:13.5px;font-weight:600;line-height:1.35}
+.lknote .grow{flex:1;min-width:0;overflow-wrap:anywhere}
+.lknote b{font-weight:800}
+.lknote small{display:block;font-size:12px;color:var(--muted);font-weight:600}
+.lknote img{width:44px;height:44px;border-radius:var(--r-box);object-fit:cover;flex:none}
+.lknote .dotn{width:7px;height:7px;border-radius:50%;background:var(--mk);flex:none}
 .acts .cc{margin-left:auto;font-size:13px;font-weight:700;color:var(--muted)}
 /* Over the row it was opened from, not over the clip. */
 .reactpick{position:absolute;left:8px;bottom:calc(100% - 6px);z-index:5;display:flex;gap:2px;padding:6px;
@@ -2574,7 +2603,7 @@ if (typeof supabase === 'undefined') {
 // Kept in step with VERSION in sw.js, and checked by test/static.test.mjs. It is what
 // answers "which build is this phone actually running", which is the first thing worth
 // knowing about a fault that only happens on somebody's own device.
-const BUILD = 'quota-v222';
+const BUILD = 'quota-v223';
 const SUPABASE_URL = 'https://txvjakpeyfnzigtsvmja.supabase.co';
 const SUPABASE_KEY = 'eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBhYmFzZSIsInJlZiI6InR4dmpha3BleWZuemlndHN2bWphIiwicm9sZSI6ImFub24iLCJpYXQiOjE3ODgyOTgzMDgsImV4cCI6MjEwMzg3NDMwOH0.W5YleWkxqjWFN-V9THtpO7Jcwy6LalqIYyAblXjkb9c';
 // Max video size. 50 MB is the hard cap on Supabase's free plan (verified: 50 MB uploads, 51 MB rejected).
@@ -2810,7 +2839,7 @@ const jsq = s => esc(JSON.stringify(String(s ?? '')));
 // Made by a function rather than written out once, so the example crews (demoState) start
 // from exactly the same shape the app does and every screen finds what it expects.
 const freshS = () => ({find: null, asks: [], blocked: new Set(), mut: {}, cseen: {}, settle: [], joined: {}, noForfeits: true, creply: null, mreply: null, needEmail: false, emailLater: false, editEmail: false, email: '', emailTo: '', sentTo: '', sub: null, installAfter: null, more: 0, invited: undefined, me: null, profiles: {}, friends: [], groups: [], posts: [], comments: [], totals: [], invites: [], wheels: [], spins: [], ticks: [], likes: [], reacts: [], stories: [], seen: [], views: [], slikes: [], sreacts: [], badges: [], clikes: [], spost: {}, hist: [], feedEnd: {}, cursor: {}, days: {}, allFrom: 0, flags: [], fvotes: [], flag: null,
-  msgs: [], mreacts: [], reads: [], chat: null, flagFrom: null, who: null, pro: {}, settings: false, one: null, story: null, draft: null, openPost: null, fq: '', frows: [], fbusy: false, ferr: '', tab: 'feed', open: null, noComments: false, noFlags: false, noChat: false, auth: 'welcome', push: 'checking', booting: true, legal: null});
+  msgs: [], mreacts: [], reads: [], chat: null, flagFrom: null, who: null, likesOpen: false, likesTab: 'mine', likesSeen: 0, lkPosts: {}, lkCmts: {}, lkTried: new Set(), pro: {}, settings: false, one: null, story: null, draft: null, openPost: null, fq: '', frows: [], fbusy: false, ferr: '', tab: 'feed', open: null, noComments: false, noFlags: false, noChat: false, auth: 'welcome', push: 'checking', booting: true, legal: null});
 let S = freshS();
 const me = () => S.me;
 const user = id => S.profiles[id] || {id, username: '?'};
@@ -3663,15 +3692,15 @@ async function fetchAll() {
     q(sb.from('wheel_stages').select('*').order('seq')),
     q(sb.from('spins').select('*')),
     q(sb.from('wheel_days').select('*')),
-    q(sb.from('likes').select('post_id,user_id')),
-    q(sb.from('reactions').select('post_id,user_id,emoji')),
+    q(sb.from('likes').select('post_id,user_id,created_at')),
+    q(sb.from('reactions').select('post_id,user_id,emoji,created_at')),
     // A day is in the policy, so anything that comes back is by definition still running.
     q(sb.from('stories').select('*').order('created_at')),
     q(sb.from('story_views').select('story_id,user_id,seen_at')),
     q(sb.from('story_likes').select('story_id,user_id')),
     q(sb.from('story_reactions').select('story_id,user_id,emoji')),
     q(sb.from('badges').select('user_id,streak,earned_at')),
-    q(sb.from('comment_likes').select('comment_id,user_id')),
+    q(sb.from('comment_likes').select('comment_id,user_id,created_at')),
     // Softly: until the v27 block has been run these two tables do not exist, and a hard
     // failure here would take the whole load — and with it the whole app — down over a
     // feature that is simply not switched on yet. Comments have worked this way since v2.
@@ -3714,8 +3743,8 @@ async function fetchAll() {
     stages: stages.filter(st => st.wheel_id === w.id)}));
   S.spins = spins.map(sp => ({...sp, results: Array.isArray(sp.results) ? sp.results : []}));
   S.ticks = ticks;
-  S.likes = (likes || []).map(l => ({p: l.post_id, u: l.user_id}));
-  S.reacts = (reacts || []).map(r => ({p: r.post_id, u: r.user_id, e: r.emoji}));
+  S.likes = (likes || []).map(l => ({p: l.post_id, u: l.user_id, ts: Date.parse(l.created_at) || 0}));
+  S.reacts = (reacts || []).map(r => ({p: r.post_id, u: r.user_id, e: r.emoji, ts: Date.parse(r.created_at) || 0}));
   // Every like and reaction, a blocked person's included, for Crowd favorite (monthAwards).
   // Taken here because hideBlocked() takes theirs off the screen below.
   S.cheers = [...S.likes, ...S.reacts];
@@ -3727,7 +3756,7 @@ async function fetchAll() {
   S.slikes = (slikes || []).map(l => ({s: l.story_id, u: l.user_id}));
   S.sreacts = (sreacts || []).map(r => ({s: r.story_id, u: r.user_id, e: r.emoji}));
   S.badges = (badges || []).map(b => ({u: b.user_id, n: b.streak, ts: Date.parse(b.earned_at)}));
-  S.clikes = (clikes || []).map(l => ({c: l.comment_id, u: l.user_id}));
+  S.clikes = (clikes || []).map(l => ({c: l.comment_id, u: l.user_id, ts: Date.parse(l.created_at) || 0}));
   S.seen = S.views.filter(v => v.u === uid).map(v => v.s);
   // Signed one round trip for the lot, the way proof is. A story with no file is a card of
   // text and needs nothing.
@@ -3820,7 +3849,7 @@ async function fetchAll() {
   ]);
   S.noComments = !!ce; S.comments = withUnsent('c', unhide(cm || []).map(asComment));
   hideBlocked();
-  const ids = [...new Set([uid, ...S.blocked, ...S.friends, ...S.invites.flatMap(i => [i.from, i.to]), ...gm.map(m => m.user_id), ...S.posts.map(p => p.userId), ...Object.values(S.spost).map(p => p.userId), ...S.comments.map(c => c.userId), ...S.stories.map(x => x.u), ...S.views.map(v => v.u), ...S.slikes.map(l => l.u), ...S.sreacts.map(r => r.u)])];
+  const ids = [...new Set([uid, ...S.blocked, ...S.friends, ...S.invites.flatMap(i => [i.from, i.to]), ...gm.map(m => m.user_id), ...S.posts.map(p => p.userId), ...Object.values(S.spost).map(p => p.userId), ...S.comments.map(c => c.userId), ...S.stories.map(x => x.u), ...S.views.map(v => v.u), ...S.slikes.map(l => l.u), ...S.sreacts.map(r => r.u), ...S.likes.map(l => l.u), ...S.reacts.map(r => r.u), ...S.clikes.map(l => l.u)])];
   // Everybody's public side, and your own row in full. A birthday, a time zone and the like
   // are only ever readable as your own (v49); before that SQL is run, the old read still works.
   const [pub, mine] = await Promise.all([q(sb.from('profiles').select(PROFILE_COLS).in('id', ids)), sb.rpc('my_profile')]);
@@ -4094,6 +4123,7 @@ function screenHTML() {
   if (S.installAfter) return installView(S.installAfter);
   const g = S.open && S.groups.find(x => x.id === S.open && x.members.includes(m.id));
   return suspendedBar() + (S.chat ? (S.chat === 'list' ? chatsView() : chatView(S.chat))
+    : S.likesOpen ? likesView()
     : S.flag ? (S.flag === 'all' ? flagsView() : flagView(S.flag))
     : S.report ? reportView(S.report)
     : S.reports ? reportsView()
@@ -4536,7 +4566,7 @@ function feedView() {
     const w = S.wheels.find(x => x.id === sp.wheel_id);
     return {g, sp, w, need: requiredDays(w, sp), d: challengeDays(g, sp).length};
   })).filter(c => c.need);
-  return `<div class="cols"><div class="col1"><div class="hdr"><div class="top"><div class="logo">${LOGO(false)}Quota</div><span class="end">${helpBtn()}${chatIcon()}</span></div>
+  return `<div class="cols"><div class="col1"><div class="hdr"><div class="top"><div class="logo">${LOGO(false)}Quota</div><span class="end">${helpBtn()}${likesIcon()}${chatIcon()}</span></div>
     <div class="big"><b class="num">${cur}</b><div>${headLabel(gs)}<small>${bst ? `Best streak ${bst}` : 'no streak yet'}${lines.length ? ` · ${doneN} of ${lines.length} quota${lines.length === 1 ? '' : 's'} done` : ''}</small></div></div>
     ${chips.length ? `<div class="schips">${chips.map(c => `<button type="button" onclick="openGroup(${c.g.id})"><b>${plural(c.n, unitOf(c.g))}</b> \u00b7 ${esc(c.g.name)}</button>`).join('')}</div>` : ''}
     ${lines.length || chals.length ? `<div class="mini">${lines.map(l => `<div class="goal"><span>${esc(l.qq.metric)}${gs.length > 1 ? `<em>${esc(l.g.name)}</em>` : ''}</span><i class="${l.d >= l.qq.target ? 'done' : ''}" style="--w:${Math.min(100, l.d / l.qq.target * 100)}%"></i><b>${l.d}/${l.qq.target}${isTotal(l.g) ? ` ${esc(thisUnit(l.g))}` : ''}</b></div>`).join('')
@@ -7860,18 +7890,206 @@ const iLike = id => S.likes.some(l => l.p === id && l.u === me().id);
 // whose likes have not arrived.
 function acts(p, comments) {
   const n = likesOn(p.id).length, mine = iLike(p.id);
+  // On your own post the heart shows who liked it; two taps on the clip still like it.
+  const own = p.userId === me().id;
   return `<div class="acts">
-    <button type="button" class="lk${mine ? ' on' : ''}" onclick="toggleLike(${p.id})" aria-label="${mine ? 'Unlike' : 'Like'}, ${plural(n, 'like')}">
+    <span class="likes"><button type="button" class="lk${mine ? ' on' : ''}" onclick="${own ? 'whoLiked' : 'toggleLike'}(${p.id})" aria-label="${own ? 'Who liked this' : mine ? 'Unlike' : 'Like'}, ${plural(n, 'like')}">
       <svg viewBox="0 0 24 24"><path d="M12 20.5 4.2 13a4.8 4.8 0 0 1 6.8-6.8l1 1 1-1A4.8 4.8 0 0 1 19.8 13z"/></svg>
+    </button><button type="button" class="lkn" onclick="whoLiked(${p.id})" aria-label="Who liked this, ${plural(n, 'like')}">
       <b class="n">${num(n)}</b>
-    </button>
+    </button></span>
     <button type="button" class="react" onclick="pickReact(event,${p.id})" aria-label="React">
       <svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M9 10h.01M15 10h.01M8.5 14.5a4.5 4.5 0 0 0 7 0"/></svg>
     </button>
     ${flagButton(p)}
     <span class="cc">${num(comments)} ${comments === 1 ? 'comment' : 'comments'}</span>
-  </div>${flagStrip(p)}`;
+  </div>${likedBy(p)}${flagStrip(p)}`;
 }
+// ---- who liked it
+// The names behind the counts, and one screen that gathers them: what people did on yours,
+// and what you liked. All of it is read off the likes and reactions already loaded.
+const postOf = id => postById(id) || S.lkPosts[id];
+const cmtOf = id => S.comments.find(c => c.id === id) || S.lkCmts[id];
+const notBlocked = u => !S.blocked.has(u);
+const postLikers = id => likesOn(id).map(l => l.u).filter(notBlocked);
+const commentLikers = id => commentLikes(id).map(l => l.u).filter(notBlocked);
+// "you, Sam and 2 others", you first.
+function likerNames(ids) {
+  const m = me().id;
+  const l = [...new Set(ids)].sort((a, b) => (b === m) - (a === m)).map(u => `<b>${u === m ? 'you' : esc(name(user(u)))}</b>`);
+  if (l.length < 3) return l.join(' and ');
+  return l.length === 3 ? `${l[0]}, ${l[1]} and ${l[2]}` : `${l[0]}, ${l[1]} and <b>${l.length - 2} others</b>`;
+}
+function likedBy(p) {
+  const likers = postLikers(p.id), rx = reactsOn(p.id).filter(r => notBlocked(r.u));
+  const all = [...new Set([...likers, ...rx.map(r => r.u)])];
+  if (!all.length) return '';
+  return `<button type="button" class="lkby" onclick="whoLiked(${p.id})">
+    <span class="lkfaces">${all.slice(0, 3).map(u => av(user(u))).join('')}</span>
+    <span class="lktext">${likers.length ? `Liked by ${likerNames(likers)}` : `Reactions from ${likerNames(all)}`}</span>
+    <span class="lkemo">${esc([...new Set(rx.map(r => r.e))].slice(0, 4).join(''))}</span></button>`;
+}
+function commentHeart(c) {
+  const n = commentLikes(c.id).length, mine = iLikeComment(c.id), on = mine ? ' on' : '';
+  // On your own comment, once somebody else has liked it, the heart shows who.
+  const list = c.userId === me().id && commentLikers(c.id).some(u => u !== me().id);
+  return `<div class="clks"><button type="button" class="clk${on}" onclick="${list ? 'whoLikedComment' : 'toggleCommentLike'}(${c.id})" aria-label="${list ? 'Who liked this comment' : mine ? 'Unlike this comment' : 'Like this comment'}">${HEART}</button>${
+    n ? `<button type="button" class="clkn" onclick="whoLikedComment(${c.id})" aria-label="Who liked this comment, ${plural(n, 'like')}">${num(n)}</button>` : ''}</div>`;
+}
+const commentLikedBy = c => {
+  const ids = commentLikers(c.id);
+  return ids.length ? `<button type="button" class="clby" onclick="whoLikedComment(${c.id})">Liked by ${likerNames(ids)}</button>` : '';
+};
+const likerRow = (uid, mark) => {
+  const u = user(uid);
+  return `<div class="row lkrow">${av(u, 'lg')}<div class="grow"><b>${esc(name(u))}${uid === me().id ? ' (you)' : ''}</b><div class="muted">@${esc(u.username)}</div></div><span class="mark">${mark}</span></div>`;
+};
+const likerClose = '<button type="button" class="dlgx" onclick="dlg()" aria-label="Close">✕</button>';
+// Draws the list that is open once more, on the tab it is on.
+let likersAgain = () => {};
+// Everybody who liked or reacted to a post; tab is 'all', 'like' or one emoji.
+function whoLiked(id, tab = 'all') {
+  const p = postOf(id);
+  if (!p) return;
+  likersAgain = () => whoLiked(id, tab);
+  const likers = postLikers(id), rx = reactsOn(id).filter(r => notBlocked(r.u));
+  const all = [...new Set([...likers, ...rx.map(r => r.u)])];
+  const ids = tab === 'all' ? all : tab === 'like' ? likers : rx.filter(r => r.e === tab).map(r => r.u);
+  const t = (k, label) => `<button type="button" class="${k === tab ? 'on' : ''}" onclick="whoLiked(${id},${jsq(k)})">${label}</button>`;
+  dlg(`${likerClose}<h2 class="lkhead">Likes and reactions</h2>
+    <p class="muted">${p.userId === me().id ? 'Your' : `${esc(name(user(p.userId)))}'s`} post · +${effort(p)} · ${dayLabel(p.day)}</p>
+    <div class="lktabs">${t('all', `All ${all.length}`)}${t('like', `♥ ${likers.length}`)}${[...new Set(rx.map(r => r.e))].map(e => t(e, `${esc(e)} ${rx.filter(r => r.e === e).length}`)).join('')}</div>
+    ${ids.length ? ids.map(u => likerRow(u, (likers.includes(u) ? `<i>${HEART}</i>` : '') + `<span>${esc(rx.filter(r => r.u === u).map(r => r.e).join(''))}</span>`)).join('')
+      : '<p class="muted">No likes yet.</p>'}`);
+}
+function whoLikedComment(id) {
+  const c = cmtOf(id);
+  if (!c) return;
+  likersAgain = () => whoLikedComment(id);
+  const ids = commentLikers(id);
+  dlg(`${likerClose}<h2 class="lkhead">Liked this comment</h2>
+    <p class="muted"><b>${esc(name(user(c.userId)))}</b> ${esc(c.body)}</p>
+    ${ids.length ? ids.map(u => likerRow(u, `<i>${HEART}</i>`)).join('') : '<p class="muted">No likes yet.</p>'}`);
+}
+// What other people did on your posts and comments, newest first: likes gathered by the day,
+// each reaction on its own.
+function onYours() {
+  const m = me().id, mine = new Set([...S.hist.filter(h => h.userId === m && !h.removed), ...S.posts.filter(p => p.userId === m)].map(x => x.id));
+  const rows = new Map();
+  const add = (key, kind, id, l, verb) => {
+    const row = rows.get(key) || {kind, id, verb, ts: 0, by: []};
+    row.by.push(l); row.ts = Math.max(row.ts, l.ts || 0); rows.set(key, row);
+  };
+  const day = l => new Date(l.ts || 0).toDateString(), theirs = l => l.u !== m && notBlocked(l.u);
+  for (const l of S.likes) if (mine.has(l.p) && theirs(l)) add(`p:${l.p}:${day(l)}`, 'p', l.p, l, 'liked your proof');
+  for (const r of S.reacts) if (mine.has(r.p) && theirs(r)) add(`r:${r.p}:${r.u}:${r.e}`, 'p', r.p, r, `reacted ${esc(r.e)} to your proof`);
+  for (const l of S.clikes) if (theirs(l) && cmtOf(l.c)?.userId === m) add(`c:${l.c}:${day(l)}`, 'c', l.c, l, 'liked your comment');
+  return [...rows.values()].sort((a, b) => b.ts - a.ts).slice(0, 60);
+}
+// When the list was last opened, kept on this phone. The first time, nothing is new.
+const likesKey = () => `likesSeen:${me().id}`;
+function likesSeen() {
+  try { return +localStorage[likesKey()] || +(localStorage[likesKey()] = Date.now()); } catch (e) { return Date.now(); }
+}
+function likesIcon() {
+  const seen = likesSeen(), n = onYours().filter(r => r.ts > seen).length;
+  return `<button type="button" class="likesbtn" onclick="openLikes()" aria-label="Likes and reactions${n ? `, ${n} new` : ''}">${HEART}${n ? `<i class="num">${num(n)}</i>` : ''}</button>`;
+}
+function openLikes() {
+  S.likesSeen = likesSeen();
+  try { localStorage[likesKey()] = Date.now(); } catch (e) {}
+  S.likesOpen = true; S.likesTab = 'mine'; S.settings = false; S.lkTried = new Set();
+  stackOn();
+}
+function closeLikes() { S.likesOpen = false; stackOff(); }
+// A liked post can be further back than the feed has got to: asked for when the list needs
+// it, newest first, and kept beside the feed rather than in it.
+let lkLoading = Promise.resolve();
+function loadLiked(posts = [], cmts = []) {
+  const newest = list => [...list].sort((a, b) => b.ts - a.ts);
+  const m = me().id, mine = new Set(S.hist.filter(h => h.userId === m && !h.removed).map(h => h.id));
+  const fresh = (kind, ids, have) => [...new Set(ids)].filter(id => !have(id) && !S.lkTried.has(kind + id));
+  const wantC = [...cmts, ...fresh('c', newest(S.clikes).map(l => l.c), cmtOf).slice(0, 100)];
+  const wantP = [...posts, ...fresh('p', newest([...S.likes.filter(l => l.u === m || mine.has(l.p)), ...S.reacts.filter(r => mine.has(r.p))]).map(l => l.p), postOf).slice(0, 60)];
+  if (!wantC.length && !wantP.length) return lkLoading;
+  wantC.forEach(id => S.lkTried.add('c' + id)); wantP.forEach(id => S.lkTried.add('p' + id));
+  return lkLoading = lkLoading.then(async () => {
+    try {
+      const cm = wantC.length ? await must(sb.from('comments').select('post_id').in('id', wantC)) || [] : [];
+      const ids = [...new Set([...wantP, ...cm.map(c => c.post_id)])];
+      if (!ids.length) return;
+      const got = (await must(sb.from('posts').select('*').in('id', ids)) || []).map(asPost)
+        .filter(p => S.groups.some(g => g.id === p.groupId));
+      for (const p of await bringIn(got)) S.lkPosts[p.id] = p;
+      // Their comments come with them. Kept here too, since a reload holds only the feed's.
+      for (const c of S.comments) if (S.lkPosts[c.postId]) S.lkCmts[c.id] = c;
+      render();
+    } catch (e) {}
+  });
+}
+// The list for one post ('p') or comment ('c'), shown over the post it is about.
+async function showLikers(kind, id) {
+  const have = () => kind === 'p' ? postOf(id) : cmtOf(id) && postOf(cmtOf(id).postId);
+  if (!have()) await (kind === 'p' ? loadLiked([id]) : loadLiked([], [id]));
+  const p = have();
+  if (!p) return;
+  if (!S.posts.some(x => x.id === p.id)) S.posts = [...S.posts, p].sort((a, b) => b.ts - a.ts);
+  S.comments.push(...Object.values(S.lkCmts).filter(c => c.postId === p.id && !S.comments.some(x => x.id === c.id)));
+  if (kind === 'c') { goTarget(`#comment-${id}`); return whoLikedComment(id); }
+  clearTo();
+  const el = document.querySelector(`#app [data-post="${p.id}"]`);
+  if (el) el.scrollIntoView({block: 'start'}); else openPost(p.id);
+  whoLiked(p.id);
+}
+// From a notification, which can be about a like newer than anything loaded here: the list
+// opens at once with what there is, and is drawn again when the load brings the rest.
+async function likersFromNotice(kind, id) {
+  const fresh = load();
+  if (!me()) await fresh;
+  if (!me()) return;
+  await showLikers(kind, id);
+  await fresh;
+  if (!me() || !$('#dlg').open || $('#dlg').classList.contains('out') || !$('#dlg .lkhead')) return;
+  // The load keeps only the feed's own posts, so an older one is fetched and put back.
+  if (kind === 'p' ? postById(id) : S.comments.some(c => c.id === id)) likersAgain(); else await showLikers(kind, id);
+}
+function likeNote(kind, id, by, text, sub, fresh) {
+  const p = postOf(kind === 'c' ? cmtOf(id)?.postId : id);
+  const pic = p && !locked(p) ? (isPhoto(p) ? p.url : p.poster) : '';
+  return `<button type="button" class="lknote" onclick="showLikers('${kind}',${id})">${fresh ? '<span class="dotn" aria-label="New"></span>' : ''}${av(user(by), 'lg')}<span class="grow">${text}<small>${sub}</small></span>${pic ? `<img alt="" src="${esc(pic)}">` : ''}</button>`;
+}
+function likesView() {
+  loadLiked();
+  const m = me().id, head = t => `<p class="muted" style="margin:14px 18px 0">${t}</p>`, box = rows => `<div class="card acard">${rows.join('')}</div>`;
+  const quote = t => `“${esc(t)}”`;
+  const about = p => !p ? '' : p.caption ? quote(p.caption) : `+${effort(p)}`;
+  let body = '';
+  if (S.likesTab === 'mine') {
+    const days = new Map();
+    for (const r of onYours()) {
+      const c = r.kind === 'c' ? cmtOf(r.id) : null, ids = [...r.by].sort((a, b) => b.ts - a.ts).map(l => l.u);
+      const d = new Date(r.ts).toLocaleDateString('en-CA');
+      if (!days.has(d)) days.set(d, []);
+      days.get(d).push(likeNote(r.kind, r.id, ids[0], `${likerNames(ids)} ${r.verb}`,
+        [ago(r.ts), c ? quote(c.body) : about(postOf(r.id))].filter(Boolean).join(' · '), r.ts > S.likesSeen));
+    }
+    body = [...days].map(([d, rows]) => head(dayLabel(d)) + box(rows)).join('')
+      || '<div class="card empty"><b>Nothing yet</b><p class="muted">Likes and reactions on your proof and comments show up here.</p></div>';
+  } else {
+    const yours = list => list.filter(l => l.u === m).sort((a, b) => b.ts - a.ts);
+    const posts = yours(S.likes).map(l => postOf(l.p)).filter(Boolean).slice(0, 60).map(p => likeNote('p', p.id, p.userId,
+      p.userId === m ? '<b>Your</b> proof' : `<b>${esc(name(user(p.userId)))}</b>’s proof`, `${likerNames(postLikers(p.id))} liked it`));
+    const cmts = yours(S.clikes).map(l => cmtOf(l.c)).filter(c => c && notBlocked(c.userId) && postOf(c.postId)).slice(0, 60).map(c => likeNote('c', c.id, c.userId,
+      `<b>${esc(name(user(c.userId)))}</b> ${quote(c.body)}`, `${likerNames(commentLikers(c.id))} liked it`));
+    body = (posts.length ? head('Posts') + box(posts) : '') + (cmts.length ? head('Comments') + box(cmts) : '')
+      || '<div class="card empty"><b>Nothing liked yet</b><p class="muted">Posts and comments you like show up here.</p></div>';
+  }
+  return `<button type="button" class="backx" onclick="closeLikes()" aria-label="Back"><svg viewBox="0 0 24 24"><path d="M15 5l-7 7 7 7"/></svg></button>
+    <div class="hdr"><h1 class="withgear">Likes${helpBtn()}</h1></div>
+    <div class="htabs" role="tablist">${[['mine', 'On yours'], ['you', 'You liked']].map(([k, t]) =>
+      `<button type="button" role="tab" aria-selected="${k === S.likesTab}" class="${k === S.likesTab ? 'on' : ''}" onclick="S.likesTab='${k}';render()">${t}</button>`).join('')}</div>${body}`;
+}
+
 // Top right of the feed, where every app that has one puts it, with what is waiting on it.
 // Not there at all until the v28 block has been run.
 function chatIcon() {
@@ -8459,7 +8677,7 @@ document.addEventListener('pointerdown', e => {
   if (e.button > 0 || e.target.closest('.demo')) return;      // the example's comments have no menu
   const c = e.target.closest('.clist .c:not(.pending)');
   const m = e.target.closest('#msgs .m:not(.pending)');
-  if ((c || m) && !e.target.closest('.reactpick, .clk, .creply, .mrx')) {
+  if ((c || m) && !e.target.closest('.reactpick, .clk, .clkn, .clby, .creply, .mrx')) {
     press = {x: e.clientX, y: e.clientY, t: setTimeout(() => {
       press = null; pressDone = true;
       try { navigator.vibrate && navigator.vibrate(8); } catch (x) {}
@@ -8652,9 +8870,8 @@ function commentsFor(p, cs) {
       // does not need to, because that is the one right above it.
       const at = to && to.replyTo ? `<em class="at">@${esc(user(to.userId).username || '')}</em> ` : '';
       return `<div class="c${c.failed ? ' failed' : ''}${c.pending ? ' pending' : ''}${to ? ' reply' : ''}" data-cmt="${c.id}" data-cpost="${p.id}">${av(user(c.userId), 'sm')}<div class="grow"><b>${esc(name(user(c.userId)))}</b>
-      <span>${at}${named(c.body, groupOfPost(p))}${c.edited ? ' <em class="ed">Edited</em>' : ''}${c.review ? ' <em class="review">Under review</em>' : ''}</span>${c.failed ? notSent(c.cid) : c.pending ? '' : `<button type="button" class="creply" onclick="replyComment(${p.id},${c.id})">Reply</button>`}</div>${
-        c.pending ? '' : `<button type="button" class="clk${iLikeComment(c.id) ? ' on' : ''}" onclick="toggleCommentLike(${c.id})" aria-label="${iLikeComment(c.id) ? 'Unlike' : 'Like'} this comment">${HEART}${
-        commentLikes(c.id).length ? `<i>${num(commentLikes(c.id).length)}</i>` : ''}</button>`}</div>`;
+      <span>${at}${named(c.body, groupOfPost(p))}${c.edited ? ' <em class="ed">Edited</em>' : ''}${c.review ? ' <em class="review">Under review</em>' : ''}</span>${c.failed ? notSent(c.cid) : c.pending ? '' : `<button type="button" class="creply" onclick="replyComment(${p.id},${c.id})">Reply</button>`}${c.failed || c.pending ? '' : commentLikedBy(c)}</div>${
+        c.pending ? '' : commentHeart(c)}</div>`;
     }).join('')}</div>` : ''}
     ${editing ? `<div class="replying"><span><b>Editing</b> your comment</span>
       <button type="button" onclick="stopEdit()" aria-label="Stop editing">✕</button></div>`
@@ -8935,7 +9152,7 @@ function reactBubbles(id) {
     // A little sideways scatter, deterministic per slot so a re-render does not shuffle them.
     const x = ((i * 37) % 23) - 6;
     return `<button type="button" style="--i:${i};--x:${x}px" class="${mine ? 'mine' : ''}"
-      ${mine ? `onclick="toggleReact(${id},'${r.e}')"` : 'tabindex="-1"'} aria-label="${esc(r.e)}${mine ? ' (yours, tap to remove)' : ''}">${r.e}</button>`;
+      ${mine ? `onclick="whoLiked(${id},${jsq(r.e)})"` : 'tabindex="-1"'} aria-label="${esc(r.e)}${mine ? ' (yours, see who reacted)' : ''}">${r.e}</button>`;
   }).join('')}</div>`;
 }
 
@@ -11744,7 +11961,7 @@ function sizeLine(f) {
 const working = (f, label) => { f.querySelectorAll('button').forEach(b => b.disabled = true); const b = f.querySelector('button.primary'); if (b) b.textContent = label; };
 // Switching tabs is instant, the way it is in every app on the phone. Going into a group
 // is a push, so it comes in from the right; coming back, from the left.
-function go(tab) { const back = !!(S.find || S.open || S.who || S.settings || S.flag || S.chat); S.more = 0; S.tab = tab; S.open = S.who = S.flag = S.flagFrom = S.chat = S.find = null; S.settings = false;
+function go(tab) { const back = !!(S.find || S.open || S.who || S.settings || S.flag || S.chat || S.likesOpen); S.likesOpen = false; S.more = 0; S.tab = tab; S.open = S.who = S.flag = S.flagFrom = S.chat = S.find = null; S.settings = false;
   S.sub = null;
   backY.length = 0;                        // a tab is not a way back out of anything
   render(); scrollTo(0, 0); if (back) slide(-1); load(); if (tab === 'profile') refreshPush().then(render); }
@@ -12312,6 +12529,7 @@ function backAction() {
   if (S.legal) return () => { S.legal = null; };
   if (S.find) return () => { S.find = S.find.who ? {...S.find, who: null} : null; };
   if (S.chat) return () => { S.chat = S.chat !== 'list' ? 'list' : null; };
+  if (S.likesOpen) return () => { S.likesOpen = false; };
   // A flag opened from the list goes back to the list; one opened from a post goes back to
   // the post. Where it came from is remembered when it is opened.
   if (S.flag) return () => { S.flag = S.flag !== 'all' ? S.flagFrom : null; S.flagFrom = null; };
@@ -12324,7 +12542,7 @@ function backAction() {
 // The screen you are heading for, built but not shown. S is put back exactly as it was:
 // this is a look ahead, and until you let go it may come to nothing.
 function peekBack(act) {
-  const was = {find: S.find, legal: S.legal, chat: S.chat, flag: S.flag, flagFrom: S.flagFrom,
+  const was = {find: S.find, legal: S.legal, chat: S.chat, likesOpen: S.likesOpen, flag: S.flag, flagFrom: S.flagFrom,
     admin: S.admin, settings: S.settings, who: S.who, open: S.open};
   act();
   try { return screenHTML(); } finally { Object.assign(S, was); }
@@ -16161,7 +16379,7 @@ if (NATIVE) {
   // hashchange listener takes it from there.
   plug('PushNotifications')?.addListener('pushNotificationActionPerformed', a => {
     const u = a && a.notification && a.notification.data && a.notification.data.url;
-    if (u) try { const x = new URL(u); toMsg = +x.searchParams.get('m') || 0; location.hash = x.hash; } catch (e) {}
+    if (u) try { const x = new URL(u); toMsg = +x.searchParams.get('m') || 0; toWho = x.searchParams.has('who'); location.hash = x.hash; } catch (e) {}
   });
   // Android's back button goes back the way the swipe does, and only leaves from the top.
   plug('App')?.addListener('backButton', () => {
@@ -16266,15 +16484,15 @@ function bannerFor({table, ev, row}) {
   }
   if (table === 'likes') {
     const p = post(row.post_id);
-    return mine(p) ? {...by(actor), text: 'liked your proof', go: `#post-${row.post_id}`} : null;
+    return mine(p) ? {...by(actor), text: 'liked your proof', go: `#likes-${row.post_id}`} : null;
   }
   if (table === 'reactions') {
     const p = post(row.post_id);
-    return mine(p) ? {...by(actor), text: `reacted ${row.emoji || ''}`.trim(), go: `#post-${row.post_id}`} : null;
+    return mine(p) ? {...by(actor), text: `reacted ${row.emoji || ''}`.trim(), go: `#likes-${row.post_id}`} : null;
   }
   if (table === 'comment_likes') {
     const c = S.comments.find(x => x.id === row.comment_id);
-    return c && c.userId === m.id ? {...by(actor), text: 'liked your comment', go: `#comment-${row.comment_id}`} : null;
+    return c && c.userId === m.id ? {...by(actor), text: 'liked your comment', go: `#clikes-${row.comment_id}`} : null;
   }
   if (table === 'story_likes' || table === 'story_reactions') {
     const st = S.stories.find(x => x.id === row.story_id);
@@ -16536,11 +16754,12 @@ if (NATIVE && Capacitor.getPlatform() === 'ios' && plug('Keyboard')) {
 // function of a target rather than of the address bar, and both go through it.
 // Which message a notification is about. It rides beside the hash rather than in it, because
 // the app on phones that have not updated only knows the hash as it was.
-let toMsg = 0;
+let toMsg = 0, toWho = false;
 function goToHash() {
   const h = location.hash;
   if (!h) return;
   toMsg = +new URLSearchParams(location.search).get('m') || toMsg;
+  toWho = new URLSearchParams(location.search).has('who') || toWho;
   history.replaceState(null, '', location.pathname);
   // Back from Apple or Google. A session in the address is the library's and already
   // read by now; a refusal is ours to say, in words.
@@ -16565,12 +16784,17 @@ async function fetchComment(cid) {
 }
 // Out of whatever is open first, then in, so the way back out lands where it should.
 function clearTo(tab = 'feed') {
-  S.tab = tab; S.find = S.open = S.who = S.flag = S.flagFrom = S.chat = S.sub = S.admin = S.reports = S.report = null; S.settings = false;
+  S.tab = tab; S.find = S.open = S.who = S.flag = S.flagFrom = S.chat = S.sub = S.admin = S.reports = S.report = null; S.settings = S.likesOpen = false;
   backY.length = 0;
   closePost(); closeStory();
   render();
 }
 function goTarget(hash) {
+  // A push about a like or a reaction says so beside the hash (?who), so that an app from
+  // before the list still lands on the post. Here it goes on to the list itself.
+  if (toWho) { toWho = false; hash = (hash || '').replace(/^#post-/, '#likes-').replace(/^#comment-/, '#clikes-'); }
+  const lk = /^#(likes|clikes)-(\d+)$/.exec(hash || '');
+  if (lk) { likersFromNotice(lk[1] === 'likes' ? 'p' : 'c', +lk[2]); return; }
   // An invite opened in a tab that was already running. The page does not reload for a
   // change of hash, so the catch at boot never sees it, and a link tapped into an open tab
   // used to do nothing at all. Signed in, it is taken; signed out, the welcome screen

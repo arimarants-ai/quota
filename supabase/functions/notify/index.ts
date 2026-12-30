@@ -68,6 +68,9 @@ Deno.serve(async (req) => {
   // for something about a post, and the comment itself for something about a comment.
   const atPost = (id: number) => `${SITE_URL}/#post-${id}`;
   const atComment = (id: number) => `${SITE_URL}/#comment-${id}`;
+  // A like or a reaction, which the app takes on to the list of who. Beside the hash, as
+  // below: an app from before the list still lands on the post or the comment.
+  const atLikers = (hash: string) => `${SITE_URL}/?who=1${hash}`;
   // A line in a chat. Which one goes beside the hash: an app from before mentions reads only
   // the hash, exactly as it always was, and still opens the chat.
   const atMessage = (gid: number, id: number) => `${SITE_URL}/?m=${id}#chat-g:${gid}`;
@@ -219,7 +222,7 @@ Deno.serve(async (req) => {
     if (!(await hears(comment.user_id, onPost?.group_id))) return new Response('muted', { status: 200 });
     return blast([comment.user_id], JSON.stringify({
       ...socialFor('comment_like', who(from)),
-      url: atComment(comment_id),
+      url: atLikers(`#comment-${comment_id}`),
       tag: `comment-like-${comment_id}`,
     }));
   }
@@ -400,7 +403,7 @@ Deno.serve(async (req) => {
     if (!(await hears(post.user_id, post.group_id))) return new Response('muted', { status: 200 });
     return blast([post.user_id], JSON.stringify({
       ...socialFor(kind, who(from), kind === 'reaction' ? emoji : null),
-      url: atPost(post_id),
+      url: atLikers(`#post-${post_id}`),
       // A reaction is tagged by the emoji so two different ones do not replace each other.
       tag: kind === 'reaction' ? `reaction-${post_id}-${emoji}` : `${kind}-${post_id}`,
     }));
