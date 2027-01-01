@@ -481,6 +481,11 @@ button.rg{border:0;font:inherit}
 .stories .s.me .plus svg{width:13px;height:13px;stroke:var(--onmk);stroke-width:3;display:block}
 .stories .nm{font-size:11px;font-weight:700;color:var(--muted);max-width:100%;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .stories .s.me .nm{color:var(--text)}
+/* Your month's recap, as a story from Quota. Its name takes two lines, so the month and
+   "recap" can both be read. */
+.stories .s.quota .nm{white-space:normal;overflow:visible;line-height:1.25;text-align:center}
+.stories .s.quota .av,#recap .pane.mine .who .av{background:#fff}
+.stories .s.quota .av img,#recap .pane.mine .who .av img{transform:scale(.9)}
 
 /* One drawing, used by the editor and by everyone who watches it after. */
 .face{position:relative;width:100%;aspect-ratio:9/16;overflow:hidden;background:#000;touch-action:none}
@@ -724,8 +729,9 @@ button.rg{border:0;font:inherit}
 #recap .mr-next{flex:1;height:54px;background:#fff;color:#050706;font-size:17px}
 #recap .mr-back{width:54px;height:54px;flex:none;padding:0;border-radius:50%;background:rgba(255,255,255,.14);color:#fff;display:grid;place-items:center}
 #recap .mr-back svg{width:22px;height:22px;fill:none;stroke:currentColor;stroke-width:2.4;stroke-linecap:round;stroke-linejoin:round}
-/* Its way in on the feed: one line of green, nothing around it. */
+/* Its way in on your profile, and the drafts' on the feed: one line of green, nothing around it. */
 .myrecap{display:flex;align-items:center;justify-content:space-between;gap:10px;width:calc(100% - 36px);margin:2px 18px;padding:10px 0;background:none;border-radius:0;color:var(--mkt);font-size:15px;font-weight:800;text-align:left;white-space:normal}
+.pf .myrecap{width:100%;margin:6px 0 0}
 .myrecap svg{width:18px;height:18px;flex:none;fill:none;stroke:currentColor;stroke-width:2.4;stroke-linecap:round;stroke-linejoin:round}
 /* This month's, on the group page: a soft rounded card, a row an award. */
 .card.awards.tapcard{cursor:pointer}
@@ -2603,7 +2609,7 @@ if (typeof supabase === 'undefined') {
 // Kept in step with VERSION in sw.js, and checked by test/static.test.mjs. It is what
 // answers "which build is this phone actually running", which is the first thing worth
 // knowing about a fault that only happens on somebody's own device.
-const BUILD = 'quota-v223';
+const BUILD = 'quota-v224';
 const SUPABASE_URL = 'https://txvjakpeyfnzigtsvmja.supabase.co';
 const SUPABASE_KEY = 'eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBhYmFzZSIsInJlZiI6InR4dmpha3BleWZuemlndHN2bWphIiwicm9sZSI6ImFub24iLCJpYXQiOjE3ODgyOTgzMDgsImV4cCI6MjEwMzg3NDMwOH0.W5YleWkxqjWFN-V9THtpO7Jcwy6LalqIYyAblXjkb9c';
 // Max video size. 50 MB is the hard cap on Supabase's free plan (verified: 50 MB uploads, 51 MB rejected).
@@ -4574,7 +4580,6 @@ function feedView() {
     + stillToDo(gs)
     + oweBanner()
     + practiceNote()
-    + recapRow()
     + draftsRow()
     + `</div><div class="col2">`
     + storyRow()
@@ -5011,6 +5016,7 @@ function storyRow() {
     : `<button type="button" class="s me" onclick="storyCam()">
       <span class="rg">${av(m)}<i><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 5v14M5 12h14"/></svg></i></span>
       <span class="nm">Add story</span></button>`}
+    ${recapCircle()}
     ${draftCircle()}
     ${order.map(id => { const u = user(id), fresh = unseenOf(id).length;
       return `<button type="button" class="s" onclick="openStory('${id}')">
@@ -7036,9 +7042,11 @@ function stepRecap(d) {
 }
 
 // ---- your month: a personal recap, tapped through at your own pace
-// The last whole month, offered on the feed from the 1st to the 10th of the next, once you
-// posted in it, until you have been through to its last screen on this phone. It is the
-// group recap's dark pane and bars, but nothing moves on by itself: Next, Back, Done.
+// The last whole month, once you posted in it. From the 1st to the 10th of the next it is a
+// story from Quota in the feed's stories row, its ring lit until you open it on this phone
+// and quiet after; on your profile it stays until the next month's takes its place. It is the
+// group recap's dark pane and bars, but nothing moves on by itself: Next, Back, Done, or a
+// tap on either side.
 // Only your own numbers, and the awards you took with whoever shared them, a blocked person
 // left off as everywhere else. Months are named in UTC, as recapsOf names them.
 const prevMonth = from => { let y = +from.slice(0, 4), m = +from.slice(5, 7) - 2; if (m < 0) { m = 11; y--; } return ymdOf(y, m, 1); };
@@ -7088,19 +7096,26 @@ function myMonth(from, uid = me().id) {
 }
 // Which screens, in order: a screen with nothing to show is left out, not shown empty.
 const recapScreens = d => ['cover', d.units.length && 'totals', d.big && 'big', 'awards', 'next'].filter(Boolean);
-// The month on offer now, or '' when the feed row should not be there.
-function recapOffer(t = today()) {
-  const from = recapMonth(t);
-  if (!from || S.demo || !S.me || recapDone() === from) return '';
-  const ids = new Set(myGroups().map(g => g.id)), to = monthEndOf(from);
+// The last whole month, or '' when you posted nothing in it.
+function lastRecap(t = today()) {
+  if (S.demo || !S.me) return '';
+  const from = prevMonth(`${t.slice(0, 8)}01`), ids = new Set(myGroups().map(g => g.id)), to = monthEndOf(from);
   return S.hist.some(p => p.userId === me().id && ids.has(p.groupId) && p.day >= from && p.day <= to) ? from : '';
 }
-const recapRow = () => { const from = recapOffer();
+// The month in the stories row now, or '' when it should not be there.
+const recapOffer = (t = today()) => recapMonth(t) && lastRecap(t);
+const QUOTA_AV = cls => `<div class="av ${cls}"><img src="/icon-192.png" alt=""></div>`;
+const recapCircle = () => { const from = recapOffer(), M = from && esc(monthName(from));
+  return from ? `<button type="button" class="s quota" onclick="openMyRecap()" aria-label="Your ${M} recap, from Quota">
+      <span class="rg ${recapDone() === from ? 'old' : 'new'}">${QUOTA_AV('')}</span>
+      <span class="nm">${M} recap</span></button>` : ''; };
+const recapRow = () => { const from = lastRecap();
   return from ? `<button type="button" class="myrecap" onclick="openMyRecap()">View your ${esc(monthName(from))} recap<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 12h14M13 6l6 6-6 6"/></svg></button>` : ''; };
 let MR = null;                             // {from, d, keys, i}
 async function openMyRecap() {
-  const from = recapOffer();
+  const from = lastRecap();
   if (!from) return;
+  markRecapDone(from);
   const d = myMonth(from);
   MR = {from, d, keys: recapScreens(d), i: 0};
   if (d.big && d.big.path && !urlFresh(d.big)) { try { await signProof([d.big]); } catch (e) {} }
@@ -7115,6 +7130,13 @@ function stepMine(n) {
   if (MR.i + n >= MR.keys.length) return closeMine();
   MR.i = Math.max(0, MR.i + n);
   paintMine();
+}
+// Left goes back and right goes on, as in a story. Not a pair of buttons laid over the screen:
+// a long list of awards has to scroll, and a clip plays and pauses under its own tap.
+function tapMine(ev) {
+  if (ev.target.closest('button,video')) return;
+  const b = ev.currentTarget.getBoundingClientRect();
+  stepMine(ev.clientX - b.left < b.width * .38 ? -1 : 1);
 }
 function playMine(v) {
   if (!v) return;
@@ -7145,19 +7167,18 @@ function mineScreen(k, d) {
   }
   const n = headStreak().n;
   return `<p class="mr-k">Heading into ${esc(monthName(nextMonth(d.from)))}</p>
-    <p class="mr-big">${n ? `Your streak is at ${plural(n, 'day')}. Keep it alive.` : 'A fresh month starts today.'}</p>
+    <p class="mr-big">${n ? `Your streak is at ${plural(n, 'day')}. Keep it alive.` : 'A new month, a fresh start.'}</p>
     <p class="mr-u">Nobody can take ${esc(M)} from you.</p>
     <button type="button" class="mr-share" onclick="shareMyRecap()">Share recap</button>`;
 }
 function paintMine() {
   if (!MR) return;
   const {d, keys, i} = MR, last = i === keys.length - 1;
-  if (last) markRecapDone(MR.from);
   $('#recap').innerHTML = `<div class="pane mine">
     <div class="bars">${keys.map((_, j) => `<i class="${j <= i ? 'done' : ''}"></i>`).join('')}</div>
-    <div class="who">${av(me(), 'sm')}<div><b>Your ${esc(monthName(d.from))}</b><span>${i + 1} of ${keys.length}</span></div>
+    <div class="who">${QUOTA_AV('sm')}<div><b>Quota</b><span>Your ${esc(monthName(d.from))} · ${i + 1} of ${keys.length}</span></div>
       <button type="button" class="x" onclick="closeMine()" aria-label="Close">✕</button></div>
-    <div class="mr">${mineScreen(keys[i], d)}</div>
+    <div class="mr" onclick="tapMine(event)">${mineScreen(keys[i], d)}</div>
     <div class="mr-nav">${i ? `<button type="button" class="mr-back" onclick="stepMine(-1)" aria-label="Back"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M15 5l-7 7 7 7"/></svg></button>` : ''}
       <button type="button" class="mr-next" onclick="stepMine(1)">${i === 0 ? 'Start' : last ? 'Done' : 'Next'}</button></div>
   </div>`;
@@ -9862,6 +9883,7 @@ function personView(uid) {
     ${chips.length ? `<div class="gchips">${chips.map(g => `<button type="button" class="gchip" onclick="${g.members.includes(me().id) ? `openGroup(${g.id})` : ''}"><b>${esc(g.name)}</b>${
       mine.includes(g) && streak(g, uid) ? `<em>${esc(streakText(g, streak(g, uid)))}</em>` : ''}</button>`).join('')}</div>` : ''}
     ${own ? draftsCard() : ''}
+    ${own ? recapRow() : ''}
     <div class="ptabs"><span class="on">Proofs${grid.length ? ` · ${grid.length}` : ''}</span></div>
     ${own && grid.length ? `<p class="muted pad small">All your posts are here. Marked ones show on your profile. Tap ⋯ on a post to change that.</p>` : ''}
     ${S.blocked.has(uid) ? `<p class="muted pad">You blocked @${esc(u.username || '')}, so nothing they post shows up for you.</p>`
@@ -17346,12 +17368,14 @@ if (location.hash === '#test') {
     console.assert(myMonth('2026-10-01').pct === null && recapScreens(myMonth('2026-10-01')).join() === 'cover,totals,big,awards,next', '  and no change on a month before it with nothing');
     console.assert(recapText(nov) === 'November on Quota: 60 pushups in 3 days. Best streak 3 days.', '  the shared line', recapText(nov));
     console.assert(recapOffer('2026-12-05') === '2026-11-01' && recapOffer('2026-12-11') === '' && recapOffer('2026-10-03') === '',
-      'the feed row: offered while posted in, gone after the 10th and for a month with no posts');
+      'the stories row: offered while posted in, gone after the 10th and for a month with no posts');
     markRecapDone('2026-11-01');
-    console.assert(recapOffer('2026-12-05') === '' && recapOffer('2026-11-05') === '2026-10-01', '  gone once seen through, for that month only');
+    console.assert(recapOffer('2026-12-05') === '2026-11-01', '  still there once seen');
+    console.assert(lastRecap('2026-12-11') === '2026-11-01' && lastRecap('2026-12-31') === '2026-11-01' && lastRecap('2026-10-20') === '',
+      '  and on your profile for the rest of the month');
     try { delete localStorage.myRecapDone; } catch (e) {}
     S.demo = true;
-    console.assert(recapOffer('2026-12-05') === '', '  and never in demo mode');
+    console.assert(recapOffer('2026-12-05') === '' && lastRecap('2026-12-05') === '', '  and never in demo mode');
     try { if (seen === undefined) delete localStorage.myRecapDone; else localStorage.myRecapDone = seen; } catch (e) {}
     Object.assign(S, {totals: was.t, hist: was.h, groups: was.g, me: was.m, joined: was.j, blocked: was.b, flags: was.f, likes: was.l, reacts: was.r, cheers: was.c, demo: was.d});
   }

@@ -5444,7 +5444,7 @@ await withPage(SIGNED_IN, async page => {
   check('  and once watched the ring goes quiet, on the post as well as the row',
     await page.locator('.post .head .rg.old').count() >= 1
     && await page.locator('.post .head .rg.new').count() === 0
-    && await page.locator('.stories .s:not(.me) .rg.old').count() === 1);
+    && await page.locator('.stories .s:not(.me):not(.quota) .rg.old').count() === 1);
   check('    with the face still there', await page.locator('.post .head .rg .av').count() >= 1);
   // A day old and it is nobody's ring any more.
   await page.evaluate(() => { S.stories = S.stories.map(x => ({...x, ts: Date.now() - 25 * 36e5})); render(); });
@@ -5521,7 +5521,7 @@ await withPage(SIGNED_IN, async page => {
 
   await put([]);
   check('with nobody posting, the row is just your own circle',
-    await page.locator('.stories .s').count() === 1);
+    await page.locator('.stories .s:not(.quota)').count() === 1);
   check('  which offers to add one', /Add story/.test(await page.locator('.stories .s.me').innerText()));
 
   // A day is not one story. Having posted one must not be the thing that stops the next.
@@ -5546,15 +5546,15 @@ await withPage(SIGNED_IN, async page => {
   await page.waitForTimeout(250);
   await put([]);
   check('    and somebody you share a group with but who has posted nothing is not in it',
-    await page.locator('.stories .s').count() === 1);
+    await page.locator('.stories .s:not(.quota)').count() === 1);
 
   await put([{id: 1, u: 'u2', kind: 'text', body: 'day one'}]);
-  check('somebody with a story appears', await page.locator('.stories .s').count() === 2);
+  check('somebody with a story appears', await page.locator('.stories .s:not(.quota)').count() === 2);
   check('  with a lit ring because it has not been watched',
-    await page.locator('.stories .s:not(.me) .rg.new').count() === 1);
+    await page.locator('.stories .s:not(.me):not(.quota) .rg.new').count() === 1);
 
   // Watched, and the ring goes quiet rather than the person disappearing.
-  await page.locator('.stories .s:not(.me)').click();
+  await page.locator('.stories .s:not(.me):not(.quota)').click();
   await page.waitForTimeout(300);
   check('  tapping it opens the story', await page.locator('#story').isVisible());
   // The Strong face sets them in capitals, which is a look, not a change to the words.
@@ -5564,8 +5564,8 @@ await withPage(SIGNED_IN, async page => {
   await page.locator('#story .who .x').click();
   await page.waitForTimeout(250);
   check('    the ring is quiet once watched',
-    await page.locator('.stories .s:not(.me) .rg.old').count() === 1);
-  check('      and they are still in the row', await page.locator('.stories .s').count() === 2);
+    await page.locator('.stories .s:not(.me):not(.quota) .rg.old').count() === 1);
+  check('      and they are still in the row', await page.locator('.stories .s:not(.quota)').count() === 2);
 
   // Unseen ones come first however they arrive.
   await page.evaluate(() => {
@@ -5576,10 +5576,10 @@ await withPage(SIGNED_IN, async page => {
   await page.evaluate(() => { S.seen = [1]; render(); });
   await page.waitForTimeout(150);
   check('the unseen one is pulled to the front',
-    /Kit/.test(await page.locator('.stories .s:not(.me)').first().innerText()),
-    await page.locator('.stories .s:not(.me)').first().innerText());
+    /Kit/.test(await page.locator('.stories .s:not(.me):not(.quota)').first().innerText()),
+    await page.locator('.stories .s:not(.me):not(.quota)').first().innerText());
   check('  and it is the lit one', await page.evaluate(() =>
-    document.querySelectorAll('.stories .s:not(.me)')[0].querySelector('.rg').classList.contains('new')));
+    document.querySelectorAll('.stories .s:not(.me):not(.quota)')[0].querySelector('.rg').classList.contains('new')));
 
   // Swiping, which is one line through everybody rather than one person at a time. The
   // line is the row: yours, then anyone unseen, then everyone already caught up with —
@@ -5769,7 +5769,7 @@ await withPage(SIGNED_IN, async page => {
 
   // A day old is gone, and the policy says the same thing on the server.
   await put([{id: 9, u: 'u2', kind: 'text', body: 'yesterday', agoMins: 60 * 25}]);
-  check('a story older than a day is not in the row', await page.locator('.stories .s').count() === 1);
+  check('a story older than a day is not in the row', await page.locator('.stories .s:not(.quota)').count() === 1);
 
   // Who watched yours is yours to know. The eye sits on your own story and on nobody else's.
   await put([{id: 20, u: 'u1', kind: 'text', body: 'mine'}, {id: 21, u: 'u2', kind: 'text', body: 'theirs'}]);
@@ -10156,12 +10156,15 @@ await withPage({ ...NO_WHEEL, initScript: `(() => { const R = Date, t = new R();
   });
   await page.waitForTimeout(300);
   const month = await page.evaluate(f => monthName(f), from);
-  const row = await page.evaluate(() => { const b = document.querySelector('#app .myrecap'); if (!b) return null;
-    const c = getComputedStyle(b); return {text: b.innerText.trim(), bg: c.backgroundColor, under: !!document.querySelector('#app .hdr ~ .myrecap'),
-      beforeStories: !document.querySelector('#app .stories') || !!(b.compareDocumentPosition(document.querySelector('#app .stories')) & 4)}; });
-  check('the feed offers last month\'s recap in one green line under today\'s numbers', row && row.text === `View your ${month} recap`
-    && row.under && row.beforeStories && /rgba\(0, 0, 0, 0\)|transparent/.test(row.bg), JSON.stringify(row));
-  await page.locator('#app .myrecap').click();
+  const circle = () => page.evaluate(() => { const b = document.querySelector('#app .stories .s.quota'); if (!b) return null;
+    const size = e => { const r = e.getBoundingClientRect(); return [r.width, r.height, r.top].map(Math.round).join(); };
+    return {text: b.innerText.trim(), ring: b.querySelector('.rg').className, next: b.previousElementSibling.classList.contains('me'),
+      img: b.querySelector('img').naturalWidth > 0, same: size(b.querySelector('.rg')) === size(document.querySelector('#app .stories .s.me .rg')),
+      line: !!document.querySelector('#app .myrecap')}; });
+  const row = await circle();
+  check('the feed offers last month\'s recap as a story from Quota, next to yours and the same size, its ring lit', row && row.text === `${month} recap`
+    && row.next && row.img && row.same && /\bnew\b/.test(row.ring) && !row.line, JSON.stringify(row));
+  await page.locator('#app .stories .s.quota').click();
   await page.waitForTimeout(400);
   const cover = await page.evaluate(() => { const h = $('#recap .mr-month'), fit = h && h.scrollWidth <= h.clientWidth;
     h.style.fontSize = coverSize('September'); h.textContent = 'September'; fitLine(h);
@@ -10171,13 +10174,17 @@ await withPage({ ...NO_WHEEL, initScript: `(() => { const R = Date, t = new R();
     && /Your month on Quota/i.test(cover.txt) && /here is what you put in this month\. Tap through it at your own pace\./.test(cover.txt), JSON.stringify(cover));
   check('  September fits a 390px phone on one line, still big', cover.sept && cover.px >= 40, JSON.stringify(cover));
   check('  five screens: cover, totals, biggest moment, awards, and the month ahead',
-    cover.bars === 5 && cover.n === '1 of 5', JSON.stringify(cover));
+    cover.bars === 5 && cover.n === `Your ${month} · 1 of 5`, JSON.stringify(cover));
   await page.locator('#recap .mr-next').click();
   const tot = await page.evaluate(() => ({txt: $('#recap').innerText, back: !!$('#recap .mr-back'), on: document.querySelectorAll('#recap .bars i.done').length}));
   check('  Next shows your total, the days, and the tiles, with a way back', /You logged\s*65\s*pushups in 2 days/i.test(tot.txt) && /Posts/.test(tot.txt)
     && /2 days\s*Best streak/.test(tot.txt) && tot.back && tot.on === 2, tot.txt);
   await page.locator('#recap .mr-back').click();
   check('  and Back goes back', await page.evaluate(() => $('#recap .mr-next').textContent === 'Start'));
+  const side = async x => { const b = await page.locator('#recap .mr').boundingBox(); await page.mouse.click(b.x + b.width * x, b.y + 30);
+    return page.evaluate(() => MR.i); };
+  const taps = [await side(.9), await side(.9), await side(.1), await side(.1), await side(.1)];
+  check('  a tap on the right goes on and on the left goes back, as in a story', taps.join() === '1,2,1,0,0', taps.join());
   for (let i = 0; i < 4; i++) await page.locator('#recap .mr-next').click();
   const last = await page.evaluate(() => ({txt: $('#recap').innerText, next: $('#recap .mr-next').textContent}));
   check('  the last screen says Done, keeps the month, and shares it', last.next === 'Done' && new RegExp(`Nobody can take ${month} from you\\.`).test(last.txt)
@@ -10188,7 +10195,22 @@ await withPage({ ...NO_WHEEL, initScript: `(() => { const R = Date, t = new R();
   await page.evaluate(() => { MR.i = 4; paintMine(); });
   await page.locator('#recap .mr-next').click();
   await page.waitForTimeout(300);
-  check('  Done closes it, and the row is gone for that month', await page.evaluate(() => $('#recap').hidden && !document.querySelector('#app .myrecap')));
+  const after = await circle();
+  check('  Done closes it, and it stays in the row with its ring gone quiet', after && /\bold\b/.test(after.ring)
+    && await page.evaluate(() => $('#recap').hidden), JSON.stringify(after));
+  await page.locator('#app .stories .s.quota').click();
+  check('    to open again', await page.locator('#recap .mr-month').isVisible());
+  await page.locator('#recap .who .x').click();
+  // Past the 10th the circle goes, and the profile still has it.
+  await page.evaluate(() => { const R = Date, off = 15 * 864e5;
+    self.Date = class extends R { constructor(...a) { a.length ? super(...a) : super(R.now() + off); } static now() { return R.now() + off; } }; go('profile'); });
+  await page.waitForTimeout(300);
+  // A new day loads everything again, so the post from last month is put back.
+  await page.evaluate(f => { const d = `${f.slice(0, 8)}02`; S.hist.push({id: 9900, groupId: 1, userId: 'u1', day: d, ts: Date.parse(d), metric: 'pushups', amount: 40, path: ''}); render(); }, from);
+  check('  after the 10th it is still on your profile', (await page.locator('#app .pf .myrecap').innerText()).trim() === `View your ${month} recap`
+    && await page.evaluate(() => recapCircle() === ''));
+  await page.locator('#app .pf .myrecap').click();
+  check('    and opens from there', await page.locator('#recap .mr-month').isVisible());
 });
 
 // ---- eighteen and over
